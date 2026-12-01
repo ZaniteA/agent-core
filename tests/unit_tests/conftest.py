@@ -32,7 +32,15 @@ def _clear_responses_client_caches():
     from openjiuwen.core.foundation.llm.model_clients.openai_account_model_client import OpenAIAccountModelClient
     from openjiuwen.core.foundation.llm.model_clients.openai_model_client import OpenAIModelClient
 
-    caches = (OpenAIModelClient._responses_client_cache, OpenAIAccountModelClient._responses_client_cache)
+    # getattr: a missing cache must not make every unit test fail at setup.
+    caches = [
+        cache
+        for cache in (
+            getattr(OpenAIModelClient, "_responses_client_cache", None),
+            getattr(OpenAIAccountModelClient, "_responses_client_cache", None),
+        )
+        if cache is not None
+    ]
     for cache in caches:
         cache.clear()
     yield

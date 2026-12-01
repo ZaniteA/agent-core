@@ -2,6 +2,7 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Model.stream closes the client stream as soon as the reader stops reading."""
 
+import asyncio
 import json
 from contextlib import aclosing
 from unittest.mock import patch
@@ -47,6 +48,33 @@ class _ClientStream:
                 raise self.close_error
 
 
+class _HangingClientStream:
+    """Client stream object (not a generator) that sends one chunk, then waits forever.
+
+    Being an object, it doesn't close itself when a cancellation passes
+    through it: only an explicit ``aclose`` closes it.
+    """
+
+    def __init__(self):
+        self.sent = False
+        self.closed = False
+
+    def __call__(self, **kwargs):
+        return self
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if not self.sent:
+            self.sent = True
+            return AssistantMessageChunk(content="frame-1")
+        await asyncio.Event().wait()
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
 def _build_model() -> Model:
     return Model(
         model_client_config=ModelClientConfig(
@@ -86,6 +114,25 @@ async def test_model_stream_closes_client_stream_when_reader_raises():
         async with aclosing(model.stream(messages=[])) as chunks:
             async for _ in chunks:
                 raise RuntimeError("reader failed")
+
+    assert client_stream.closed is True
+
+
+@pytest.mark.asyncio
+async def test_model_stream_closes_client_stream_when_cancelled():
+    client_stream = _HangingClientStream()
+    model = _build_model_with_stream(client_stream)
+    first_chunk = asyncio.Event()
+
+    async def read():
+        async for _ in model.stream(messages=[]):
+            first_chunk.set()
+
+    reader = asyncio.create_task(read())
+    await first_chunk.wait()
+    reader.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await reader
 
     assert client_stream.closed is True
 

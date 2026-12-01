@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 import httpx
 import pytest
 
+from openjiuwen.core.common.exception.errors import BaseError
 from openjiuwen.core.foundation.llm import (
     Model,
     ModelClientConfig,
@@ -54,8 +55,13 @@ class _TrackedBody(httpx.AsyncByteStream):
 class _Endpoint:
     """Fake Responses endpoint that also builds the HTTP clients the transports ask for."""
 
-    def __init__(self, set_cookie: str | None = None):
+    def __init__(self, set_cookie: str | None = None, statuses: tuple[int, ...] = (), hang: bool = False):
         self.set_cookie = set_cookie
+        # Status codes of the first responses, in order; later responses are 200.
+        self.statuses = list(statuses)
+        # Never answer, so the call waits until it is cancelled.
+        self.hang = hang
+        self.started = asyncio.Event()
         self.requests: list[httpx.Request] = []
         self.bodies: list[_TrackedBody] = []
         self.clients: list[httpx.AsyncClient] = []
@@ -65,6 +71,11 @@ class _Endpoint:
 
     async def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
+        if self.hang:
+            self.started.set()
+            await asyncio.Event().wait()
+        if self.statuses:
+            return httpx.Response(self.statuses.pop(0), json={"error": {"message": "failed"}})
         body = _TrackedBody()
         self.bodies.append(body)
         headers = {"content-type": "text/event-stream"}
@@ -311,6 +322,27 @@ class TestFallbackClient:
         assert dict(shared.headers) == dict(fallback.headers)
         assert endpoint.read_timeouts() == [12.5, 12.5]
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("outcome", ["error", "cancel"])
+    @pytest.mark.parametrize("login", [False, True], ids=["api_key", "chatgpt_login"])
+    async def test_per_call_client_closed_when_call_fails_or_is_cancelled(self, login, outcome):
+        endpoint = _Endpoint(statuses=(500,), hang=outcome == "cancel")
+        if login:
+            call = _make_account_client(use_shared=False).invoke("hi")
+        else:
+            call = _make_model(use_shared=False).invoke(messages=[UserMessage(content="hi")])
+
+        with endpoint.serve():
+            task = asyncio.create_task(call)
+            if outcome == "cancel":
+                await endpoint.started.wait()
+                task.cancel()
+            with pytest.raises(asyncio.CancelledError if outcome == "cancel" else BaseError):
+                await task
+
+        assert len(endpoint.clients) == 1
+        assert endpoint.clients[0].is_closed is True
+
 
 class TestOpenAIAccountClientPooling:
     @pytest.mark.asyncio
@@ -378,6 +410,25 @@ class TestOpenAIAccountClientPooling:
         assert len(endpoint.clients) == 2
         assert all(c.is_closed for c in endpoint.clients)
         assert OpenAIAccountModelClient._responses_client_cache.snapshot() == {}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("stream", [False, True], ids=["invoke", "stream"])
+    @pytest.mark.parametrize("use_shared", [True, False], ids=["shared", "per_call"])
+    async def test_auth_retry_reuses_the_call_client_and_releases_it(self, use_shared, stream):
+        client = _make_account_client(use_shared=use_shared)
+        endpoint = _Endpoint(statuses=(401,))
+
+        with endpoint.serve():
+            if stream:
+                await _read_all(client.stream("hi"))
+            else:
+                await client.invoke("hi")
+
+        # The retry after the 401 goes out on the same client; afterwards only
+        # a per-call client is closed.
+        assert len(endpoint.requests) == 2
+        assert len(endpoint.clients) == 1
+        assert endpoint.clients[0].is_closed is not use_shared
 
     @pytest.mark.asyncio
     async def test_accounts_never_share_a_client_or_its_cookies(self):
