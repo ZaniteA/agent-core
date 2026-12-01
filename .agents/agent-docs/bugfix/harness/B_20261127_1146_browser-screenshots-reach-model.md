@@ -188,7 +188,9 @@ agent API docs (en and zh).
   returns no image (seen in `@playwright/mcp@0.0.78`). The worker's prompt asks it to save
   screenshots under `screenshots/`, so the worker rarely sees an image.
 - An answer read only from a screenshot ends with `status: "partial"` and
-  `terminal_reason: "no_task_observation"`, because a screenshot does not count as task evidence.
-  This predates the change.
+  `terminal_reason: "no_task_observation"`. The completion check counts only stored observations
+  (read text with its source, cards, extracted values), and nothing records a screenshot as one; no
+  spec decides this for screenshots. This predates the change: before it, a model could never answer
+  from a screenshot.
 - The browser runtime MCP server configs in `browser_tools.py` do not set `include_image_content`.
   They are a separate path and were left unchanged.
