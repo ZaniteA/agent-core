@@ -291,6 +291,22 @@ def _chat_completions_url(api_base: str) -> str:
     return f"{normalize_openai_base_url(api_base)}/chat/completions"
 
 
+async def _close_openai_stream(response_stream: Any) -> None:
+    """Close an OpenAI SDK stream and its HTTP response; a no-op once it was read to the end.
+
+    Best effort: a failure while closing is logged so it cannot replace the
+    error, if any, that ended the stream.
+    """
+    from openai import AsyncStream
+
+    if not isinstance(response_stream, AsyncStream):
+        return
+    try:
+        await response_stream.close()
+    except Exception as exc:
+        llm_logger.warning("Failed to close OpenAI SDK stream: %s", exc)
+
+
 def _resolved_api_key_for_config(model_client_config: ModelClientConfig) -> str:
     if _should_omit_authorization(model_client_config):
         return "EMPTY"
@@ -1922,6 +1938,7 @@ class OpenAIModelClient(BaseModelClient):
             await tracer_record_data(llm_params=params)
 
         async_client = None
+        response_stream = None
         try:
             await trigger(
                 LLMCallEvents.LLM_INPUT,
@@ -2043,6 +2060,10 @@ class OpenAIModelClient(BaseModelClient):
                 error_msg=f"openAI API async stream error: {error_detail}"
             ) from e
         finally:
+            # Close the SDK stream at once, so a stream the reader stopped early
+            # releases its connection now, not when it is garbage collected.
+            if response_stream is not None:
+                await _close_openai_stream(response_stream)
             # Only close clients we own (fallback path). Shared/pooled clients
             # are long-lived; closing them on the hot path would tear down the
             # shared transport.

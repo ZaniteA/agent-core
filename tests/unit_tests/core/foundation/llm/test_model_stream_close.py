@@ -2,9 +2,11 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Model.stream closes the client stream as soon as the reader stops reading."""
 
+import json
 from contextlib import aclosing
 from unittest.mock import patch
 
+import httpx
 import pytest
 
 from openjiuwen.core.foundation.llm import (
@@ -13,7 +15,9 @@ from openjiuwen.core.foundation.llm import (
     ModelClientConfig,
     ModelRequestConfig,
     ProviderType,
+    UserMessage,
 )
+from openjiuwen.core.foundation.llm.model_clients.openai_model_client import OpenAIModelClient
 
 
 class _ClientStream:
@@ -43,8 +47,8 @@ class _ClientStream:
                 raise self.close_error
 
 
-def _build_model_with_stream(stream_fn) -> Model:
-    model = Model(
+def _build_model() -> Model:
+    return Model(
         model_client_config=ModelClientConfig(
             client_provider=ProviderType.OpenAI,
             api_key="sk-test",
@@ -53,6 +57,10 @@ def _build_model_with_stream(stream_fn) -> Model:
         ),
         model_config=ModelRequestConfig(model="mock-model"),
     )
+
+
+def _build_model_with_stream(stream_fn) -> Model:
+    model = _build_model()
     model._client.stream = stream_fn
     return model
 
@@ -106,3 +114,57 @@ async def test_model_stream_logs_close_failure_instead_of_raising():
     assert client_stream.closed is True
     assert logger.warning.call_args.args[0] == "Failed to close LLM client stream: %s"
     assert isinstance(logger.warning.call_args.args[1], ValueError)
+
+
+class _ChatBody(httpx.AsyncByteStream):
+    """Chat Completions SSE body that records whether the client closed it."""
+
+    def __init__(self):
+        self.closed = False
+
+    async def __aiter__(self):
+        for text in ("frame-1", "frame-2"):
+            chunk = {
+                "id": "chatcmpl-1",
+                "object": "chat.completion.chunk",
+                "created": 0,
+                "model": "mock-model",
+                "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": None}],
+            }
+            yield f"data: {json.dumps(chunk)}\n\n".encode()
+        yield b"data: [DONE]\n\n"
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+@pytest.mark.asyncio
+async def test_chat_stream_stopped_early_closes_response_but_keeps_shared_client(monkeypatch):
+    bodies = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(_ChatBody())
+        return httpx.Response(200, stream=bodies[-1], headers={"content-type": "text/event-stream"})
+
+    original_init = httpx.AsyncClient.__init__
+
+    def init_with_handler(client, *args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler)
+        kwargs.pop("proxy", None)
+        original_init(client, *args, **kwargs)
+
+    monkeypatch.setattr(httpx.AsyncClient, "__init__", init_with_handler)
+    # A Chat client cached by another test would not use the handler.
+    await OpenAIModelClient.aclose()
+    model = _build_model()
+    try:
+        async with aclosing(model.stream(messages=[UserMessage(content="hi")])) as chunks:
+            async for _ in chunks:
+                break
+
+        # Closed at once, not when the abandoned stream is garbage collected.
+        assert bodies[0].closed is True
+        (shared_client,) = OpenAIModelClient._client_cache.values()
+        assert shared_client.is_closed() is False
+    finally:
+        await OpenAIModelClient.aclose()
