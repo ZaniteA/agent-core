@@ -18,6 +18,7 @@ import httpx
 from openjiuwen.core.common.logging import llm_logger as logger
 from openjiuwen.core.foundation.llm.schema.message import AssistantMessage
 from openjiuwen.core.foundation.llm.schema.message_chunk import AssistantMessageChunk
+from openjiuwen.core.foundation.llm.utils.openai_urls import normalize_openai_base_url
 from openjiuwen.core.foundation.llm.utils.request_parameter_fallback import RequestParameterFallback
 from openjiuwen.core.runner.callback import trigger
 from openjiuwen.core.runner.callback.events import LLMCallEvents
@@ -151,13 +152,11 @@ class OpenAIAccountResponsesTransport:
             self._client = None
 
     def _responses_url(self) -> str:
-        # Clean the base the way Chat mode does (strip a trailing /chat/completions),
+        # Clean the base with Chat mode's rule (trim spaces, a trailing / and /chat/completions),
         # and never add /responses twice.
-        base = self.base_url
+        base = normalize_openai_base_url(self.base_url)
         if base.endswith("/responses"):
             return base
-        if base.endswith("/chat/completions"):
-            base = base[: -len("/chat/completions")].rstrip("/")
         return f"{base}/responses"
 
     async def _get_client(self) -> httpx.AsyncClient:

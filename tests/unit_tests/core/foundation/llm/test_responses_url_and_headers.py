@@ -9,6 +9,7 @@ import pytest
 
 from openjiuwen.core.foundation.llm import Model, ModelClientConfig, ModelRequestConfig
 from openjiuwen.core.foundation.llm.schema.config import LLMAuthMode
+from openjiuwen.core.foundation.llm.utils.openai_urls import is_openai_api_host
 from openjiuwen.core.foundation.llm.utils.responses_utils import OpenAIAccountResponsesError, build_headers
 
 _RESPONSES_SSE = (
@@ -73,6 +74,9 @@ async def _call(model: Model, *, stream: bool, **kwargs) -> None:
         f"{_OPENROUTER_BASE}/chat/completions/",
         f"{_OPENROUTER_BASE}/responses",
         f"{_OPENROUTER_BASE}/responses/",
+        # Spaces or a newline around the base (for example from an env file) are trimmed as in Chat mode.
+        f"  {_OPENROUTER_BASE}/chat/completions  ",
+        f"{_OPENROUTER_BASE}/\n",
     ],
 )
 @pytest.mark.parametrize("stream", [False, True])
@@ -106,8 +110,9 @@ async def test_no_key_sends_no_authorization_header(stream):
     assert "authorization" not in sent_requests[0].headers
 
 
+@pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.asyncio
-async def test_custom_headers_without_key_send_only_the_custom_headers():
+async def test_custom_headers_without_key_send_only_the_custom_headers(stream):
     sent_requests: list[httpx.Request] = []
     model = _responses_model(
         sent_requests,
@@ -117,27 +122,33 @@ async def test_custom_headers_without_key_send_only_the_custom_headers():
         custom_headers={"X-Api-Key": "gateway-key"},
     )
 
-    await model.invoke("hello")
+    await _call(model, stream=stream)
 
     assert "authorization" not in sent_requests[0].headers
     assert sent_requests[0].headers["X-Api-Key"] == "gateway-key"
 
 
+@pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.asyncio
-async def test_api_key_is_still_sent_as_bearer_token():
+async def test_api_key_is_still_sent_as_bearer_token(stream):
     sent_requests: list[httpx.Request] = []
     model = _responses_model(sent_requests, _OPENROUTER_BASE, api_key="sk-test")
 
-    await model.invoke("hello")
+    await _call(model, stream=stream)
 
     assert sent_requests[0].headers["Authorization"] == "Bearer sk-test"
 
 
+@pytest.mark.parametrize(
+    "api_base",
+    ["https://api.openai.com/v1", "https://eu.api.openai.com/v1", "https://us.api.openai.com/v1"],
+)
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.asyncio
-async def test_session_headers_go_to_api_openai_com(stream):
+async def test_session_headers_go_to_openai_api_hosts(api_base, stream):
+    """api.openai.com and its regional hosts get the session headers."""
     sent_requests: list[httpx.Request] = []
-    model = _responses_model(sent_requests, "https://api.openai.com/v1")
+    model = _responses_model(sent_requests, api_base)
 
     await _call(model, stream=stream, session_id="session-1")
 
@@ -152,8 +163,9 @@ async def test_session_headers_go_to_api_openai_com(stream):
         "https://dashscope.aliyuncs.com/compatible-mode/v1",
         "https://api.deepseek.com",
         "http://localhost:8000/v1",
-        # The host must be api.openai.com itself, not a name that merely starts with it.
+        # The host must be api.openai.com or a regional host under it, not a name that merely starts with it.
         "https://api.openai.com.example/v1",
+        "https://api.openai.com.evil.test/v1",
     ],
 )
 @pytest.mark.parametrize("stream", [False, True])
@@ -167,6 +179,25 @@ async def test_session_headers_stay_off_other_hosts(api_base, stream):
     assert len(sent_requests) == 1
     assert "session_id" not in sent_requests[0].headers
     assert "x-client-request-id" not in sent_requests[0].headers
+
+
+@pytest.mark.parametrize(
+    ("api_base", "expected"),
+    [
+        ("https://api.openai.com/v1", True),
+        ("https://eu.api.openai.com/v1", True),
+        ("https://API.OPENAI.COM:443/v1/chat/completions", True),
+        (" https://us.api.openai.com/v1\n", True),
+        ("https://api.openai.com.evil.test/v1", False),
+        ("https://evilapi.openai.com/v1", False),
+        ("https://openai.com/v1", False),
+        ("https://chatgpt.com/backend-api/codex", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_is_openai_api_host(api_base, expected):
+    assert is_openai_api_host(api_base) is expected
 
 
 def test_build_headers_without_token_has_no_authorization():
