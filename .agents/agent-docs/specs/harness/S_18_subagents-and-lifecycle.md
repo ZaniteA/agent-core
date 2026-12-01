@@ -18,7 +18,7 @@ author_email: yangzequ1@huawei.com
 |---|---|
 | 类型 | spec |
 | 关联模块 | `openjiuwen/harness/subagents/`（9 文件）、`openjiuwen/harness/tools/cua/`、`openjiuwen/harness/subagent_lifecycle.py`、`openjiuwen/harness/manifest/harness_elements.py`（subagent 构建器） |
-| 最近一次修订日期 | 2026-11-27 |
+| 最近一次修订日期 | 2026-12-01 |
 | 关联 feature | F_05_browser-task-integrity、F_07_browser-jev-policy、F_08_browser-jev-handover、F_09_browser-runtime-phase-contract、F_10_browser-runtime-simplification、F_11_browser-p0-closure、F_12_browser-jev-shared-observation、F_13_browser-local-decision-loop、F_14_browser-model-usage-summary、F_20_react-iteration-limit、F_21_cua-desktop-subagent |
 
 ## 范围 / 边界
@@ -75,9 +75,17 @@ Browser 的完整工具、Rails、运行时与宿主接入统一见
    `_resolve_runtime_settings` 解析浏览器运行时；`_browser_model_with_temperature(model, temp)`
    设置浏览器模型温度；`_coerce_browser_instance` 归一实例形态。
    Playwright MCP 配置开启 `include_image_content`，截图以图片送达视觉模型；`create_browser_agent`
-   在调用方未传入时注入 `MultimodalContextSummarizerRail`（默认保留最近 3 张截图）。
-   `BrowserRuntimeRail` 在 `before_invoke` 记下浏览器 DeepAgent 的图像支持，模型与工具回调
-   （只拿到内层 ReActAgent）复用该结果，使系统提示、Batch 截图检查与工具白名单一致。
+   在调用方未传入时注入 `MultimodalContextSummarizerRail(tool_images_only=True)`（默认保留最近 3 张
+   工具截图，不归档用户发送的图片）。
+   `BrowserRuntimeRail` 在 `before_invoke` 对浏览器 DeepAgent 判定一次本轮的图像支持，模型与工具回调
+   （只拿到内层 ReActAgent）复用该结果，使系统提示、Batch 截图检查与工具白名单一致；
+   `browser_batch_interact` 的 `op=screenshot` 对所有模型都拒绝（Batch 步骤不把截图交给模型），
+   视觉模型被引导改用 `browser_take_screenshot`。该结果同时写入 `BrowserService.image_input_supported`：
+   服务运行 worker（`browser_task` 启动、没有 rail 的 ReActAgent）时据此设置 `image_input_allowed`，
+   不支持图像的模型只得到文本占位，不会收到截图。
+   浏览器 MCP 客户端在进程内替换所有 stdio / streamable-HTTP 服务器的核心客户端，因此必须经
+   `extract_browser_mcp_tool_result` 与核心客户端同样转换结果，只多两条浏览器规则：非图片二进制块
+   写为 `[binary content: <mime>]`，resource link 写为其 URI。
 7. **同步创建路径**：`create_*_agent(config, ...)` 是同步（复用 `create_deep_agent` 的
    同步构造，`S_01` 不变量 3）；`enable_subagent_runtime` 时才进 `S_10` 的异步控制面。
 8. **manifest 侧预设与 `subagents/` 预设同源**：`S_12` 的 `build_*_subagent` 是

@@ -55,9 +55,9 @@ Create the browser sub-agent. On top of a plain deep agent, this factory:
 1. Resolves the requested `browser_capabilities` against the trusted capability catalog (unknown names raise `ValueError` listing the available capabilities).
 2. Builds a [`BrowserAgentRuntime`](#class-openjiuwenharnesstoolsbrowser_moveplaywright_runtimeruntimebrowseragentruntime) from `settings` (or from the model's client config / environment when `settings` is omitted).
 3. Appends the [runtime helper tools](../tools/browser_tools.md#runtime-helper-tools) to any caller-provided `tools`.
-4. Appends a [`BrowserRuntimeRail`](#class-openjiuwenharnesstoolsbrowser_moveplaywright_runtimeruntimebrowserruntimerail) to any caller-provided `rails`, plus a `MultimodalContextSummarizerRail` that keeps only the 3 latest screenshots as images in the context (skipped when the caller already passes one).
+4. Appends a [`BrowserRuntimeRail`](#class-openjiuwenharnesstoolsbrowser_moveplaywright_runtimeruntimebrowserruntimerail) to any caller-provided `rails`, plus a `MultimodalContextSummarizerRail(tool_images_only=True)` that keeps only the 3 latest screenshots as images in the context and never archives images the user sent with the task (skipped when the caller already passes one).
 
-When the model accepts images, `browser_take_screenshot` is offered and its screenshot is sent to the model as an image. Otherwise the tool is hidden and the system prompt tells the model not to take screenshots.
+When the model accepts images, `browser_take_screenshot` is offered and its screenshot is sent to the model as an image. If the model passes `filename`, Playwright MCP saves the file and returns no image. When the model does not accept images, the tool is hidden, the system prompt tells the model not to take screenshots, and the worker agent that `browser_task` starts gets a text placeholder instead of the image. `browser_batch_interact` refuses `op=screenshot` steps for every model, because a batch step never shows its screenshot to the model; a model that accepts images is told to call `browser_take_screenshot` instead.
 
 The default system prompt (locale-specific, `cn`/`en`) instructs the agent to prefer compact probes over snapshots, to use `browser_run_code` only with a known selector, and to claim completion only when the outcome is evidenced on the page.
 
