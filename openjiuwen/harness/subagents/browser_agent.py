@@ -510,10 +510,11 @@ def create_browser_agent(
     recall_tool = BrowserOffloadRecallTool(workspace, language=resolved_language)
     injected_rails: List[AgentRail] = [BrowserRuntimeRail(browser_backend, recall_tool=recall_tool)]
     injected_tools.append(recall_tool)
-    # Screenshots now reach the model as images: keep only the latest few in context.
+    # Screenshots now reach the model as images: keep only the latest few in context,
+    # and never archive images the user sent with the task.
     # A caller's own summarizer rail (with its own keep count) wins.
     if not any(isinstance(rail, MultimodalContextSummarizerRail) for rail in rails or []):
-        injected_rails.append(MultimodalContextSummarizerRail())
+        injected_rails.append(MultimodalContextSummarizerRail(tool_images_only=True))
 
     browser_state_processor = (
         "BrowserStateContextProcessor",
