@@ -487,3 +487,15 @@ def test_batch_interact_schema_supports_single_action_and_exposes_condition_wait
     assert "default 2500" in (
         tool.card.input_params["properties"]["timeout_ms"]["description"].lower()
     )
+
+
+def test_batch_interact_schema_offers_no_screenshot_step() -> None:
+    # A batch step never shows its screenshot to the model, and the rail refuses it.
+    tool = BrowserBatchInteractTool(_make_runtime())
+    steps_schema = tool.card.input_params["properties"]["steps"]
+    step_properties = steps_schema["items"]["properties"]
+
+    assert "screenshot" not in step_properties["op"]["enum"]
+    assert "screenshot" not in steps_schema["description"]
+    assert "path" not in step_properties
+    assert "full_page" not in step_properties

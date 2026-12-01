@@ -79,8 +79,8 @@ Browser 的完整工具、Rails、运行时与宿主接入统一见
    工具截图，不归档用户发送的图片）。
    `BrowserRuntimeRail` 在 `before_invoke` 对浏览器 DeepAgent 判定一次本轮的图像支持，模型与工具回调
    （只拿到内层 ReActAgent）复用该结果，使系统提示、Batch 截图检查与工具白名单一致；
-   `browser_batch_interact` 的 `op=screenshot` 对所有模型都拒绝（Batch 步骤不把截图交给模型），
-   视觉模型被引导改用 `browser_take_screenshot`。该结果同时写入 `BrowserService.image_input_supported`：
+   `browser_batch_interact` 的 schema 不提供 `screenshot` 操作，传入的 `op=screenshot` 对所有模型都拒绝
+   （Batch 步骤不把截图交给模型），视觉模型被引导改用 `browser_take_screenshot`。该结果同时写入 `BrowserService.image_input_supported`：
    服务运行 worker（`browser_task` 启动、没有 rail 的 ReActAgent）时据此设置 `image_input_allowed`，
    不支持图像的模型只得到文本占位，不会收到截图。
    浏览器 MCP 客户端在进程内替换所有 stdio / streamable-HTTP 服务器的核心客户端，因此必须经

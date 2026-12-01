@@ -16,6 +16,7 @@ files:
   - openjiuwen/harness/tools/browser_move/clients/streamable_http_client.py
   - openjiuwen/harness/tools/browser_move/playwright_runtime/config.py
   - openjiuwen/harness/tools/browser_move/playwright_runtime/runtime.py
+  - openjiuwen/harness/tools/browser_move/playwright_runtime/runtime_tools.py
   - openjiuwen/harness/tools/browser_move/playwright_runtime/service.py
   - openjiuwen/harness/rails/multimodal_context_summarizer_rail.py
   - openjiuwen/harness/subagents/browser_agent.py
@@ -93,8 +94,9 @@ More changes keep the fix from wasting context or misleading the model:
 - `BrowserRuntimeRail.after_tool_call` takes `multimodal` out of the result while it writes the
   tool message text, receipts and evidence, and puts it back at the end (in a new dict), also when
   that work fails. Without this, the 18,176-character base64 image was also sent as tool text.
-- `browser_batch_interact` steps with `op=screenshot` are refused for every model, because a batch
-  step never shows its image to the model. A vision model is told to call `browser_take_screenshot`.
+- `browser_batch_interact` no longer offers a screenshot step, because a batch step never shows its
+  image to the model. A step with `op=screenshot` is still refused for every model, and a vision model
+  is told to call `browser_take_screenshot`.
 - `create_browser_agent` adds the existing `MultimodalContextSummarizerRail` (keeps the 3 latest
   screenshots as images), unless the caller already passes one. It uses the new
   `tool_images_only` option, so it archives only tool-result images, never images the user sent
