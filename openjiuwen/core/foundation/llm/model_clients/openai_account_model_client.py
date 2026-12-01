@@ -22,12 +22,14 @@ from openjiuwen.extensions.external_provider.openai_auth.openai_account_auth imp
     DEFAULT_OPENAI_ACCOUNT_BASE_URL as _DEFAULT_OPENAI_ACCOUNT_BASE_URL,
     OpenAIAccountAuthError,
     OpenAIAccountAuthManager,
+    default_openai_account_auth_path,
 )
 from openjiuwen.extensions.external_provider.openai_auth.openai_account_models import OpenAIAccountModelCatalog
 from openjiuwen.core.foundation.llm.utils.responses_utils import (
     OpenAIAccountResponsesError,
     build_request_body,
 )
+from openjiuwen.core.foundation.llm.utils.openai_urls import normalize_openai_base_url
 from openjiuwen.core.foundation.llm.utils.responses_transport import (
     OpenAIAccountResponsesTransport,
     SharedResponsesClients,
@@ -65,7 +67,7 @@ class OpenAIAccountModelClient(BaseModelClient):
     # Process-wide cache of long-lived httpx clients borrowed by this client's
     # Responses transports, one per connection identity (see ``connection_key``),
     # like ``OpenAIModelClient._client_cache``, with one client per event loop.
-    # The access token is sent per request, so it is not part of the identity.
+    # The access token is sent per request; the identity holds the account.
     _responses_client_cache: SharedResponsesClients = SharedResponsesClients()
 
     def _get_client_name(self) -> str:
@@ -522,15 +524,31 @@ class OpenAIAccountModelClient(BaseModelClient):
     def connection_key(cls, model_client_config: ModelClientConfig) -> Tuple:
         """Connection identity used to bucket/reuse cached HTTP clients.
 
+        The key is the base address (cleaned as the request address is), the
+        TLS settings and the account. A shared client keeps the cookies the
+        backend sets, so two accounts never share one. The auth manager exposes
+        no account id, so the account is its token store (``auth_path``): one
+        store holds one account's tokens. An auth manager without ``auth_path``
+        counts as its own account; the key holds the manager itself, which
+        keeps it alive, so another manager can't take over its identity.
         ``api_base`` already determines the proxy, so proxy is not part of the
         key. Exposed as a classmethod so callers can compute the same key to
         select connections to close via :meth:`aclose_connections`.
         """
         cfg = model_client_config
+        auth_manager = (cfg.__pydantic_extra__ or {}).get("openai_account_auth_manager")
+        if auth_manager is None:
+            # The client builds a default auth manager, which uses the default store.
+            account = str(default_openai_account_auth_path())
+        elif getattr(auth_manager, "auth_path", None) is not None:
+            account = str(auth_manager.auth_path)
+        else:
+            account = auth_manager
         return (
-            (cfg.api_base or "").rstrip("/"),
+            normalize_openai_base_url(cfg.api_base),
             cfg.verify_ssl,
             cfg.ssl_cert,
+            account,
         )
 
     def _get_transport(self, *, timeout: Optional[float]) -> OpenAIAccountResponsesTransport:

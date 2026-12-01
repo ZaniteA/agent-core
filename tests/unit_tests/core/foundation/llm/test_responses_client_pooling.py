@@ -54,7 +54,8 @@ class _TrackedBody(httpx.AsyncByteStream):
 class _Endpoint:
     """Fake Responses endpoint that also builds the HTTP clients the transports ask for."""
 
-    def __init__(self):
+    def __init__(self, set_cookie: str | None = None):
+        self.set_cookie = set_cookie
         self.requests: list[httpx.Request] = []
         self.bodies: list[_TrackedBody] = []
         self.clients: list[httpx.AsyncClient] = []
@@ -66,7 +67,10 @@ class _Endpoint:
         self.requests.append(request)
         body = _TrackedBody()
         self.bodies.append(body)
-        return httpx.Response(200, stream=body, headers={"content-type": "text/event-stream"})
+        headers = {"content-type": "text/event-stream"}
+        if self.set_cookie:
+            headers["set-cookie"] = self.set_cookie
+        return httpx.Response(200, stream=body, headers=headers)
 
     def make_client(self) -> httpx.AsyncClient:
         built_on = asyncio.get_running_loop()
@@ -106,23 +110,31 @@ def _make_model(use_shared: bool = True, api_key: str = "sk-test") -> Model:
 
 
 class _FakeAuthManager:
+    def __init__(self, auth_path: str | None = None):
+        if auth_path is not None:
+            self.auth_path = auth_path
+
     def resolve_access_token(self, *, force_refresh: bool = False) -> str:
         return "access-token"
 
 
-def _account_config(use_shared: bool = True) -> ModelClientConfig:
+def _account_config(use_shared: bool = True, auth_manager: _FakeAuthManager | None = None) -> ModelClientConfig:
     return ModelClientConfig(
         client_provider=ProviderType.OpenAIAccount,
         api_key="",
         api_base=DEFAULT_OPENAI_ACCOUNT_BASE_URL,
         verify_ssl=False,
         use_shared_llm_http_client=use_shared,
-        openai_account_auth_manager=_FakeAuthManager(),
+        openai_account_auth_manager=auth_manager or _FakeAuthManager(),
     )
 
 
-def _make_account_client(use_shared: bool = True) -> OpenAIAccountModelClient:
-    return OpenAIAccountModelClient(ModelRequestConfig(model="gpt-5.4-mini"), _account_config(use_shared))
+def _make_account_client(
+    use_shared: bool = True, auth_manager: _FakeAuthManager | None = None
+) -> OpenAIAccountModelClient:
+    return OpenAIAccountModelClient(
+        ModelRequestConfig(model="gpt-5.4-mini"), _account_config(use_shared, auth_manager)
+    )
 
 
 async def _read_all(stream) -> None:
@@ -366,6 +378,30 @@ class TestOpenAIAccountClientPooling:
         assert len(endpoint.clients) == 2
         assert all(c.is_closed for c in endpoint.clients)
         assert OpenAIAccountModelClient._responses_client_cache.snapshot() == {}
+
+    @pytest.mark.asyncio
+    async def test_accounts_never_share_a_client_or_its_cookies(self):
+        # The backend sets a cookie; a shared client would send it with every account's requests.
+        endpoint = _Endpoint(set_cookie="session=first-account")
+        first = _make_account_client(auth_manager=_FakeAuthManager(auth_path="first.json"))
+        second = _make_account_client(auth_manager=_FakeAuthManager(auth_path="second.json"))
+        no_store = _make_account_client(auth_manager=_FakeAuthManager())
+        first_again = _make_account_client(auth_manager=_FakeAuthManager(auth_path="first.json"))
+
+        with endpoint.serve():
+            for client in (first, second, no_store, first_again):
+                await client.invoke("hi")
+
+        # One client per account; the same token store is the same account.
+        assert len(endpoint.clients) == 3
+        cookies = [request.headers.get("cookie") for request in endpoint.requests]
+        assert cookies == [None, None, None, "session=first-account"]
+
+    def test_connection_key_cleans_the_address_as_requests_do(self):
+        config = _account_config()
+        messy = config.model_copy(update={"api_base": f" {DEFAULT_OPENAI_ACCOUNT_BASE_URL}/chat/completions/ "})
+
+        assert OpenAIAccountModelClient.connection_key(messy) == OpenAIAccountModelClient.connection_key(config)
 
 
 class TestFakeServerReset:
