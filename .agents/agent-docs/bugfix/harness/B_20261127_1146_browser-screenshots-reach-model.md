@@ -133,7 +133,10 @@ Behaviour changes worth knowing:
 
 ## Regression evidence and scope
 
-- New unit tests, one or more per cause. Without the fixes they fail.
+- New unit tests, one or more per cause. Without the source changes, 22 of the 27 new test cases
+  fail. The 5 that pass check behaviour that must not change: a caller's own summarizer rail is
+  used as is, and a lone audio block or resource link from another MCP server still gives the same
+  short text as before.
   - `test_config.py`: both clients, the config flag, the per-run image switch, audio and resource
     links;
   - `test_browser_runtime_tools.py`: config → client → `MCPTool` → rail → collector; the batch tool
@@ -147,8 +150,9 @@ Behaviour changes worth knowing:
   - `test_tool_render_for_llm.py`: a plain dict rendered without images;
   - the Chat request test
     `test_react_agent_api_modes.py::test_browser_screenshot_reaches_chat_as_an_image`.
-- Wider run on the browser_move, react_agent, core tool, render,
-  summarizer, CUA, progressive tool and terminal stream tests: 2246 passed, 67 skipped.
+- Test run over the browser_move, react_agent, core tool and core LLM folders, plus the render,
+  summarizer, CUA, progressive tool and terminal stream tests: 3232 passed, 70 skipped. It covers
+  every new and changed test, and the saved request copies.
 - Live run with this change (OpenRouter, `openai/gpt-5.6-luna` declared with
   `supports_vision=True`, Chat mode; a local page whose only content is a PNG of the code `K7Q-42M`): every agent request said the model can inspect images and offered
   `browser_take_screenshot`; the request after the screenshot had 1 image part; the screenshot tool
