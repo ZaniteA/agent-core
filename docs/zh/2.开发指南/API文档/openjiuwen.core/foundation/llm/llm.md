@@ -259,7 +259,7 @@ class openjiuwen.core.foundation.llm.model_clients.openai_model_client.OpenAIMod
 
 继承 `BaseModelClient`，对接兼容OpenAI格式的API，使用 `ModelClientConfig` 的 api_key、api_base、timeout、verify_ssl、ssl_cert 等；实现 `invoke`、`stream`，支持 tool_calls、output_parser。
 
-该客户端维护进程级的长连接 HTTP 客户端缓存，调用之间复用连接：Chat Completions 使用 `AsyncOpenAI` 客户端，Responses 模式（`api_mode="responses"`）使用 httpx 客户端，每个事件循环各一个。两者均按 `api_key`、`api_base`、`verify_ssl`、`ssl_cert` 分桶，超时随每个请求发送。可通过 `connection_key` 计算连接标识，通过 `aclose` / `aclose_connections` 关闭全部缓存客户端或指定配置对应的客户端。设置 `use_shared_llm_http_client=False` 时，每次调用新建客户端并在调用结束后关闭。
+该客户端维护进程级的长连接 HTTP 客户端缓存，调用之间复用连接：Chat Completions 使用 `AsyncOpenAI` 客户端，Responses 模式（`api_mode="responses"`）使用 httpx 客户端，每个事件循环各一个。两者均按 `api_key`、`api_base`、`verify_ssl`、`ssl_cert` 分桶。Responses 模式下超时随每个请求发送；Chat 模式下仅在调用传入超时时随请求发送。可通过 `connection_key` 计算连接标识，通过 `aclose` / `aclose_connections` 关闭全部缓存客户端或指定配置对应的客户端；对于 Responses 客户端，只关闭当前事件循环的客户端，其他事件循环的客户端会被丢弃。设置 `use_shared_llm_http_client=False` 时，每次调用新建客户端并在调用结束后关闭。
 
 **参数**：
 
@@ -282,7 +282,7 @@ class openjiuwen.core.foundation.llm.model_clients.openai_account_model_client.O
 
 继承 `BaseModelClient`，对接 OpenAI 账户后端（`chatgpt.com/backend-api/codex`）。该 provider 不要求在 `ModelClientConfig` 中配置 `api_key`，而是在请求时通过 `OpenAIAccountAuthManager` 从本地 OAuth 凭据存储中解析访问令牌，并在令牌过期时自动刷新；实现 `invoke`、`stream`，支持 tool_calls、output_parser。
 
-该客户端维护进程级 httpx 长连接客户端缓存，每个连接标识和事件循环各保留一个。连接标识包括基础地址、`verify_ssl`、`ssl_cert` 与账户（认证管理器的令牌存储路径 `auth_path`），因此不同账户不会共用客户端及其 Cookie。访问令牌随每个请求发送。类方法 `connection_key`、`aclose`、`aclose_connections` 的用法与 `OpenAIModelClient` 相同。设置 `use_shared_llm_http_client=False` 时，每次调用新建客户端并在调用结束后关闭。
+该客户端维护进程级 httpx 长连接客户端缓存，每个连接标识和事件循环各保留一个。连接标识包括基础地址、`verify_ssl`、`ssl_cert` 与账户（认证管理器的令牌存储路径 `auth_path`），因此位于不同令牌存储中的账户不会共用客户端及其 Cookie。访问令牌和超时随每个请求发送。类方法 `connection_key`、`aclose`、`aclose_connections` 的用法与 `OpenAIModelClient` 相同：`aclose` / `aclose_connections` 关闭当前事件循环的客户端，其他事件循环的客户端会被丢弃。设置 `use_shared_llm_http_client=False` 时，每次调用新建客户端并在调用结束后关闭。
 
 **参数**：
 
