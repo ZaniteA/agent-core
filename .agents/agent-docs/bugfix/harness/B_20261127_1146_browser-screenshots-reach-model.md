@@ -138,7 +138,7 @@ Behaviour changes worth knowing:
   `test_react_agent_api_modes.py::test_browser_screenshot_reaches_chat_as_an_image`.
   Without the fixes they fail.
 - Wider run on 1 Dec 2026 (Windows, Python 3.11): browser_move, react_agent, core tool, render,
-  summarizer, CUA, progressive tool and terminal stream tests: 2242 passed, 67 skipped, 3 failed.
+  summarizer, CUA, progressive tool and terminal stream tests: 2243 passed, 67 skipped, 3 failed.
   The 3 failures (`test_dynamic_sort_probe_emits_only_unique_actionable_targets`) are a Windows
   cp1252 encoding error and fail the same way without this change; with `PYTHONUTF8=1` that
   whole file passes.
