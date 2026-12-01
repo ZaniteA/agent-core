@@ -255,6 +255,8 @@ class openjiuwen.core.foundation.llm.model_clients.openai_model_client.OpenAIMod
 
 Inherits `BaseModelClient`, interfaces with OpenAI-compatible format APIs, uses `ModelClientConfig`'s api_key, api_base, timeout, verify_ssl, ssl_cert, etc.; implements `invoke`, `stream`, supports tool_calls, output_parser.
 
+The client keeps process-wide caches of long-lived HTTP clients, so calls reuse connections: an `AsyncOpenAI` client for Chat Completions, and in Responses mode (`api_mode="responses"`) an httpx client per event loop. Both are bucketed by `api_key`, `api_base`, `verify_ssl` and `ssl_cert`, and the timeout is sent with each request. Use `connection_key` to compute a connection identity, and `aclose` / `aclose_connections` to close all cached clients or those of the given configs. With `use_shared_llm_http_client=False`, each call builds its own client and closes it afterwards.
+
 **Parameters**:
 
 * **model_config** (ModelRequestConfig): Model request parameters.
@@ -275,6 +277,8 @@ class openjiuwen.core.foundation.llm.model_clients.openai_account_model_client.O
 ```
 
 Inherits `BaseModelClient`, interfaces with the OpenAI account backend (`chatgpt.com/backend-api/codex`). This provider does not require `api_key` in `ModelClientConfig`; instead, it resolves an access token at request time via `OpenAIAccountAuthManager` from the local OAuth credential store, and refreshes it automatically when it expires. Implements `invoke`, `stream`, and supports tool_calls, output_parser.
+
+The client keeps a process-wide cache of long-lived httpx clients, one per connection identity and event loop. The identity is the base address, `verify_ssl`, `ssl_cert` and the account (the auth manager's token store, `auth_path`), so different accounts never share a client or its cookies. The access token is sent with each request. The classmethods `connection_key`, `aclose` and `aclose_connections` work as on `OpenAIModelClient`. With `use_shared_llm_http_client=False`, each call builds its own client and closes it afterwards.
 
 **Parameters**:
 
