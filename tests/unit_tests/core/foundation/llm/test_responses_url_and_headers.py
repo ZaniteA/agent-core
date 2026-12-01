@@ -76,8 +76,9 @@ async def _call(model: Model, *, stream: bool, **kwargs) -> None:
         (f"{_OPENROUTER_BASE}/chat/completions", f"{_OPENROUTER_BASE}/responses", True),
         (f"{_OPENROUTER_BASE}/responses", f"{_OPENROUTER_BASE}/responses", False),
         (f"{_OPENROUTER_BASE}/responses", f"{_OPENROUTER_BASE}/responses", True),
-        # Spaces or a newline around the base (for example from an env file) are trimmed as in Chat mode.
-        (f"  {_OPENROUTER_BASE}\n", f"{_OPENROUTER_BASE}/responses", False),
+        # Spaces and a newline around the base (for example from an env file) are trimmed first, as in Chat
+        # mode, so a trailing /chat/completions is still found.
+        (f"  {_OPENROUTER_BASE}/chat/completions\n", f"{_OPENROUTER_BASE}/responses", False),
     ],
 )
 @pytest.mark.asyncio
@@ -139,12 +140,19 @@ async def test_api_key_is_still_sent_as_bearer_token(stream):
     assert sent_requests[0].headers["Authorization"] == "Bearer sk-test"
 
 
-@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    ("api_base", "stream"),
+    [
+        ("https://api.openai.com/v1", False),
+        # A regional host: an exact-host rule would refuse it.
+        ("https://eu.api.openai.com/v1", True),
+    ],
+)
 @pytest.mark.asyncio
-async def test_session_headers_go_to_openai_api_hosts(stream):
+async def test_session_headers_go_to_openai_api_hosts(api_base, stream):
     """OpenAI's own API hosts get the session headers (the full host list is in ``test_is_openai_api_host``)."""
     sent_requests: list[httpx.Request] = []
-    model = _responses_model(sent_requests, "https://api.openai.com/v1")
+    model = _responses_model(sent_requests, api_base)
 
     await _call(model, stream=stream, session_id="session-1")
 
@@ -152,12 +160,19 @@ async def test_session_headers_go_to_openai_api_hosts(stream):
     assert sent_requests[0].headers["x-client-request-id"] == "session-1"
 
 
-@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    ("api_base", "stream"),
+    [
+        (_OPENROUTER_BASE, False),
+        # A look-alike host: a substring test would accept it.
+        ("https://api.openai.com.evil.test/v1", True),
+    ],
+)
 @pytest.mark.asyncio
-async def test_session_headers_stay_off_other_hosts(stream):
+async def test_session_headers_stay_off_other_hosts(api_base, stream):
     """Other hosts get no session headers (the full host list is in ``test_is_openai_api_host``)."""
     sent_requests: list[httpx.Request] = []
-    model = _responses_model(sent_requests, _OPENROUTER_BASE)
+    model = _responses_model(sent_requests, api_base)
 
     await _call(model, stream=stream, session_id="session-1")
 
