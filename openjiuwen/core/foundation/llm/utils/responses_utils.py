@@ -189,9 +189,10 @@ def convert_messages(messages: Union[str, list[BaseMessage], list[dict]]) -> tup
     fallback_tool_call_index = 0
 
     for message in _message_dicts(messages):
-        if _is_response_item(message):
-            # Already a Responses item (reasoning, function_call, item_reference, ...): send it as is.
-            inputs.append(message)
+        item = _ready_made_item(message)
+        if item is not None:
+            # Already a Responses item (reasoning, function_call, a Responses message, ...): send it as is.
+            inputs.append(item)
             continue
 
         role = str(message.get("role") or "user")
@@ -527,10 +528,38 @@ def _message_dicts(messages: Union[str, list[BaseMessage], list[dict]]) -> list[
     return converted
 
 
-def _is_response_item(message: dict[str, Any]) -> bool:
-    """Whether a message dict is a ready-made Responses input item: it has a ``type`` and no ``role``."""
+# Content part types of a Responses ``message`` item. Audio parts are not sent yet, so a
+# message that has one is still converted (and the audio dropped).
+_RESPONSES_MESSAGE_PART_TYPES = frozenset({"input_text", "input_image", "input_file", "output_text", "refusal"})
+
+
+def _ready_made_item(message: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """Return ``message`` as a ready-made Responses input item, or None if it must be converted.
+
+    Two shapes are ready-made and sent unchanged, in their place:
+
+    - a dict with a ``type`` and no ``role`` (``reasoning``, ``function_call``, ``item_reference``,
+      ...). An empty ``role`` key (``None`` or ``""``) is left out;
+    - a ``message`` item whose content is a list of Responses parts (``input_text``,
+      ``output_text``, ...), so its ``id``, ``status``, ``phase`` and ``annotations`` are kept.
+
+    Chat-style messages (no ``type``, string content, or Chat parts) are converted as before.
+    """
     item_type = message.get("type")
-    return not message.get("role") and isinstance(item_type, str) and bool(item_type)
+    if not isinstance(item_type, str) or not item_type:
+        return None
+    if not message.get("role"):
+        return {key: value for key, value in message.items() if key != "role"}
+    if item_type == "message" and _is_responses_content(message.get("content")):
+        return message
+    return None
+
+
+def _is_responses_content(content: Any) -> bool:
+    """Whether ``content`` is a non-empty list of Responses message parts only."""
+    return isinstance(content, list) and bool(content) and all(
+        isinstance(part, dict) and part.get("type") in _RESPONSES_MESSAGE_PART_TYPES for part in content
+    )
 
 
 def _content_as_text(content: Any) -> str:
@@ -566,7 +595,7 @@ def _user_content_parts(content: Any, content_text: str) -> list[dict[str, Any]]
     """Map user content to Responses parts in their original order.
     Adjacent text parts are merged into one ``input_text``.
     Image and file parts are kept (see :func:`_input_media_part`).
-    Other parts (audio, video) are dropped.
+    Other parts (Chat-style ``file`` parts, audio, video) are dropped.
     """
     if not isinstance(content, list):
         return [{"type": "input_text", "text": content_text}]
