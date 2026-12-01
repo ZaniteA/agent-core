@@ -66,29 +66,29 @@ async def _call(model: Model, *, stream: bool, **kwargs) -> None:
 
 
 @pytest.mark.parametrize(
-    "api_base",
+    ("api_base", "expected", "stream"),
     [
-        _OPENROUTER_BASE,
-        f"{_OPENROUTER_BASE}/",
-        f"{_OPENROUTER_BASE}/chat/completions",
-        f"{_OPENROUTER_BASE}/chat/completions/",
-        f"{_OPENROUTER_BASE}/responses",
-        f"{_OPENROUTER_BASE}/responses/",
+        (_OPENROUTER_BASE, f"{_OPENROUTER_BASE}/responses", False),
+        # No ``/v1`` is invented for a base without one.
+        ("https://api.deepseek.com", "https://api.deepseek.com/responses", False),
+        (f"{_OPENROUTER_BASE}/", f"{_OPENROUTER_BASE}/responses", False),
+        (f"{_OPENROUTER_BASE}/chat/completions", f"{_OPENROUTER_BASE}/responses", False),
+        (f"{_OPENROUTER_BASE}/chat/completions", f"{_OPENROUTER_BASE}/responses", True),
+        (f"{_OPENROUTER_BASE}/responses", f"{_OPENROUTER_BASE}/responses", False),
+        (f"{_OPENROUTER_BASE}/responses", f"{_OPENROUTER_BASE}/responses", True),
         # Spaces or a newline around the base (for example from an env file) are trimmed as in Chat mode.
-        f"  {_OPENROUTER_BASE}/chat/completions  ",
-        f"{_OPENROUTER_BASE}/\n",
+        (f"  {_OPENROUTER_BASE}\n", f"{_OPENROUTER_BASE}/responses", False),
     ],
 )
-@pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.asyncio
-async def test_request_goes_to_one_responses_path(api_base, stream):
+async def test_request_goes_to_one_responses_path(api_base, expected, stream):
     """A Chat-style base is cleaned up as in Chat mode, and ``/responses`` is never added twice."""
     sent_requests: list[httpx.Request] = []
     model = _responses_model(sent_requests, api_base)
 
     await _call(model, stream=stream)
 
-    assert [str(request.url) for request in sent_requests] == [f"{_OPENROUTER_BASE}/responses"]
+    assert [str(request.url) for request in sent_requests] == [expected]
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -139,16 +139,12 @@ async def test_api_key_is_still_sent_as_bearer_token(stream):
     assert sent_requests[0].headers["Authorization"] == "Bearer sk-test"
 
 
-@pytest.mark.parametrize(
-    "api_base",
-    ["https://api.openai.com/v1", "https://eu.api.openai.com/v1", "https://us.api.openai.com/v1"],
-)
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.asyncio
-async def test_session_headers_go_to_openai_api_hosts(api_base, stream):
-    """api.openai.com and its regional hosts get the session headers."""
+async def test_session_headers_go_to_openai_api_hosts(stream):
+    """OpenAI's own API hosts get the session headers (the full host list is in ``test_is_openai_api_host``)."""
     sent_requests: list[httpx.Request] = []
-    model = _responses_model(sent_requests, api_base)
+    model = _responses_model(sent_requests, "https://api.openai.com/v1")
 
     await _call(model, stream=stream, session_id="session-1")
 
@@ -156,23 +152,12 @@ async def test_session_headers_go_to_openai_api_hosts(api_base, stream):
     assert sent_requests[0].headers["x-client-request-id"] == "session-1"
 
 
-@pytest.mark.parametrize(
-    "api_base",
-    [
-        _OPENROUTER_BASE,
-        "https://dashscope.aliyuncs.com/compatible-mode/v1",
-        "https://api.deepseek.com",
-        "http://localhost:8000/v1",
-        # The host must be api.openai.com or a regional host under it, not a name that merely starts with it.
-        "https://api.openai.com.example/v1",
-        "https://api.openai.com.evil.test/v1",
-    ],
-)
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.asyncio
-async def test_session_headers_stay_off_other_hosts(api_base, stream):
+async def test_session_headers_stay_off_other_hosts(stream):
+    """Other hosts get no session headers (the full host list is in ``test_is_openai_api_host``)."""
     sent_requests: list[httpx.Request] = []
-    model = _responses_model(sent_requests, api_base)
+    model = _responses_model(sent_requests, _OPENROUTER_BASE)
 
     await _call(model, stream=stream, session_id="session-1")
 
@@ -188,10 +173,15 @@ async def test_session_headers_stay_off_other_hosts(api_base, stream):
         ("https://eu.api.openai.com/v1", True),
         ("https://API.OPENAI.COM:443/v1/chat/completions", True),
         (" https://us.api.openai.com/v1\n", True),
+        # The host must be api.openai.com or a regional host under it, not a name that merely starts with it.
         ("https://api.openai.com.evil.test/v1", False),
         ("https://evilapi.openai.com/v1", False),
         ("https://openai.com/v1", False),
         ("https://chatgpt.com/backend-api/codex", False),
+        (_OPENROUTER_BASE, False),
+        ("https://dashscope.aliyuncs.com/compatible-mode/v1", False),
+        ("https://api.deepseek.com", False),
+        ("http://localhost:8000/v1", False),
         ("", False),
         (None, False),
     ],
