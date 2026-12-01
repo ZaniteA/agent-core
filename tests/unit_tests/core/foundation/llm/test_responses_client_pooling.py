@@ -2,6 +2,9 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Tests for the shared HTTP clients behind Responses mode (API key and OpenAI account clients)."""
 
+import asyncio
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import aclosing
 from unittest.mock import MagicMock, patch
 
@@ -55,6 +58,9 @@ class _Endpoint:
         self.requests: list[httpx.Request] = []
         self.bodies: list[_TrackedBody] = []
         self.clients: list[httpx.AsyncClient] = []
+        # Requests a client sent from another event loop than the one it was built
+        # on. With real pooled connections these fail ("Event loop is closed").
+        self.loop_mismatches = 0
 
     async def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -63,7 +69,13 @@ class _Endpoint:
         return httpx.Response(200, stream=body, headers={"content-type": "text/event-stream"})
 
     def make_client(self) -> httpx.AsyncClient:
-        client = httpx.AsyncClient(transport=httpx.MockTransport(self.handler))
+        built_on = asyncio.get_running_loop()
+
+        async def handle(request: httpx.Request) -> httpx.Response:
+            self.loop_mismatches += asyncio.get_running_loop() is not built_on
+            return await self.handler(request)
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
         self.clients.append(client)
         return client
 
@@ -135,7 +147,7 @@ class TestSharedClientPooling:
         # Never closed on the hot path.
         assert endpoint.clients[0].is_closed is False
         key = OpenAIModelClient.connection_key(model.model_client_config)
-        assert OpenAIModelClient._responses_client_cache == {key: endpoint.clients[0]}
+        assert OpenAIModelClient._responses_client_cache.snapshot() == {key: endpoint.clients[0]}
 
     @pytest.mark.asyncio
     async def test_per_request_timeout_applied_without_rebuilding_client(self):
@@ -158,7 +170,7 @@ class TestSharedClientPooling:
             await _make_model(api_key="sk-tenant-b").invoke(messages=[UserMessage(content="hi")])
 
         assert len(endpoint.clients) == 2
-        assert len(OpenAIModelClient._responses_client_cache) == 2
+        assert len(OpenAIModelClient._responses_client_cache.snapshot()) == 2
 
     @pytest.mark.asyncio
     async def test_stream_closed_early_closes_response_but_keeps_shared_client(self):
@@ -194,12 +206,45 @@ class TestSharedClientPooling:
         with endpoint.serve():
             await model.invoke(messages=[UserMessage(content="hi")])
 
-        assert OpenAIModelClient._responses_client_cache
+        assert OpenAIModelClient._responses_client_cache.snapshot()
 
         await OpenAIModelClient.aclose()
 
         assert endpoint.clients[0].is_closed is True
-        assert OpenAIModelClient._responses_client_cache == {}
+        assert OpenAIModelClient._responses_client_cache.snapshot() == {}
+
+
+class TestEventLoops:
+    def test_each_asyncio_run_gets_its_own_shared_client(self):
+        model = _make_model()
+        endpoint = _Endpoint()
+
+        with endpoint.serve():
+            for _ in range(3):
+                asyncio.run(model.invoke(messages=[UserMessage(content="hi")]))
+
+        # A client from a loop that is gone is never reused.
+        assert len(endpoint.clients) == 3
+        assert endpoint.loop_mismatches == 0
+
+    def test_threads_running_their_own_loops_each_get_a_client(self):
+        model = _make_model()
+        endpoint = _Endpoint()
+        both_loops_running = threading.Barrier(2, timeout=10)
+
+        async def call_twice():
+            await model.invoke(messages=[UserMessage(content="hi")])
+            await asyncio.to_thread(both_loops_running.wait)
+            await model.invoke(messages=[UserMessage(content="hi again")])
+
+        with endpoint.serve(), ThreadPoolExecutor(max_workers=2) as pool:
+            for future in [pool.submit(asyncio.run, call_twice()) for _ in range(2)]:
+                future.result(timeout=30)
+
+        # Each loop reuses its own client for its second call.
+        assert len(endpoint.clients) == 2
+        assert len(endpoint.requests) == 4
+        assert endpoint.loop_mismatches == 0
 
 
 class TestAcloseConnections:
@@ -219,7 +264,7 @@ class TestAcloseConnections:
         keep_client, drop_client = endpoint.clients
         assert drop_client.is_closed is True
         assert keep_client.is_closed is False
-        assert OpenAIModelClient._responses_client_cache == {
+        assert OpenAIModelClient._responses_client_cache.snapshot() == {
             OpenAIModelClient.connection_key(model_keep.model_client_config): keep_client
         }
 
@@ -238,7 +283,7 @@ class TestFallbackClient:
         assert len(endpoint.clients) == 2
         assert all(client.is_closed for client in endpoint.clients)
         # Shared cache stays empty in fallback mode.
-        assert OpenAIModelClient._responses_client_cache == {}
+        assert OpenAIModelClient._responses_client_cache.snapshot() == {}
 
     @pytest.mark.asyncio
     async def test_request_is_the_same_with_and_without_shared_client(self):
@@ -271,7 +316,7 @@ class TestOpenAIAccountClientPooling:
         assert endpoint.clients[0].is_closed is False
         assert endpoint.read_timeouts() == [client.model_client_config.timeout, 7.5, 7.5]
         key = OpenAIAccountModelClient.connection_key(client.model_client_config)
-        assert OpenAIAccountModelClient._responses_client_cache == {key: endpoint.clients[0]}
+        assert OpenAIAccountModelClient._responses_client_cache.snapshot() == {key: endpoint.clients[0]}
 
     @pytest.mark.asyncio
     async def test_stream_closed_early_closes_response_but_keeps_shared_client(self):
@@ -300,14 +345,14 @@ class TestOpenAIAccountClientPooling:
         await OpenAIAccountModelClient.aclose_connections([other_config])
 
         assert [c.is_closed for c in endpoint.clients] == [False, True]
-        assert list(OpenAIAccountModelClient._responses_client_cache) == [
+        assert list(OpenAIAccountModelClient._responses_client_cache.snapshot()) == [
             OpenAIAccountModelClient.connection_key(client.model_client_config)
         ]
 
         await OpenAIAccountModelClient.aclose()
 
         assert all(c.is_closed for c in endpoint.clients)
-        assert OpenAIAccountModelClient._responses_client_cache == {}
+        assert OpenAIAccountModelClient._responses_client_cache.snapshot() == {}
 
     @pytest.mark.asyncio
     async def test_fallback_builds_and_closes_client_per_call(self):
@@ -320,7 +365,7 @@ class TestOpenAIAccountClientPooling:
 
         assert len(endpoint.clients) == 2
         assert all(c.is_closed for c in endpoint.clients)
-        assert OpenAIAccountModelClient._responses_client_cache == {}
+        assert OpenAIAccountModelClient._responses_client_cache.snapshot() == {}
 
 
 class TestFakeServerReset:
@@ -331,8 +376,8 @@ class TestFakeServerReset:
         await _make_model().invoke(messages=[UserMessage(content="hi")])
         await _make_account_client().invoke("hi")
         clients = [
-            *OpenAIModelClient._responses_client_cache.values(),
-            *OpenAIAccountModelClient._responses_client_cache.values(),
+            *OpenAIModelClient._responses_client_cache.snapshot().values(),
+            *OpenAIAccountModelClient._responses_client_cache.snapshot().values(),
         ]
         assert len(clients) == 2
         assert len(fake_model_server.requests) == 2
@@ -340,5 +385,5 @@ class TestFakeServerReset:
         await reset_model_client_caches()
 
         assert all(c.is_closed for c in clients)
-        assert OpenAIModelClient._responses_client_cache == {}
-        assert OpenAIAccountModelClient._responses_client_cache == {}
+        assert OpenAIModelClient._responses_client_cache.snapshot() == {}
+        assert OpenAIAccountModelClient._responses_client_cache.snapshot() == {}

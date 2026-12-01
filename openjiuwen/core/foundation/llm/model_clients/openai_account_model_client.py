@@ -4,9 +4,7 @@
 import asyncio
 import threading
 from contextlib import aclosing
-from typing import Any, AsyncIterator, Dict, Iterable, List, Optional, Tuple, Union
-
-import httpx
+from typing import Any, AsyncIterator, Iterable, List, Optional, Tuple, Union
 
 from openjiuwen.core.common.logging import LogEventType, llm_logger
 from openjiuwen.core.common.security.ssl_utils import SslUtils
@@ -30,7 +28,10 @@ from openjiuwen.core.foundation.llm.utils.responses_utils import (
     OpenAIAccountResponsesError,
     build_request_body,
 )
-from openjiuwen.core.foundation.llm.utils.responses_transport import OpenAIAccountResponsesTransport
+from openjiuwen.core.foundation.llm.utils.responses_transport import (
+    OpenAIAccountResponsesTransport,
+    SharedResponsesClients,
+)
 from openjiuwen.core.foundation.llm.utils.provider_error import format_provider_exception
 from openjiuwen.core.foundation.llm.utils.request_parameter_fallback import RequestParameterFallback
 from openjiuwen.core.foundation.llm.output_parsers.output_parser import BaseOutputParser
@@ -63,9 +64,9 @@ class OpenAIAccountModelClient(BaseModelClient):
 
     # Process-wide cache of long-lived httpx clients borrowed by this client's
     # Responses transports, one per connection identity (see ``connection_key``),
-    # like ``OpenAIModelClient._client_cache``. The access token is sent per
-    # request, so it is not part of the identity.
-    _responses_client_cache: Dict[Tuple, httpx.AsyncClient] = {}
+    # like ``OpenAIModelClient._client_cache``, with one client per event loop.
+    # The access token is sent per request, so it is not part of the identity.
+    _responses_client_cache: SharedResponsesClients = SharedResponsesClients()
 
     def _get_client_name(self) -> str:
         return "OpenAI account client"
@@ -582,14 +583,7 @@ class OpenAIAccountModelClient(BaseModelClient):
         hot path: it tears down the shared client that other in-flight calls
         rely on.
         """
-        clients = list(cls._responses_client_cache.values())
-        cls._responses_client_cache.clear()
-
-        for client in clients:
-            try:
-                await client.aclose()
-            except Exception as e:  # pragma: no cover - defensive cleanup
-                llm_logger.warning("Error closing cached OpenAI account HTTP client: %s", e)
+        await cls._responses_client_cache.aclose()
 
     @classmethod
     async def aclose_connections(cls, configs: Iterable[ModelClientConfig]) -> None:
@@ -598,17 +592,7 @@ class OpenAIAccountModelClient(BaseModelClient):
         Everything else is left untouched. Closing is immediate even if a call
         is in flight; that call surfaces as a normal model-call failure.
         """
-        keys = {cls.connection_key(cfg) for cfg in configs}
-        closed = 0
-        for key in keys:
-            client = cls._responses_client_cache.pop(key, None)
-            if client is None:
-                continue
-            try:
-                await client.aclose()
-                closed += 1
-            except Exception as e:  # pragma: no cover - defensive cleanup
-                llm_logger.warning("Error closing OpenAI account HTTP client: %s", e)
+        closed = await cls._responses_client_cache.aclose(cls.connection_key(cfg) for cfg in configs)
         if closed:
             llm_logger.info("Closed %s OpenAI account HTTP client(s) for removed/updated model config", closed)
 

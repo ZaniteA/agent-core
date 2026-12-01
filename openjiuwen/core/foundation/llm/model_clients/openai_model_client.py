@@ -67,7 +67,10 @@ from openjiuwen.core.foundation.llm.utils.provider_error import (
 from openjiuwen.core.foundation.llm.utils.request_encoding import create_encoding_aware_openai_client
 from openjiuwen.core.foundation.llm.utils.request_parameter_fallback import RequestParameterFallback
 from openjiuwen.core.foundation.llm.utils.request_sanitizer import json_arguments, sanitize_chat_request
-from openjiuwen.core.foundation.llm.utils.responses_transport import OpenAIAccountResponsesTransport
+from openjiuwen.core.foundation.llm.utils.responses_transport import (
+    OpenAIAccountResponsesTransport,
+    SharedResponsesClients,
+)
 from openjiuwen.core.foundation.llm.utils.responses_utils import build_request_body
 from openjiuwen.core.foundation.tool import ToolInfo
 from openjiuwen.core.runner.callback import trigger
@@ -392,8 +395,8 @@ class OpenAIModelClient(BaseModelClient):
     _client_cache: Dict[Tuple, "openai.AsyncOpenAI"] = {}
     # The same for Responses mode (``api_mode="responses"``): long-lived httpx
     # clients borrowed by each per-call Responses transport, keyed by
-    # ``connection_key`` like ``_client_cache``.
-    _responses_client_cache: Dict[Tuple, httpx.AsyncClient] = {}
+    # ``connection_key`` like ``_client_cache``, with one client per event loop.
+    _responses_client_cache: SharedResponsesClients = SharedResponsesClients()
 
     def __init__(self, model_config: ModelRequestConfig, model_client_config: ModelClientConfig):
         super().__init__(model_config, model_client_config)
@@ -1225,19 +1228,13 @@ class OpenAIModelClient(BaseModelClient):
         """
         clients = list(cls._client_cache.values())
         cls._client_cache.clear()
-        responses_clients = list(cls._responses_client_cache.values())
-        cls._responses_client_cache.clear()
 
         for client in clients:
             try:
                 await client.close()
             except Exception as e:  # pragma: no cover - defensive cleanup
                 logger.warning(f"Error closing cached AsyncOpenAI client: {e}")
-        for http_client in responses_clients:
-            try:
-                await http_client.aclose()
-            except Exception as e:  # pragma: no cover - defensive cleanup
-                logger.warning("Error closing cached Responses HTTP client: %s", e)
+        await cls._responses_client_cache.aclose()
 
     @classmethod
     async def aclose_connections(cls, configs: Iterable[ModelClientConfig]) -> None:
@@ -1268,16 +1265,7 @@ class OpenAIModelClient(BaseModelClient):
         if closed:
             logger.info(f"Closed {closed} AsyncOpenAI client(s) for removed/updated model config")
 
-        responses_closed = 0
-        for key in keys:
-            http_client = cls._responses_client_cache.pop(key, None)
-            if http_client is None:
-                continue
-            try:
-                await http_client.aclose()
-                responses_closed += 1
-            except Exception as e:  # pragma: no cover - defensive cleanup
-                logger.warning("Error closing Responses HTTP client: %s", e)
+        responses_closed = await cls._responses_client_cache.aclose(keys)
         if responses_closed:
             logger.info("Closed %s Responses HTTP client(s) for removed/updated model config", responses_closed)
 
