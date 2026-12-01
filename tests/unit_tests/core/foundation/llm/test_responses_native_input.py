@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from openjiuwen.core.foundation.llm import Model, ModelClientConfig, ModelRequestConfig, SystemMessage, UserMessage
+from openjiuwen.core.foundation.llm.model_clients.openai_account_model_client import DEFAULT_OPENAI_ACCOUNT_BASE_URL
 from openjiuwen.core.foundation.llm.utils.responses_transport import OpenAIAccountResponsesTransport
 from openjiuwen.core.foundation.llm.utils.responses_utils import build_request_body, convert_messages
 
@@ -23,6 +24,14 @@ _REASONING = {
 _CALL = {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "add", "arguments": '{"a":2,"b":2}'}
 _OUTPUT = {"type": "function_call_output", "call_id": "call_1", "output": "4"}
 _REFERENCE = {"type": "item_reference", "id": "msg_9"}
+_ANSWER = {
+    "type": "message",
+    "role": "assistant",
+    "id": "msg_1",
+    "status": "completed",
+    "phase": "final_answer",
+    "content": [{"type": "output_text", "text": "It is 4.", "annotations": []}],
+}
 _PDF = {"type": "input_file", "filename": "report.pdf", "file_data": "data:application/pdf;base64,JVBERi0="}
 _RESPONSES_SSE = (
     "event: response.output_text.delta\n"
@@ -31,6 +40,13 @@ _RESPONSES_SSE = (
     'data: {"response":{"id":"resp-1","status":"completed",'
     '"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}\n\n'
 ).encode()
+
+
+class _FakeOpenAIAccountAuthManager:
+    """Stands in for the ChatGPT-login token store."""
+
+    def resolve_access_token(self, *, force_refresh: bool = False) -> str:
+        return "fake-access-token"
 
 
 def _user_content(content) -> list[dict]:
@@ -71,11 +87,51 @@ def test_any_item_type_is_copied():
     assert inputs[1] == item
 
 
-def test_dict_with_a_role_is_still_read_as_a_message():
-    """Only role-less dicts are taken as ready-made items."""
-    _, inputs = convert_messages([{"type": "message", "role": "user", "content": "Hi"}])
+def test_empty_role_key_is_left_out_of_an_item():
+    """``role: None`` or an empty ``role`` on a typed dict is not sent: a strict provider would refuse it."""
+    _, inputs = convert_messages([
+        {"role": None, "type": "reasoning", "id": "rs_1", "summary": []},
+        {"role": "", "type": "item_reference", "id": "msg_9"},
+    ])
 
-    assert inputs == [{"role": "user", "content": [{"type": "input_text", "text": "Hi"}]}]
+    assert inputs == [{"type": "reasoning", "id": "rs_1", "summary": []}, {"type": "item_reference", "id": "msg_9"}]
+
+
+def test_responses_message_items_are_copied_unchanged():
+    """A ``message`` item with Responses parts keeps its ``id``, ``status``, ``phase`` and ``annotations``."""
+    question = {
+        "type": "message",
+        "role": "user",
+        "content": [{"type": "input_text", "text": "What is 2+2?"}, {"type": "input_image", "image_url": _DATA_URL}],
+    }
+
+    _, inputs = convert_messages([question, _ANSWER, UserMessage(content="Thanks.")])
+
+    assert inputs == [question, _ANSWER, {"role": "user", "content": [{"type": "input_text", "text": "Thanks."}]}]
+
+
+def test_dict_with_a_role_is_still_read_as_a_message():
+    """Chat-style messages are converted: no ``type``, string content, Chat parts, or a part not sent yet."""
+    _, inputs = convert_messages([
+        {"role": "user", "content": "Hi"},
+        {"type": "message", "role": "user", "content": "Hi again"},
+        {"type": "message", "role": "user", "content": [{"type": "text", "text": "And again"}]},
+        {
+            "type": "message",
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": "Listen."},
+                {"type": "input_audio", "input_audio": {"data": "UklGRg==", "format": "wav"}},
+            ],
+        },
+    ])
+
+    assert inputs == [
+        {"role": "user", "content": [{"type": "input_text", "text": "Hi"}]},
+        {"role": "user", "content": [{"type": "input_text", "text": "Hi again"}]},
+        {"role": "user", "content": [{"type": "input_text", "text": "And again"}]},
+        {"role": "user", "content": [{"type": "input_text", "text": "Listen."}]},
+    ]
 
 
 def test_request_body_keeps_ready_made_items():
@@ -158,15 +214,21 @@ def test_native_parts_keep_their_place_between_text():
     ]
 
 
-@pytest.mark.asyncio
-async def test_model_sends_ready_made_items_and_native_parts():
-    """End to end through ``Model.invoke`` with the API-key client in Responses mode."""
-    sent_bodies: list[dict] = []
-
-    async def handler(request: httpx.Request) -> httpx.Response:
-        sent_bodies.append(json.loads(request.content.decode()))
-        return httpx.Response(200, content=_RESPONSES_SSE, headers={"content-type": "text/event-stream"})
-
+def _model_with_mock_server(client_kind: str, handler) -> Model:
+    """A Responses model whose HTTP calls go to ``handler``: the API-key or the ChatGPT-login client."""
+    transport = OpenAIAccountResponsesTransport(transport=httpx.MockTransport(handler))
+    if client_kind == "chatgpt_login":
+        return Model(
+            ModelClientConfig(
+                client_provider="OpenAIAccount",
+                api_key="",
+                api_base=DEFAULT_OPENAI_ACCOUNT_BASE_URL,
+                verify_ssl=False,
+                openai_account_auth_manager=_FakeOpenAIAccountAuthManager(),
+                openai_account_transport=transport,
+            ),
+            ModelRequestConfig(model="gpt-5.6-luna"),
+        )
     model = Model(
         ModelClientConfig(
             client_provider="OpenAI",
@@ -177,20 +239,41 @@ async def test_model_sends_ready_made_items_and_native_parts():
         ),
         ModelRequestConfig(model="gpt-5.6-luna"),
     )
-    model._client._make_responses_transport = lambda **_: OpenAIAccountResponsesTransport(
-        transport=httpx.MockTransport(handler),
-    )
+    model._client._make_responses_transport = lambda **_: transport
+    return model
 
-    await model.invoke([
+
+@pytest.mark.parametrize("client_kind", ["api_key", "chatgpt_login"])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.asyncio
+async def test_model_sends_ready_made_items_and_native_parts(client_kind, stream):
+    """End to end through ``Model.invoke`` and ``Model.stream``, with both Responses clients."""
+    sent_bodies: list[dict] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        sent_bodies.append(json.loads(request.content.decode()))
+        return httpx.Response(200, content=_RESPONSES_SSE, headers={"content-type": "text/event-stream"})
+
+    model = _model_with_mock_server(client_kind, handler)
+    messages = [
         UserMessage(content=[{"type": "text", "text": "What is in the file?"}, _PDF]),
         _REASONING,
         _CALL,
         _OUTPUT,
-    ])
+        _ANSWER,
+    ]
 
+    if stream:
+        async for _ in model.stream(messages):
+            pass
+    else:
+        await model.invoke(messages)
+
+    assert len(sent_bodies) == 1
     assert sent_bodies[0]["input"] == [
         {"role": "user", "content": [{"type": "input_text", "text": "What is in the file?"}, _PDF]},
         _REASONING,
         _CALL,
         _OUTPUT,
+        _ANSWER,
     ]
