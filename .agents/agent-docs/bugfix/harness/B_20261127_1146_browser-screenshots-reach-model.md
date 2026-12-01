@@ -147,21 +147,20 @@ Behaviour changes worth knowing:
   - `test_tool_render_for_llm.py`: a plain dict rendered without images;
   - the Chat request test
     `test_react_agent_api_modes.py::test_browser_screenshot_reaches_chat_as_an_image`.
-- Wider run on 1 Dec 2026 (Windows, Python 3.11): browser_move, react_agent, core tool, render,
-  summarizer, CUA, progressive tool and terminal stream tests: 2243 passed, 67 skipped, 3 failed.
-  The 3 failures (`test_dynamic_sort_probe_emits_only_unique_actionable_targets`) are a Windows
-  cp1252 encoding error and fail the same way without this change; with `PYTHONUTF8=1` that
-  whole file passes.
+- Wider run on the browser_move, react_agent, core tool, render,
+  summarizer, CUA, progressive tool and terminal stream tests: 2246 passed, 67 skipped.
 - Live run with this change (OpenRouter, `openai/gpt-5.6-luna` declared with
-  `supports_vision=True`, Chat mode; a local page whose only content is a PNG of the code `K7Q-42M`),
-  last run on 1 Dec 2026: every agent request said the model can inspect images and offered
+  `supports_vision=True`, Chat mode; a local page whose only content is a PNG of the code `K7Q-42M`): every agent request said the model can inspect images and offered
   `browser_take_screenshot`; the request after the screenshot had 1 image part; the screenshot tool
   text (456 characters) had no base64; the model answered `K7Q-42M`. The browser result status was
   `partial` (`no_task_observation`), a known limit listed below.
-- Not verified: Responses mode (the browser worker cannot be switched to it yet; the image was
-  lost before any request was built, so the result should be the same), the streamable-HTTP
-  client against a real server, and the separate browser runtime MCP server
-  (`build_browser_runtime_mcp_config`), whose configs still leave `include_image_content` off.
+- Not verified:
+  - Responses mode: the browser agent cannot be switched to it yet. The image was lost before any
+    request was built, so the result should be the same;
+  - the streamable-HTTP client against a real server (unit tests only);
+  - the worker that `browser_task` starts, in a live run (unit tests only);
+  - the separate browser runtime MCP server (`build_browser_runtime_mcp_config`), whose configs
+    still leave `include_image_content` off.
 
 ## Error-prevention pattern and synced docs
 
