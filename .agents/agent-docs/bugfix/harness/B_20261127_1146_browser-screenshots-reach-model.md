@@ -133,16 +133,20 @@ Behaviour changes worth knowing:
 
 ## Regression evidence and scope
 
-- New unit tests, one or more per cause: `test_config.py` (both clients, the config flag, the
-  per-run image switch, audio and resource links), `test_browser_runtime_tools.py`
-  (config → client → `MCPTool` → rail → collector), `test_browser_runtime_rail.py` (image support
-  decided on the DeepAgent and used by the model and tool hooks; batch screenshots refused; no base64
-  in tool text; images restored when the rail fails), `test_service.py` (the worker gets images only
-  with image support), `test_create_browser_agent.py` and `test_multimodal_context_summarizer_rail.py`
-  (summarizer rail; the user's task photo is kept), `test_multimodal_tool_results.py` (plain dict),
-  `test_tool_render_for_llm.py` (render without images), and the Chat request test
-  `test_react_agent_api_modes.py::test_browser_screenshot_reaches_chat_as_an_image`.
-  Without the fixes they fail.
+- New unit tests, one or more per cause. Without the fixes they fail.
+  - `test_config.py`: both clients, the config flag, the per-run image switch, audio and resource
+    links;
+  - `test_browser_runtime_tools.py`: config → client → `MCPTool` → rail → collector; the batch tool
+    offers no screenshot step;
+  - `test_browser_runtime_rail.py`: image support decided on the DeepAgent and used by the model and
+    tool hooks; batch screenshots refused; no base64 in tool text; images restored when the rail fails;
+  - `test_service.py`: the worker gets images only with image support;
+  - `test_create_browser_agent.py` and `test_multimodal_context_summarizer_rail.py`: summarizer rail;
+    the user's task photo is kept;
+  - `test_multimodal_tool_results.py`: images read from a plain dict;
+  - `test_tool_render_for_llm.py`: a plain dict rendered without images;
+  - the Chat request test
+    `test_react_agent_api_modes.py::test_browser_screenshot_reaches_chat_as_an_image`.
 - Wider run on 1 Dec 2026 (Windows, Python 3.11): browser_move, react_agent, core tool, render,
   summarizer, CUA, progressive tool and terminal stream tests: 2243 passed, 67 skipped, 3 failed.
   The 3 failures (`test_dynamic_sort_probe_emits_only_unique_actionable_targets`) are a Windows
