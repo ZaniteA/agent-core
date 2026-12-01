@@ -14,9 +14,11 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from mcp.types import CallToolResult, ImageContent, TextContent
+import pytest
+from mcp.types import AudioContent, CallToolResult, ImageContent, ResourceLink, TextContent
 
 from openjiuwen.core.foundation.tool import McpServerConfig, McpToolResult
+from openjiuwen.harness.tools.browser_move.clients.result_content import image_input_allowed
 from openjiuwen.harness.tools.browser_move.clients.stdio_client import BrowserMoveStdioClient
 from openjiuwen.harness.tools.browser_move.clients.streamable_http_client import (
     BrowserMoveStreamableHttpClient,
@@ -387,6 +389,43 @@ def test_browser_move_streamable_http_client_reports_mcp_errors() -> None:
     assert isinstance(result, McpToolResult)
     assert result.success is False
     assert result.error == "### Result"
+
+
+def test_browser_move_stdio_client_sends_no_image_when_the_run_does_not_allow_it() -> None:
+    # BrowserService runs its worker this way when the browser model has no image support.
+    client = BrowserMoveStdioClient(_mcp_cfg("stdio", include_image_content=True))
+    client._session = _screenshot_session()
+
+    token = image_input_allowed.set(False)
+    try:
+        result = _run(client.call_tool("take_screenshot", {}))
+    finally:
+        image_input_allowed.reset(token)
+
+    assert result == f"### Result\n\n[image content: image/png, {len(_PNG)} base64 chars]"
+
+
+_AUDIO = AudioContent(type="audio", data="UklGRiQAAABXQVZF", mimeType="audio/wav")
+_LINK = ResourceLink(type="resource_link", name="a", uri="file:///a.txt")
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ([TextContent(type="text", text="rec"), _AUDIO, _LINK], "rec\n\n[binary content: audio/wav]\n\nfile:///a.txt"),
+        ([_AUDIO], "[binary content: audio/wav]"),
+        ([_LINK], "file:///a.txt"),
+    ],
+    ids=["mixed", "audio_only", "link_only"],
+)
+@pytest.mark.parametrize("client_type", ["stdio", "streamable-http"])
+def test_browser_move_clients_keep_audio_data_and_resource_links_short(client_type, content, expected) -> None:
+    # Other MCP servers' audio must not reach the model as base64 text.
+    client_cls = BrowserMoveStdioClient if client_type == "stdio" else BrowserMoveStreamableHttpClient
+    client = client_cls(_mcp_cfg(client_type, include_image_content=True))
+    client._session = SimpleNamespace(call_tool=AsyncMock(return_value=CallToolResult(content=content)))
+
+    assert _run(client.call_tool("fetch_files", {})) == expected
 
 
 def test_browser_move_streamable_http_client_reuses_core_transport_connect() -> None:

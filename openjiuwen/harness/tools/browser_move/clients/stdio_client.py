@@ -6,7 +6,7 @@ from typing import Any, List, Optional
 
 from openjiuwen.core.common.logging import logger
 from openjiuwen.core.foundation.tool import McpToolCard
-from openjiuwen.core.foundation.tool.mcp.base import NO_TIMEOUT, extract_mcp_tool_result_content
+from openjiuwen.core.foundation.tool.mcp.base import NO_TIMEOUT
 from openjiuwen.core.foundation.tool.mcp.client.stdio_client import StdioClient
 from openjiuwen.harness.tools.browser_move.playwright_runtime.browser_logging import (
     browser_agent_log_info,
@@ -14,6 +14,7 @@ from openjiuwen.harness.tools.browser_move.playwright_runtime.browser_logging im
 )
 from ..utils.parsing import sanitize_json_schema
 from .logging_utils import summarize_tool_arguments_for_log
+from .result_content import extract_browser_mcp_tool_result
 
 
 class BrowserMoveStdioClient(StdioClient):
@@ -331,8 +332,8 @@ class BrowserMoveStdioClient(StdioClient):
                     timeout=effective_timeout,
                 )
                 # This client replaces the core one for every stdio MCP server in the
-                # process, so it must convert results the same way, images included.
-                result_content = extract_mcp_tool_result_content(
+                # process: convert results like the core clients (see result_content).
+                result_content = extract_browser_mcp_tool_result(
                     tool_result,
                     include_image_content=self._include_image_content,
                     tool_name=tool_name,

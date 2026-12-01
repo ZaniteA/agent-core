@@ -6,13 +6,14 @@ from typing import Any, Dict, List, Optional
 
 from openjiuwen.core.common.logging import logger
 from openjiuwen.core.foundation.tool import McpServerConfig, McpToolCard
-from openjiuwen.core.foundation.tool.mcp.base import NO_TIMEOUT, extract_mcp_tool_result_content
+from openjiuwen.core.foundation.tool.mcp.base import NO_TIMEOUT
 from openjiuwen.harness.tools.browser_move.playwright_runtime.browser_logging import (
     browser_agent_log_info,
     browser_agent_log_warning,
 )
 
 from .logging_utils import summarize_tool_arguments_for_log
+from .result_content import extract_browser_mcp_tool_result
 
 try:
     from openjiuwen.core.foundation.tool.mcp.client.streamable_http_client import StreamableHttpClient
@@ -151,9 +152,9 @@ class BrowserMoveStreamableHttpClient(StreamableHttpClient):
                     f"{summarize_tool_arguments_for_log(tool_name, arguments)}"
                 )
                 tool_result = await self._session.call_tool(tool_name, arguments=arguments)
-                # This client replaces the core one for every streamable-HTTP MCP server
-                # in the process, so it must convert results the same way, images included.
-                result_content = extract_mcp_tool_result_content(
+                # This client replaces the core one for every streamable-HTTP MCP server in the
+                # process: convert results like the core clients (see result_content).
+                result_content = extract_browser_mcp_tool_result(
                     tool_result,
                     include_image_content=self._include_image_content,
                     tool_name=tool_name,
