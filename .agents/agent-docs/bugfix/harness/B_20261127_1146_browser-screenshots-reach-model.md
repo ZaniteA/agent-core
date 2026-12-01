@@ -162,16 +162,23 @@ Behaviour changes worth knowing:
   - the separate browser runtime MCP server (`build_browser_runtime_mcp_config`), whose configs
     still leave `include_image_content` off.
 
-## Error-prevention pattern and synced docs
+## Error-prevention patterns and synced docs
 
-Pattern: a rail that rewrites a tool result must keep `multimodal` out of any text it writes, and
-must not hide it from the agent. Recorded in `S_05` invariant 11. Rails that need the DeepAgent's
-settings in model or tool hooks must not read them from `ctx.agent` (the inner ReActAgent), and an
-agent the rail does not cover (such as the browser worker) must get the same answer another way;
-recorded in `S_18` invariant 6. The browser MCP clients replace the core clients for every server in
-the process, so they must convert results exactly like the core clients, apart from the documented
-browser rules; also recorded in `S_18` invariant 6. Also updated: `S_04` invariant 13 and the
-browser agent API docs (en and zh).
+Three separate patterns, each recorded in a spec:
+
+1. **A rail that rewrites a tool result must keep images out of its text, but not hide them from the
+   agent.** Take `multimodal` out of everything the rail writes as text (tool message, receipts,
+   evidence), and hand it back afterwards. Recorded in `S_05` invariant 11.
+2. **A rail must not read the DeepAgent's settings from `ctx.agent` in model or tool hooks.** There
+   `ctx.agent` is the inner ReActAgent, which has no `deep_config`. Decide in `before_invoke`, which
+   runs on the DeepAgent, and reuse the answer. An agent the rail does not cover, such as the browser
+   worker, must get the same answer another way. Recorded in `S_18` invariant 6.
+3. **The browser MCP clients must convert results exactly like the core clients**, apart from the two
+   documented browser rules, because they replace the core clients for every MCP server in the
+   process. Recorded in `S_18` invariant 6.
+
+Also updated: `S_04` invariant 13 (the summarizer rail's `tool_images_only` option) and the browser
+agent API docs (en and zh).
 
 ## Follow-ups and known limits
 
