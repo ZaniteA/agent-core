@@ -2,9 +2,11 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
 import asyncio
+import os
 import threading
 from contextlib import aclosing
-from typing import Any, AsyncIterator, Iterable, List, Optional, Tuple, Union
+from pathlib import Path
+from typing import Any, AsyncIterator, Hashable, Iterable, List, Optional, Tuple, Union
 
 from openjiuwen.core.common.logging import LogEventType, llm_logger
 from openjiuwen.core.common.security.ssl_utils import SslUtils
@@ -54,6 +56,41 @@ DEFAULT_OPENAI_ACCOUNT_BASE_URL = _DEFAULT_OPENAI_ACCOUNT_BASE_URL
 _AUTH_RETRY_STATUS_CODES = {401, 403}
 
 
+class _AuthManagerIdentity:
+    """Connection-key part for an auth manager without ``auth_path``.
+
+    Equal only to the key of the same manager object, and hashable even when
+    the manager is not (a dataclass, for example). It holds the manager, so no
+    other object can take over its identity while the key is cached.
+    """
+
+    __slots__ = ("manager",)
+
+    def __init__(self, manager: Any):
+        self.manager = manager
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _AuthManagerIdentity) and other.manager is self.manager
+
+    def __hash__(self) -> int:
+        return id(self.manager)
+
+
+def _token_store_key(auth_path: Any) -> str:
+    """One spelling per token store: absolute, resolved, case-normalised where the OS ignores case."""
+    return os.path.normcase(str(Path(auth_path).expanduser().resolve()))
+
+
+def _account_key(auth_manager: Any) -> Hashable:
+    if auth_manager is None:
+        # A client without a configured manager builds one on the default store.
+        return _token_store_key(default_openai_account_auth_path())
+    auth_path = getattr(auth_manager, "auth_path", None)
+    if auth_path is not None:
+        return _token_store_key(auth_path)
+    return _AuthManagerIdentity(auth_manager)
+
+
 class OpenAIAccountModelClient(BaseModelClient):
     """OpenAI account backend client.
 
@@ -81,6 +118,8 @@ class OpenAIAccountModelClient(BaseModelClient):
             base_url=model_client_config.api_base,
             refresh_timeout_seconds=model_client_config.timeout,
         )
+        # Worked out once, from the token store this client's manager uses.
+        self._client_key = self._connection_key(model_client_config, self._auth_manager)
         self._transport_override = extra.get("openai_account_transport")
         self._request_fallback = RequestParameterFallback(
             model_client_config.client_provider, "OpenAI Responses", retry_without_stop=True,
@@ -526,29 +565,29 @@ class OpenAIAccountModelClient(BaseModelClient):
 
         The key is the base address (cleaned as the request address is), the
         TLS settings and the account. A shared client keeps the cookies the
-        backend sets, so two accounts never share one. The auth manager exposes
-        no account id, so the account is its token store (``auth_path``): one
-        store holds one account's tokens. An auth manager without ``auth_path``
-        counts as its own account; the key holds the manager itself, which
-        keeps it alive, so another manager can't take over its identity.
+        backend sets, so accounts in different token stores never share one.
+        The auth manager exposes no account id, so the account is its token
+        store (``auth_path``, compared after resolving the path): one store
+        holds one account's tokens. A config without an auth manager is keyed
+        by the default store; a client works its own key out once, from the
+        manager it builds. An auth manager without ``auth_path`` counts as its
+        own account, compared by identity. Reuse such a manager across
+        clients: each one gets its own shared client, kept until :meth:`aclose`.
         ``api_base`` already determines the proxy, so proxy is not part of the
         key. Exposed as a classmethod so callers can compute the same key to
         select connections to close via :meth:`aclose_connections`.
         """
         cfg = model_client_config
-        auth_manager = (cfg.__pydantic_extra__ or {}).get("openai_account_auth_manager")
-        if auth_manager is None:
-            # The client builds a default auth manager, which uses the default store.
-            account = str(default_openai_account_auth_path())
-        elif getattr(auth_manager, "auth_path", None) is not None:
-            account = str(auth_manager.auth_path)
-        else:
-            account = auth_manager
+        return cls._connection_key(cfg, (cfg.__pydantic_extra__ or {}).get("openai_account_auth_manager"))
+
+    @staticmethod
+    def _connection_key(model_client_config: ModelClientConfig, auth_manager: Any) -> Tuple:
+        cfg = model_client_config
         return (
             normalize_openai_base_url(cfg.api_base),
             cfg.verify_ssl,
             cfg.ssl_cert,
-            account,
+            _account_key(auth_manager),
         )
 
     def _get_transport(self, *, timeout: Optional[float]) -> OpenAIAccountResponsesTransport:
@@ -590,7 +629,7 @@ class OpenAIAccountModelClient(BaseModelClient):
             max_retries=0,
             request_fallback=self._request_fallback,
             shared_clients=self._responses_client_cache if use_shared else None,
-            shared_client_key=self.connection_key(self.model_client_config) if use_shared else None,
+            shared_client_key=self._client_key if use_shared else None,
         )
 
     @classmethod

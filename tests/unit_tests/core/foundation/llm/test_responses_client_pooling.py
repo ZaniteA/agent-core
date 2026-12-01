@@ -4,8 +4,10 @@
 
 import asyncio
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import aclosing
+from dataclasses import dataclass
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -25,6 +27,10 @@ from openjiuwen.core.foundation.llm.model_clients.openai_account_model_client im
 )
 from openjiuwen.core.foundation.llm.model_clients.openai_model_client import OpenAIModelClient
 from openjiuwen.core.foundation.llm.utils.responses_transport import OpenAIAccountResponsesTransport
+from openjiuwen.extensions.external_provider.openai_auth.openai_account_auth import (
+    OpenAIAccountAuthManager,
+    OpenAIAccountTokens,
+)
 from tests.unit_tests.fixtures.fake_llm_servers import (  # noqa: F401  (fake_model_server is a fixture)
     fake_model_server,
     reset_model_client_caches,
@@ -448,11 +454,52 @@ class TestOpenAIAccountClientPooling:
         cookies = [request.headers.get("cookie") for request in endpoint.requests]
         assert cookies == [None, None, None, "session=first-account"]
 
-    def test_connection_key_cleans_the_address_as_requests_do(self):
-        config = _account_config()
-        messy = config.model_copy(update={"api_base": f" {DEFAULT_OPENAI_ACCOUNT_BASE_URL}/chat/completions/ "})
+    def test_connection_key_cleans_the_address_and_the_store_path(self, tmp_path):
+        config = _account_config(auth_manager=_FakeAuthManager(auth_path=str(tmp_path / "store" / "auth.json")))
+        messy = _account_config(auth_manager=_FakeAuthManager(auth_path=f"{tmp_path}/store/../store/auth.json"))
+        messy = messy.model_copy(update={"api_base": f" {DEFAULT_OPENAI_ACCOUNT_BASE_URL}/chat/completions/ "})
 
         assert OpenAIAccountModelClient.connection_key(messy) == OpenAIAccountModelClient.connection_key(config)
+
+    @pytest.mark.asyncio
+    async def test_client_without_a_manager_stays_keyed_by_its_own_store(self, monkeypatch, tmp_path):
+        store = tmp_path / "first.json"
+        tokens = OpenAIAccountTokens(access_token="access-token", refresh_token="refresh", expires_at=time.time() + 3600)
+        OpenAIAccountAuthManager(auth_path=store).save_tokens(tokens)
+        monkeypatch.setenv("OPENJIUWEN_AUTH_FILE", str(store))
+        config = _account_config().model_copy(update={"openai_account_auth_manager": None})
+        client = OpenAIAccountModelClient(ModelRequestConfig(model="gpt-5.4-mini"), config)
+        # The variable changes after the client built its own manager on the first store.
+        monkeypatch.setenv("OPENJIUWEN_AUTH_FILE", str(tmp_path / "second.json"))
+        endpoint = _Endpoint()
+
+        with endpoint.serve():
+            await client.invoke("hi")
+
+        first_store = _account_config(auth_manager=_FakeAuthManager(auth_path=str(store)))
+        assert list(OpenAIAccountModelClient._responses_client_cache.snapshot()) == [
+            OpenAIAccountModelClient.connection_key(first_store)
+        ]
+
+    @pytest.mark.asyncio
+    async def test_auth_manager_without_store_path_is_keyed_by_identity(self):
+        @dataclass
+        class _DataclassAuthManager:  # eq=True leaves it unhashable
+            token: str = "access-token"
+
+            def resolve_access_token(self, *, force_refresh: bool = False) -> str:
+                return self.token
+
+        manager = _DataclassAuthManager()
+        endpoint = _Endpoint()
+
+        with endpoint.serve():
+            await _make_account_client(auth_manager=manager).invoke("hi")
+            await _make_account_client(auth_manager=manager).invoke("hi")
+            await _make_account_client(auth_manager=_DataclassAuthManager()).invoke("hi")
+
+        # The same manager shares a client; an equal but different manager doesn't.
+        assert len(endpoint.clients) == 2
 
 
 class TestFakeServerReset:
