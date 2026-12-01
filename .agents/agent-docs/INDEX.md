@@ -434,7 +434,7 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
-| [B_20261127_1146_browser-screenshots-reach-model](bugfix/harness/B_20261127_1146_browser-screenshots-reach-model.md) | B | Browser screenshots never reached vision models | AlbertYulius | 无独立 D：A bug fix with no design of its own. It is roadmap PR 10 in section 5.6 of the draft design D-20261127-1102-responses-native-support for issue 2898, which is not in this repository yet. |
+| [B_20261127_1146_browser-screenshots-reach-model](bugfix/harness/B_20261127_1146_browser-screenshots-reach-model.md) | B | Browser screenshots never reached vision models | AlbertYulius | D-20261127-1102-responses-native-support（非本仓或待定位） |
 
 <a id="module-core-runner-drunner-dmessage_queue"></a>
 
@@ -469,7 +469,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261117_1727_anthropic-output-limit-errors](bugfix/openjiuwen/core/B_20261117_1727_anthropic-output-limit-errors.md) | B | 模型输出上限截断可见错误修复 | lizhiyuan | 无独立 D：用户在本轮会话确认的 Anthropic 输出上限错误处理范围，未形成独立设计文档。 |
-| [B_20261127_1146_browser-screenshots-reach-model](bugfix/harness/B_20261127_1146_browser-screenshots-reach-model.md) | B | Browser screenshots never reached vision models | AlbertYulius | 无独立 D：A bug fix with no design of its own. It is roadmap PR 10 in section 5.6 of the draft design D-20261127-1102-responses-native-support for issue 2898, which is not in this repository yet. |
+| [B_20261127_1146_browser-screenshots-reach-model](bugfix/harness/B_20261127_1146_browser-screenshots-reach-model.md) | B | Browser screenshots never reached vision models | AlbertYulius | D-20261127-1102-responses-native-support（非本仓或待定位） |
 
 <a id="module-core-sys_operation"></a>
 
@@ -642,7 +642,7 @@ generated: true
 |---|---|---|---|---|
 | [F-20261107-1700-coding-document-memory](features/F_20261107_1700_coding-document-memory.md) | F | Coding 文档记忆 Rail | Wang Tao | 无独立 D：依据本会话已确认的跨仓 Coding 文档记忆方案及后续交互轮次复用决定；AutoMemory 保留宿主原有开关。 |
 | [F-20261118-1150-team-document-memory](features/F_20261118_1150_team-document-memory.md) | F | Team 接入 Jiuwen 文档记忆 | Wang Tao | 无独立 D：依据 D-20261113-2017-jiuwen-memory-team-upgrade 及已确认的跨仓 Team 方案。 |
-| [B_20261127_1146_browser-screenshots-reach-model](bugfix/harness/B_20261127_1146_browser-screenshots-reach-model.md) | B | Browser screenshots never reached vision models | AlbertYulius | 无独立 D：A bug fix with no design of its own. It is roadmap PR 10 in section 5.6 of the draft design D-20261127-1102-responses-native-support for issue 2898, which is not in this repository yet. |
+| [B_20261127_1146_browser-screenshots-reach-model](bugfix/harness/B_20261127_1146_browser-screenshots-reach-model.md) | B | Browser screenshots never reached vision models | AlbertYulius | D-20261127-1102-responses-native-support（非本仓或待定位） |
 
 <a id="module-harness-rails-evolution"></a>
 
@@ -660,7 +660,7 @@ generated: true
 |---|---|---|---|---|
 | [F_20261029_1852_optional-handoff-and-resume](features/F_20261029_1852_optional-handoff-and-resume.md) | F | Optional browser handoff recovery and invocation-exit lifecycle | ShowHsiang | 无独立 D：Implements the approved consolidated multiversion report section 22 using existing browser contracts. |
 | [B_20261102_1733_browser-pr-contract-review](bugfix/harness/B_20261102_1733_browser-pr-contract-review.md) | B | Browser PR budget and exception contract corrections | ShowHsiang | 无独立 D：Local corrections to the existing explicit-budget and fact-retention contracts; no new architecture or feature. |
-| [B_20261127_1146_browser-screenshots-reach-model](bugfix/harness/B_20261127_1146_browser-screenshots-reach-model.md) | B | Browser screenshots never reached vision models | AlbertYulius | 无独立 D：A bug fix with no design of its own. It is roadmap PR 10 in section 5.6 of the draft design D-20261127-1102-responses-native-support for issue 2898, which is not in this repository yet. |
+| [B_20261127_1146_browser-screenshots-reach-model](bugfix/harness/B_20261127_1146_browser-screenshots-reach-model.md) | B | Browser screenshots never reached vision models | AlbertYulius | D-20261127-1102-responses-native-support（非本仓或待定位） |
 
 <a id="module-harness-tools-browser_move"></a>
 
@@ -669,7 +669,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261029_1852_optional-handoff-and-resume](features/F_20261029_1852_optional-handoff-and-resume.md) | F | Optional browser handoff recovery and invocation-exit lifecycle | ShowHsiang | 无独立 D：Implements the approved consolidated multiversion report section 22 using existing browser contracts. |
-| [B_20261127_1146_browser-screenshots-reach-model](bugfix/harness/B_20261127_1146_browser-screenshots-reach-model.md) | B | Browser screenshots never reached vision models | AlbertYulius | 无独立 D：A bug fix with no design of its own. It is roadmap PR 10 in section 5.6 of the draft design D-20261127-1102-responses-native-support for issue 2898, which is not in this repository yet. |
+| [B_20261127_1146_browser-screenshots-reach-model](bugfix/harness/B_20261127_1146_browser-screenshots-reach-model.md) | B | Browser screenshots never reached vision models | AlbertYulius | D-20261127-1102-responses-native-support（非本仓或待定位） |
 
 <a id="module-harness-tools-browser_move-decision"></a>
 

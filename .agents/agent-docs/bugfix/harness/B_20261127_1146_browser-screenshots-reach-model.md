@@ -31,8 +31,9 @@ files:
   - tests/unit_tests/agent/react_agent/test_multimodal_tool_results.py
   - tests/unit_tests/agent/react_agent/test_react_agent_api_modes.py
   - tests/unit_tests/core/foundation/tool/test_tool_render_for_llm.py
-designs: []
-design_note: A bug fix with no design of its own. It is roadmap PR 10 in section 5.6 of the draft design D-20261127-1102-responses-native-support for issue 2898, which is not in this repository yet.
+designs:
+  - D-20261127-1102-responses-native-support
+design_note: The fix is roadmap PR 10 in section 5.6 of the design for issue 2898.
 ---
 
 # Browser screenshots never reached vision models
@@ -44,7 +45,7 @@ The tool ran, and Playwright MCP saved a correct PNG. But the model never got th
 The tool message held only `[binary content: image/png]`, and the next request had no image part.
 Asked to read a code that appears only inside an image, the model answered "I cannot see the image".
 
-Seen live on 26 Nov 2026 (`develop` at `46014823e`, OpenRouter, `openai/gpt-5.6-luna`, Chat mode):
+Seen live (OpenRouter, `openai/gpt-5.6-luna`, Chat mode):
 3 runs out of 3 reproduced it. Related: #2084 (images lost through `tool_call`, fixed by #2085)
 and #543 (open feature: let the browser read images in web pages).
 
@@ -54,8 +55,8 @@ that set `include_image_content=True` lost their images too.
 
 ## Design link and current contract
 
-The draft design `D-20261127-1102-responses-native-support` (section 5.6, "Today: Browser
-screenshots", and the PR 10 plan) lists the four causes and this fix. It is not in this repository yet.
+The design `D-20261127-1102-responses-native-support` (section 5.6, "Today: Browser
+screenshots", and the PR 10 plan) lists the four causes and this fix.
 The contracts that apply are `S_05` invariant 11 (tool text comes from `render_for_llm`;
 images travel in `multimodal`), `S_04` invariant 13 (screenshot archive rail) and `S_18`
 invariant 6 (browser agent wiring). All three are updated in this change.

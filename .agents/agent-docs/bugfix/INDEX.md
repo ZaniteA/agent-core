@@ -128,7 +128,7 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
-| [B_20261127_1146_browser-screenshots-reach-model](harness/B_20261127_1146_browser-screenshots-reach-model.md) | B | Browser screenshots never reached vision models | AlbertYulius | 无独立 D：A bug fix with no design of its own. It is roadmap PR 10 in section 5.6 of the draft design D-20261127-1102-responses-native-support for issue 2898, which is not in this repository yet. |
+| [B_20261127_1146_browser-screenshots-reach-model](harness/B_20261127_1146_browser-screenshots-reach-model.md) | B | Browser screenshots never reached vision models | AlbertYulius | D-20261127-1102-responses-native-support（非本仓或待定位） |
 
 <a id="module-core-runner-drunner-dmessage_queue"></a>
 
@@ -161,7 +161,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261117_1727_anthropic-output-limit-errors](openjiuwen/core/B_20261117_1727_anthropic-output-limit-errors.md) | B | 模型输出上限截断可见错误修复 | lizhiyuan | 无独立 D：用户在本轮会话确认的 Anthropic 输出上限错误处理范围，未形成独立设计文档。 |
-| [B_20261127_1146_browser-screenshots-reach-model](harness/B_20261127_1146_browser-screenshots-reach-model.md) | B | Browser screenshots never reached vision models | AlbertYulius | 无独立 D：A bug fix with no design of its own. It is roadmap PR 10 in section 5.6 of the draft design D-20261127-1102-responses-native-support for issue 2898, which is not in this repository yet. |
+| [B_20261127_1146_browser-screenshots-reach-model](harness/B_20261127_1146_browser-screenshots-reach-model.md) | B | Browser screenshots never reached vision models | AlbertYulius | D-20261127-1102-responses-native-support（非本仓或待定位） |
 
 <a id="module-core-sys_operation"></a>
 
@@ -228,7 +228,7 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
-| [B_20261127_1146_browser-screenshots-reach-model](harness/B_20261127_1146_browser-screenshots-reach-model.md) | B | Browser screenshots never reached vision models | AlbertYulius | 无独立 D：A bug fix with no design of its own. It is roadmap PR 10 in section 5.6 of the draft design D-20261127-1102-responses-native-support for issue 2898, which is not in this repository yet. |
+| [B_20261127_1146_browser-screenshots-reach-model](harness/B_20261127_1146_browser-screenshots-reach-model.md) | B | Browser screenshots never reached vision models | AlbertYulius | D-20261127-1102-responses-native-support（非本仓或待定位） |
 
 <a id="module-harness-subagents"></a>
 
@@ -237,7 +237,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261102_1733_browser-pr-contract-review](harness/B_20261102_1733_browser-pr-contract-review.md) | B | Browser PR budget and exception contract corrections | ShowHsiang | 无独立 D：Local corrections to the existing explicit-budget and fact-retention contracts; no new architecture or feature. |
-| [B_20261127_1146_browser-screenshots-reach-model](harness/B_20261127_1146_browser-screenshots-reach-model.md) | B | Browser screenshots never reached vision models | AlbertYulius | 无独立 D：A bug fix with no design of its own. It is roadmap PR 10 in section 5.6 of the draft design D-20261127-1102-responses-native-support for issue 2898, which is not in this repository yet. |
+| [B_20261127_1146_browser-screenshots-reach-model](harness/B_20261127_1146_browser-screenshots-reach-model.md) | B | Browser screenshots never reached vision models | AlbertYulius | D-20261127-1102-responses-native-support（非本仓或待定位） |
 
 <a id="module-harness-tools-browser_move"></a>
 
@@ -245,7 +245,7 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
-| [B_20261127_1146_browser-screenshots-reach-model](harness/B_20261127_1146_browser-screenshots-reach-model.md) | B | Browser screenshots never reached vision models | AlbertYulius | 无独立 D：A bug fix with no design of its own. It is roadmap PR 10 in section 5.6 of the draft design D-20261127-1102-responses-native-support for issue 2898, which is not in this repository yet. |
+| [B_20261127_1146_browser-screenshots-reach-model](harness/B_20261127_1146_browser-screenshots-reach-model.md) | B | Browser screenshots never reached vision models | AlbertYulius | D-20261127-1102-responses-native-support（非本仓或待定位） |
 
 <a id="module-harness-tools-browser_move-decision"></a>
 
