@@ -116,11 +116,16 @@ Considered and not chosen:
 
 Behaviour changes worth knowing:
 
-- Text from the browser MCP clients now matches the core clients, except for the two browser rules
-  above: blocks are joined with a blank line, images become `[image content: <mime>, N base64 chars]`
-  when images are off, embedded resources are written as a dict instead of the block's repr (their
-  blob was in the text before and still is; PR 12 handles files), and the
-  streamable-HTTP client now reports MCP `isError` results as failures (the stdio client already did).
+- Text from the browser MCP clients now matches the core clients, apart from the two browser rules
+  above (audio and other non-image data stay `[binary content: <mime>]`; resource links stay their
+  URI). What changes:
+  - blocks are joined with a blank line instead of a single newline;
+  - images become `[image content: <mime>, N base64 chars]` when images are off (N is the length of
+    the base64 data; the data itself is not included);
+  - embedded resources are written as a dict instead of the block's repr (their blob was in the text
+    before and still is; PR 12 handles files);
+  - the streamable-HTTP client now reports MCP `isError` results as failures (the stdio client
+    already did).
 - `Tool.render_for_llm` and the image collector change for every tool, not only the browser: a tool
   that returns a plain dict with a `multimodal` list now has its images sent to the model, and its
   text rendered without them. No shipped tool returns such a dict today.
