@@ -21,6 +21,10 @@ from openjiuwen.core.foundation.llm.model_clients.openai_account_model_client im
 )
 from openjiuwen.core.foundation.llm.model_clients.openai_model_client import OpenAIModelClient
 from openjiuwen.core.foundation.llm.utils.responses_transport import OpenAIAccountResponsesTransport
+from tests.unit_tests.fixtures.fake_llm_servers import (  # noqa: F401  (fake_model_server is a fixture)
+    fake_model_server,
+    reset_model_client_caches,
+)
 
 _DELTA = b'event: response.output_text.delta\ndata: {"delta":"ok"}\n\n'
 _COMPLETED = (
@@ -316,4 +320,25 @@ class TestOpenAIAccountClientPooling:
 
         assert len(endpoint.clients) == 2
         assert all(c.is_closed for c in endpoint.clients)
+        assert OpenAIAccountModelClient._responses_client_cache == {}
+
+
+class TestFakeServerReset:
+    @pytest.mark.asyncio
+    async def test_reset_model_client_caches_closes_both_responses_caches(self, fake_model_server):
+        # Each client is built with the fake server's transport, so a client left
+        # cached would send a later test's requests to this test's server.
+        await _make_model().invoke(messages=[UserMessage(content="hi")])
+        await _make_account_client().invoke("hi")
+        clients = [
+            *OpenAIModelClient._responses_client_cache.values(),
+            *OpenAIAccountModelClient._responses_client_cache.values(),
+        ]
+        assert len(clients) == 2
+        assert len(fake_model_server.requests) == 2
+
+        await reset_model_client_caches()
+
+        assert all(c.is_closed for c in clients)
+        assert OpenAIModelClient._responses_client_cache == {}
         assert OpenAIAccountModelClient._responses_client_cache == {}
