@@ -868,6 +868,27 @@ class TestIntelliRouterModelClientStream:
         assert len(chunks) == 1
         assert chunks[0].content == ""
 
+    @pytest.mark.asyncio
+    async def test_stream_stopped_early_closes_router_stream(self, client):
+        """A reader that stops early closes the router's stream at once, not at garbage collection."""
+        closed = []
+
+        async def fake_stream():
+            try:
+                yield MagicMock(content="Hello ", finish_reason="null", tool_calls=None, reasoning_content=None, spec=[])
+                yield MagicMock(content="world", finish_reason="stop", tool_calls=None, reasoning_content=None, spec=[])
+            finally:
+                closed.append(True)
+
+        # The mock keeps the router stream alive, so only an explicit close can end it.
+        client._router.stream = MagicMock(return_value=fake_stream())
+
+        async with contextlib.aclosing(client.stream([UserMessage(content="Hi")])) as chunks:
+            async for _ in chunks:
+                break
+
+        assert closed == [True]
+
 
 # ---------------------------------------------------------------------------
 # TestIntelliRouterModelClientMultimodal

@@ -1963,19 +1963,22 @@ class OpenAIModelClient(BaseModelClient):
 
             final_message = None
             if self._uses_affinity_gateway() and not output_parser:
-                async for parsed_chunk in self._iter_affinity_gateway_stream(
+                # aclosing: when the reader stops early, the gateway's HTTP
+                # client is closed at once instead of waiting for garbage collection.
+                async with aclosing(self._iter_affinity_gateway_stream(
                         params,
                         timeout=timeout,
-                ):
-                    await trigger(
-                        LLMCallEvents.LLM_RESPONSE_RECEIVED,
-                        model_name=params.get("model"),
-                        model_provider=self.model_client_config.client_provider)
-                    if final_message:
-                        final_message = final_message + parsed_chunk
-                    else:
-                        final_message = parsed_chunk
-                    yield parsed_chunk
+                )) as gateway_chunks:
+                    async for parsed_chunk in gateway_chunks:
+                        await trigger(
+                            LLMCallEvents.LLM_RESPONSE_RECEIVED,
+                            model_name=params.get("model"),
+                            model_provider=self.model_client_config.client_provider)
+                        if final_message:
+                            final_message = final_message + parsed_chunk
+                        else:
+                            final_message = parsed_chunk
+                        yield parsed_chunk
             else:
                 response_stream = await self._chat_request_fallback.call(
                     async_client.chat.completions.create,

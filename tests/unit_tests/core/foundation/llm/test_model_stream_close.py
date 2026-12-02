@@ -185,8 +185,8 @@ class _ChatBody(httpx.AsyncByteStream):
         self.closed = True
 
 
-@pytest.mark.asyncio
-async def test_chat_stream_stopped_early_closes_response_but_keeps_shared_client(monkeypatch):
+def _serve_chat_bodies(monkeypatch) -> list[_ChatBody]:
+    """Answer every request of every new httpx client with a tracked Chat SSE body."""
     bodies = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -201,6 +201,12 @@ async def test_chat_stream_stopped_early_closes_response_but_keeps_shared_client
         original_init(client, *args, **kwargs)
 
     monkeypatch.setattr(httpx.AsyncClient, "__init__", init_with_handler)
+    return bodies
+
+
+@pytest.mark.asyncio
+async def test_chat_stream_stopped_early_closes_response_but_keeps_shared_client(monkeypatch):
+    bodies = _serve_chat_bodies(monkeypatch)
     # A Chat client cached by another test would not use the handler.
     await OpenAIModelClient.aclose()
     model = _build_model()
@@ -213,5 +219,30 @@ async def test_chat_stream_stopped_early_closes_response_but_keeps_shared_client
         assert bodies[0].closed is True
         (shared_client,) = OpenAIModelClient._client_cache.values()
         assert shared_client.is_closed() is False
+    finally:
+        await OpenAIModelClient.aclose()
+
+
+@pytest.mark.asyncio
+async def test_affinity_gateway_stream_stopped_early_closes_its_http_response(monkeypatch):
+    bodies = _serve_chat_bodies(monkeypatch)
+    await OpenAIModelClient.aclose()
+    model = Model(
+        model_client_config=ModelClientConfig(
+            client_provider=ProviderType.OpenAI,
+            api_key="sk-test",
+            api_base="https://gateway.example.test/v1",
+            verify_ssl=False,
+            extensions={"kv_cache": {"mode": "affinity"}},
+        ),
+        model_config=ModelRequestConfig(model="mock-model"),
+    )
+    try:
+        async with aclosing(model.stream(messages=[UserMessage(content="hi")])) as chunks:
+            async for _ in chunks:
+                break
+
+        # The gateway path opens its own HTTP client; it is closed at once too.
+        assert bodies[0].closed is True
     finally:
         await OpenAIModelClient.aclose()
