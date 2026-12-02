@@ -247,7 +247,10 @@ async def test_text_and_reasoning_sent_at_item_end_are_kept_once(case_id, events
 
 @pytest.mark.asyncio
 async def test_tool_call_arguments_sent_only_at_item_end_are_kept():
-    """Qwen names the call when the item starts and sends the arguments only when it ends."""
+    """A backend that sends tool-call arguments only in ``output_item.done``.
+
+    DashScope's Responses documentation lists no argument delta events.
+    """
     events = [
         _added(_call("fc_1", "call_1", "search")),
         _done(_call("fc_1", "call_1", "search", '{"q":"x"}')),
