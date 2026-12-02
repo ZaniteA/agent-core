@@ -354,8 +354,8 @@ class ResponsesStreamParser:
         # Text pieces emitted for each message or reasoning item.
         self._streamed_text = _StreamedItems()
         self._streamed_reasoning = _StreamedItems()
-        # Items an ``output_item.done`` event already closed, so a repeated done event adds nothing.
-        self._closed_items: set[tuple[str, str, str]] = set()
+        # Item key -> what the ``output_item.done`` event that closed it held, so a repeat adds nothing.
+        self._closed_items: dict[str, tuple[str, str, str]] = {}
         # The reasoning part the last reasoning delta belonged to; a new part starts on a new line.
         self._reasoning_part: Optional[tuple[int, str, Any]] = None
         self._reasoning_emitted = False
@@ -523,21 +523,18 @@ class ResponsesStreamParser:
         return None
 
     def _is_repeated_done(self, event: dict[str, Any], item: dict[str, Any]) -> bool:
-        """Whether an earlier ``output_item.done`` event already closed this item.
+        """Whether this ``output_item.done`` event repeats the one that already closed this item.
 
-        An item is recognised by its item id or its output index. Function calls also need the
-        same call id, because a gateway may reuse one item id for two calls.
+        An item is recognised by its item id or its output index. A gateway may reuse those for
+        another item, so the event is a repeat only if it also has the same type, call id and
+        content (text, reasoning or arguments) as the earlier one.
         """
-        item_type = str(item.get("type") or "")
-        call_id = str(item.get("call_id") or "")
-        keys = {
-            (item_type, call_id, key)
-            for key in _item_keys(item.get("id"), event.get("output_index"))
-            if key
-        }
-        if keys & self._closed_items:
+        keys = [key for key in _item_keys(item.get("id"), event.get("output_index")) if key]
+        signature = _done_item_signature(item)
+        if any(self._closed_items.get(key) == signature for key in keys):
             return True
-        self._closed_items |= keys
+        for key in keys:
+            self._closed_items[key] = signature
         return False
 
     def _done_function_call_chunk(self, item: dict[str, Any]) -> AssistantMessageChunk:
@@ -636,6 +633,18 @@ class _PartialOutput:
             tool_calls=tool_calls or None,
             finish_reason="null",
         )
+
+
+def _done_item_signature(item: dict[str, Any]) -> tuple[str, str, str]:
+    """Type, call id and content of a done item, to tell a repeated done event from a new item."""
+    item_type = str(item.get("type") or "")
+    if item_type == "message":
+        content = "".join(_message_content_text(item))
+    elif item_type == "reasoning":
+        content = "\n".join(_reasoning_text(item))
+    else:
+        content = _json_argument_string(item.get("arguments") or "")
+    return item_type, str(item.get("call_id") or ""), content
 
 
 def _item_keys(item_id: Any, output_index: Any) -> list[str]:

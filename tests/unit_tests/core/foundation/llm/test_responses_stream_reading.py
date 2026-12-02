@@ -212,6 +212,20 @@ _ITEM_END_CASES = [
     ("repeated_done_without_deltas", [
         _done(_message(_output_text("Hello"))), _done(_message(_output_text("Hello"))),
     ], "Hello", ""),
+    # A gateway may reuse an item id or an output index for the next item; that item is not a repeat.
+    ("two_messages_share_an_item_id", [
+        _text("One. ", item_id="msg"),
+        _done(_message(_output_text("One. "), item_id="msg")),
+        _done(_message(_output_text("Two."), item_id="msg"), output_index=1),
+    ], "One. Two.", ""),
+    ("two_messages_without_ids_at_output_index_0", [
+        _done(_message(_output_text("One. "), item_id=None)),
+        _done(_message(_output_text("Two."), item_id=None)),
+    ], "One. Two.", ""),
+    ("two_reasoning_items_share_an_item_id", [
+        _done(_reasoning(summary=("A.",), item_id="rs")),
+        _done(_reasoning(summary=("B.",), item_id="rs"), output_index=1),
+    ], "", "A.\nB."),
     # Reasoning parts: an index only on a part's first delta, deltas without ids, an empty part.
     ("summary_index_only_on_first_delta", [
         _summary("Plan", 0),
