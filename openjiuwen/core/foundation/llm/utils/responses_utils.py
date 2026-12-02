@@ -326,8 +326,7 @@ class ResponsesStreamParser:
     it already emitted per item and the done event only contributes the part
     that was never streamed. This holds for tool-call arguments, answer text
     (including refusals) and reasoning, so a backend that skips the delta
-    events (Qwen sends tool-call arguments only at the end of the item) still
-    yields the complete item from the done event.
+    events still yields the complete item from the done event.
 
     Each tool-call fragment carries its item id (``ToolCall.response_item_id``),
     so calls written at the same time are merged by id, not by position.
