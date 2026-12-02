@@ -300,23 +300,25 @@ class TestAcloseConnections:
 
     @pytest.mark.asyncio
     async def test_responses_model_client_closes_the_cache_both_clients_share(self):
+        assert OpenAIModelClient._responses_client_cache is ResponsesModelClient._responses_client_cache
+        # Model builds a ResponsesModelClient; the directly built client hands its call off.
         model_keep = _make_model(api_key="sk-keep")
-        model_drop = _make_model(api_key="sk-drop")
+        direct_drop = OpenAIModelClient(ModelRequestConfig(model="gpt-5.4-mini"), _client_config(api_key="sk-drop"))
         endpoint = _Endpoint()
 
         with endpoint.serve():
             await model_keep.invoke(messages=[UserMessage(content="hi")])
-            await model_drop.invoke(messages=[UserMessage(content="hi")])
+            await direct_drop.invoke(messages=[UserMessage(content="hi")])
 
-        await ResponsesModelClient.aclose_connections([model_drop.model_client_config])
+        await ResponsesModelClient.aclose_connections([direct_drop.model_client_config])
 
         keep_client, drop_client = endpoint.clients
         assert (drop_client.is_closed, keep_client.is_closed) == (True, False)
 
-        await ResponsesModelClient.aclose()
+        await OpenAIModelClient.aclose()
 
         assert keep_client.is_closed is True
-        assert OpenAIModelClient._responses_client_cache.snapshot() == {}
+        assert ResponsesModelClient._responses_client_cache.snapshot() == {}
 
 
 class TestFallbackClient:
