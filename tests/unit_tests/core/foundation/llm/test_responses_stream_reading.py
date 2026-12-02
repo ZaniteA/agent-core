@@ -545,7 +545,7 @@ async def test_body_that_is_not_an_event_stream_is_shown_in_the_error():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("separator", [" ", " ", "\u0085"], ids=["U+2028", "U+2029", "U+0085"])
+@pytest.mark.parametrize("separator", ["\u2028", "\u2029", "\u0085"], ids=["U+2028", "U+2029", "U+0085"])
 async def test_unicode_line_separators_inside_json_are_kept(separator):
     # JSON allows them unescaped inside strings; only \r\n, \n and \r end an SSE line.
     delta_block = f'event: response.output_text.delta\ndata: {{"delta": "one{separator}two"}}\n\n'
