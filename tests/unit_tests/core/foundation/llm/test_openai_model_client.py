@@ -18,6 +18,7 @@ from openjiuwen.core.foundation.llm.model_clients.openai_model_client import (
     ModelParamRule,
     OpenAIModelClient,
 )
+from openjiuwen.core.foundation.llm.model_clients.responses_model_client import ResponsesModelClient
 from openjiuwen.core.foundation.llm.request_context import disabled_thinking_fallback_scope
 from openjiuwen.core.foundation.llm.schema.config import LLMApiMode, LLMAuthMode
 from openjiuwen.core.foundation.llm.schema.message import AssistantMessage, ToolMessage
@@ -1068,10 +1069,10 @@ def test_parse_stream_chunk_usage_model_name_falls_back_to_request_config():
 
 
 class TestOpenAIResponsesApiKeyMode:
-    """OpenAIModelClient with api_mode=responses talks to /responses."""
+    """With api_mode=responses, ResponsesModelClient talks to /responses."""
 
     @staticmethod
-    def _make_responses_client() -> OpenAIModelClient:
+    def _make_responses_client(client_class=ResponsesModelClient):
         client_config = ModelClientConfig(
             client_provider="OpenAI",
             api_key="sk-test-key",
@@ -1081,7 +1082,7 @@ class TestOpenAIResponsesApiKeyMode:
             verify_ssl=False,
         )
         request_config = ModelRequestConfig(model="gpt-5.4-mini", temperature=0.2, top_p=0.1)
-        return OpenAIModelClient(request_config, client_config)
+        return client_class(request_config, client_config)
 
     @staticmethod
     def _responses_stream_body() -> bytes:
@@ -1095,7 +1096,7 @@ class TestOpenAIResponsesApiKeyMode:
         ).encode()
 
     def test_uses_responses_api_detects_api_mode(self):
-        assert self._make_responses_client()._uses_responses_api() is True
+        assert self._make_responses_client(OpenAIModelClient)._uses_responses_api() is True
         assert _make_client()._uses_responses_api() is False
 
     @pytest.mark.asyncio
@@ -1232,3 +1233,43 @@ class TestOpenAIResponsesApiKeyMode:
         ):
             with pytest.raises(BaseError):
                 await client.invoke("hello")
+
+    @pytest.mark.asyncio
+    async def test_direct_openai_client_hands_responses_calls_off_and_warns_once(self, monkeypatch):
+        import httpx
+
+        seen_requests = []
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            seen_requests.append((request.headers.get("X-Request"), json.loads(request.content.decode())["model"]))
+            return httpx.Response(
+                200,
+                content=self._responses_stream_body(),
+                headers={"content-type": "text/event-stream"},
+            )
+
+        monkeypatch.setattr(OpenAIModelClient, "_responses_hand_off_warned", False)
+        client = self._make_responses_client(OpenAIModelClient)
+        with patch.object(
+            ResponsesModelClient,
+            "_make_responses_transport",
+            side_effect=lambda **_: OpenAIAccountResponsesTransport(transport=httpx.MockTransport(handler)),
+        ), patch("openjiuwen.core.foundation.llm.model_clients.openai_model_client.llm_logger") as logger:
+            response = await client.invoke("hello", custom_headers={"X-Request": "v"})
+            chunks = [chunk async for chunk in client.stream("hello")]
+            await self._make_responses_client(OpenAIModelClient).invoke("hello")
+
+        assert response.content == "ok"
+        assert "".join(chunk.content for chunk in chunks) == "ok"
+        assert seen_requests == [("v", "gpt-5.4-mini"), (None, "gpt-5.4-mini"), (None, "gpt-5.4-mini")]
+        logger.warning.assert_called_once()
+        assert "ResponsesModelClient" in logger.warning.call_args.args[0]
+
+    def test_responses_client_does_not_use_the_chat_client(self):
+        import inspect
+        from pathlib import Path
+
+        source = Path(inspect.getfile(ResponsesModelClient)).read_text(encoding="utf-8")
+
+        assert "openai_model_client" not in source
+        assert "OpenAIModelClient(" not in source

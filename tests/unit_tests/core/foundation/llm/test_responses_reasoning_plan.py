@@ -11,7 +11,7 @@ import httpx
 import pytest
 
 from openjiuwen.core.foundation.llm import Model, ModelClientConfig, ModelRequestConfig
-from openjiuwen.core.foundation.llm.model_clients.openai_model_client import OpenAIModelClient
+from openjiuwen.core.foundation.llm.model_clients.responses_model_client import ResponsesModelClient
 from openjiuwen.core.foundation.llm.schema.config import ReasoningConfig
 from openjiuwen.core.foundation.llm.utils.responses_transport import OpenAIAccountResponsesTransport
 
@@ -36,7 +36,7 @@ def _client_config() -> ModelClientConfig:
 
 def _body(configured: Any = None, **call_kwargs: Any) -> dict[str, Any]:
     config = ModelRequestConfig(model="gpt-5.6-luna", reasoning=configured)
-    client = OpenAIModelClient(config, _client_config())
+    client = ResponsesModelClient(config, _client_config())
     return client._build_responses_request_body(
         messages="hello",
         tools=None,
@@ -124,7 +124,7 @@ def test_other_request_extras_are_still_forwarded():
         reasoning=ReasoningConfig(effort="high"),
         prompt_cache_key="cache-1",
     )
-    client = OpenAIModelClient(config, _client_config())
+    client = ResponsesModelClient(config, _client_config())
     body = client._build_responses_request_body(
         messages="hello",
         tools=None,

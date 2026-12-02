@@ -17,7 +17,7 @@ from openjiuwen.core.foundation.llm.model_clients.openai_account_model_client im
     DEFAULT_OPENAI_ACCOUNT_BASE_URL,
     OpenAIAccountModelClient,
 )
-from openjiuwen.core.foundation.llm.model_clients.openai_model_client import OpenAIModelClient
+from openjiuwen.core.foundation.llm.model_clients.responses_model_client import ResponsesModelClient
 from openjiuwen.core.foundation.llm.schema.config import ProviderType
 from openjiuwen.core.foundation.llm.utils.responses_transport import OpenAIAccountResponsesTransport
 from openjiuwen.core.foundation.llm.utils.responses_utils import (
@@ -98,7 +98,7 @@ def _use_mock_transport(monkeypatch, handler) -> list[dict]:
         return await handler(request)
 
     monkeypatch.setattr(
-        OpenAIModelClient,
+        ResponsesModelClient,
         "_make_responses_transport",
         lambda self, *, timeout: OpenAIAccountResponsesTransport(transport=httpx.MockTransport(recording_handler)),
     )
@@ -272,7 +272,7 @@ async def test_responses_invoke_logs_success(monkeypatch):
 
     bodies = _use_mock_transport(monkeypatch, handler)
 
-    with patch("openjiuwen.core.foundation.llm.model_clients.openai_model_client.llm_logger") as logger:
+    with patch("openjiuwen.core.foundation.llm.model_clients.responses_model_client.llm_logger") as logger:
         response = await _model().invoke("Name a city.")
 
     assert response.content == "Kyoto"
@@ -298,7 +298,7 @@ async def test_responses_invoke_error_does_not_log_success(monkeypatch):
 
     _use_mock_transport(monkeypatch, handler)
 
-    with patch("openjiuwen.core.foundation.llm.model_clients.openai_model_client.llm_logger") as logger:
+    with patch("openjiuwen.core.foundation.llm.model_clients.responses_model_client.llm_logger") as logger:
         with pytest.raises(BaseError):
             await _model().invoke("Name a city.")
 
