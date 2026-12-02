@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import uuid
 from typing import Any, Iterable, Optional, Union
@@ -87,6 +88,11 @@ class ResponsesStreamInterruptedError(OpenAIAccountResponsesError):
         super().__init__(message)
         self.reason = reason
         self.partial = partial
+
+    def __reduce__(self):
+        # ``reason`` is keyword-only, so the default rebuild from ``args`` alone would fail
+        # in copy, deepcopy and pickle.
+        return functools.partial(type(self), reason=self.reason), (self.message,), self.__dict__
 
 
 def build_request_body(

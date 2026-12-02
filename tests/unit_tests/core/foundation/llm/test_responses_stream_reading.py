@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import copy
 import json
+import pickle
 from contextlib import aclosing
 from unittest.mock import patch
 
@@ -11,7 +13,7 @@ import httpx
 import pytest
 
 from openjiuwen.core.common.exception.errors import BaseError
-from openjiuwen.core.foundation.llm import ModelClientConfig, ModelRequestConfig
+from openjiuwen.core.foundation.llm import AssistantMessageChunk, ModelClientConfig, ModelRequestConfig
 from openjiuwen.core.foundation.llm.model_clients.openai_model_client import OpenAIModelClient
 from openjiuwen.core.foundation.llm.utils.responses_transport import OpenAIAccountResponsesTransport
 from openjiuwen.core.foundation.llm.utils.responses_utils import (
@@ -364,6 +366,26 @@ async def test_empty_stream_raises_without_partial_output():
 
     assert exc_info.value.reason == ResponsesStreamInterruptedError.MISSING_CLOSING_EVENT
     assert exc_info.value.partial is None
+
+
+@pytest.mark.parametrize(
+    "round_trip",
+    [copy.copy, copy.deepcopy, lambda error: pickle.loads(pickle.dumps(error))],
+    ids=["copy", "deepcopy", "pickle"],
+)
+def test_interrupted_error_survives_copy_and_pickle(round_trip):
+    error = ResponsesStreamInterruptedError(
+        "Responses stream connection was lost.",
+        reason=ResponsesStreamInterruptedError.CONNECTION_LOST,
+        partial=AssistantMessageChunk(content="Hel", finish_reason="null"),
+    )
+
+    restored = round_trip(error)
+
+    assert type(restored) is ResponsesStreamInterruptedError
+    assert str(restored) == "Responses stream connection was lost."
+    assert restored.reason == ResponsesStreamInterruptedError.CONNECTION_LOST
+    assert restored.partial.content == "Hel"
 
 
 @pytest.mark.asyncio
