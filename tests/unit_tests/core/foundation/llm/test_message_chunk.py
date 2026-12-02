@@ -271,6 +271,45 @@ def test_assistant_add_merges_interleaved_tool_calls_by_item_id():
     assert [tc.response_item_id for tc in result.tool_calls] == ["fc_1", "fc_2"]
 
 
+def test_assistant_add_keeps_calls_with_different_call_ids_apart_despite_one_item_id():
+    """A gateway may reuse one item id for two calls; their call ids keep them apart."""
+    chunk1 = AssistantMessageChunk(
+        role="assistant",
+        content="",
+        tool_calls=[ToolCall(id="call_1", type="function", name="read", arguments='{"p":1}', response_item_id="fc")],
+    )
+    chunk2 = AssistantMessageChunk(
+        role="assistant",
+        content="",
+        tool_calls=[ToolCall(id="call_2", type="function", name="write", arguments='{"q":2}', response_item_id="fc")],
+    )
+
+    result = chunk1 + chunk2
+
+    assert [(tc.id, tc.name, tc.arguments) for tc in result.tool_calls] == [
+        ("call_1", "read", '{"p":1}'),
+        ("call_2", "write", '{"q":2}'),
+    ]
+
+
+def test_assistant_add_joins_a_fragment_by_call_id_when_its_item_id_changed():
+    """A gateway may change a call's item id; the same call id still joins the fragment to its call."""
+    chunk1 = AssistantMessageChunk(
+        role="assistant",
+        content="",
+        tool_calls=[ToolCall(id="call_1", type="function", name="write", arguments='{"x":', response_item_id="fc_tmp")],
+    )
+    chunk2 = AssistantMessageChunk(
+        role="assistant",
+        content="",
+        tool_calls=[ToolCall(id="call_1", type="function", name="", arguments="1}", response_item_id="fc_final")],
+    )
+
+    result = chunk1 + chunk2
+
+    assert [(tc.id, tc.name, tc.arguments) for tc in result.tool_calls] == [("call_1", "write", '{"x":1}')]
+
+
 def test_assistant_add_keeps_last_call_rule_for_chat_fragments():
     """Chat fragments have no item id, so a fragment without a call id still joins the last call."""
     chunk1 = AssistantMessageChunk(

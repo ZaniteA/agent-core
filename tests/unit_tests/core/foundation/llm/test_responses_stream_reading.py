@@ -181,6 +181,27 @@ _ITEM_END_CASES = [
     ("summary_fully_streamed", [
         _summary("Plan.", 0), _summary("Check.", 1), _done(_reasoning(summary=("Plan.", "Check.")))
     ], "", "Plan.\nCheck."),
+    # A gateway may name an item differently in its deltas and its done event, or repeat the done event.
+    ("done_item_without_id", [_text("Hel"), _done(_message(_output_text("Hello"), item_id=None))], "Hello", ""),
+    ("done_item_with_other_id", [
+        _text("Hel", item_id="msg_A"), _done(_message(_output_text("Hello"), item_id="msg_B")),
+    ], "Hello", ""),
+    ("deltas_with_id_only_done_with_other_id", [
+        {"type": "response.output_text.delta", "item_id": "msg_A", "delta": "Hel"},
+        _done(_message(_output_text("Hello"), item_id="msg_B")),
+    ], "Hello", ""),
+    ("deltas_with_other_output_index", [
+        {"type": "response.output_text.delta", "output_index": 3, "delta": "Hel"},
+        _done(_message(_output_text("Hello"))),
+    ], "Hello", ""),
+    ("reasoning_done_item_with_other_id", [
+        _summary("Pl", 0, item_id="rs_A"), _done(_reasoning(summary=("Plan.",), item_id="rs_B")),
+    ], "", "Plan."),
+    ("repeated_done", [_text("Hel"), _done(_message(_output_text("Hello"))), _done(_message(_output_text("Hello")))],
+     "Hello", ""),
+    ("repeated_done_without_deltas", [
+        _done(_message(_output_text("Hello"))), _done(_message(_output_text("Hello"))),
+    ], "Hello", ""),
 ]
 _ITEM_END_IDS = [case_id for case_id, _, _, _ in _ITEM_END_CASES]
 
@@ -207,6 +228,40 @@ async def test_tool_call_arguments_sent_only_at_item_end_are_kept():
     merged = await _stream(events)
 
     assert [(call.name, call.arguments) for call in merged.tool_calls] == [("search", '{"q":"x"}')]
+
+
+# A gateway may reuse one item id for two calls, change a call's item id at its end, or repeat a done event.
+_TOOL_CALL_ID_CASES = [
+    ("two_calls_share_an_item_id", [
+        _added(_call("fc", "call_1", "read")),
+        _arguments("fc", '{"p":1}'),
+        _done(_call("fc", "call_1", "read", '{"p":1}')),
+        _added(_call("fc", "call_2", "write")),
+        _arguments("fc", '{"q":2}'),
+        _done(_call("fc", "call_2", "write", '{"q":2}'), output_index=1),
+    ], [("call_1", "read", '{"p":1}'), ("call_2", "write", '{"q":2}')]),
+    ("item_id_changes_at_the_end", [
+        _added(_call("fc_tmp", "call_1", "write")),
+        _arguments("fc_tmp", '{"x":1}'),
+        _done(_call("fc_final", "call_1", "write", '{"x":1}')),
+    ], [("call_1", "write", '{"x":1}')]),
+    ("repeated_done", [
+        _added(_call("fc_1", "call_1", "write")),
+        _arguments("fc_1", '{"x":1}'),
+        _done(_call("fc_1", "call_1", "write", '{"x":1}')),
+        _done(_call("fc_1", "call_1", "write", '{"x":1}')),
+    ], [("call_1", "write", '{"x":1}')]),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case_id", "events", "expected"), _TOOL_CALL_ID_CASES, ids=[case_id for case_id, _, _ in _TOOL_CALL_ID_CASES]
+)
+async def test_tool_calls_with_reused_or_changed_ids_are_kept_once(case_id, events, expected):
+    merged = await _stream(events + [_COMPLETED])
+
+    assert [(call.id, call.name, call.arguments) for call in merged.tool_calls] == expected
 
 
 @pytest.mark.asyncio

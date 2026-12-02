@@ -259,12 +259,21 @@ def _tool_call_merge_position(merged: list[ToolCall], incoming: ToolCall) -> Opt
 
     Responses API fragments carry their item id (``response_item_id``), so a fragment joins the
     call with the same item id wherever it is: calls written at the same time can interleave.
-    Chat Completions fragments have no item id and join the last call, as before.
+    Two calls whose call ids are both set and differ are never joined, even with the same item
+    id (a gateway may reuse one). If no item id matches, a fragment joins the call with the same
+    call id (a gateway may change the item id). Chat Completions fragments have no item id and
+    join the last call, as before.
     """
     if incoming.response_item_id:
         for position, call in enumerate(merged):
-            if call.response_item_id == incoming.response_item_id:
+            if call.response_item_id == incoming.response_item_id and not (
+                call.id and incoming.id and call.id != incoming.id
+            ):
                 return position
+        if incoming.id:
+            for position, call in enumerate(merged):
+                if call.id == incoming.id:
+                    return position
         return None
     if not merged:
         return None
