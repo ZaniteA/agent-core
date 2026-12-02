@@ -261,6 +261,8 @@ class openjiuwen.core.foundation.llm.model_clients.openai_model_client.OpenAIMod
 
 该客户端维护进程级的长连接 HTTP 客户端缓存，按 `api_key`、`api_base`、`verify_ssl`、`ssl_cert` 分桶（Responses 模式下每个事件循环各一个），调用之间复用连接。可通过 `connection_key` 计算连接标识，通过 `aclose` / `aclose_connections` 关闭缓存的客户端；其他事件循环的 Responses 客户端会被丢弃，而不是关闭。设置 `use_shared_llm_http_client=False` 时，每次调用新建客户端并在调用结束后关闭。
 
+Responses 模式下，流在 `response.completed` 之前中断（被截断、连接断开或数据损坏）时，调用以 `MODEL_CALL_FAILED` 错误失败，其原因为 `ResponsesStreamInterruptedError`（位于 `openjiuwen.core.foundation.llm.utils`，含 `reason` 与 `partial`）；`OpenAIAccountModelClient` 同样如此。
+
 **参数**：
 
 * **model_config**(ModelRequestConfig)：模型请求参数。
@@ -408,7 +410,7 @@ class openjiuwen.core.foundation.llm.model_clients.openai_account_model_client.O
 
 ## class openjiuwen.core.foundation.llm.schema.message_chunk.AssistantMessageChunk
 
-助手消息的流式块，继承自 `AssistantMessage` 和 `BaseMessageChunk`。支持与另一 `AssistantMessageChunk` 合并（content、tool_calls 按 id 合并片段，usage_metadata、finish_reason 等取后者或合并）。
+助手消息的流式块，继承自 `AssistantMessage` 和 `BaseMessageChunk`。支持与另一 `AssistantMessageChunk` 合并（content、tool_calls 按 id 合并片段（Responses 片段按 item id），usage_metadata、finish_reason 等取后者或合并）。
 
 ---
 
