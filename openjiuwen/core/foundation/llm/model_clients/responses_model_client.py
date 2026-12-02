@@ -17,7 +17,7 @@ from openjiuwen.core.foundation.llm.model_clients.base_model_client import BaseM
 from openjiuwen.core.foundation.llm.model_clients.dashscope_media import DashScopeMediaMixin
 from openjiuwen.core.foundation.llm.output_parsers.output_parser import BaseOutputParser
 from openjiuwen.core.foundation.llm.reasoning import UNSET_REASONING, apply_reasoning_plan, resolve_reasoning_plan
-from openjiuwen.core.foundation.llm.schema.config import ModelClientConfig, ModelRequestConfig
+from openjiuwen.core.foundation.llm.schema.config import LLMApiMode, ModelClientConfig, ModelRequestConfig
 from openjiuwen.core.foundation.llm.schema.message import AssistantMessage, BaseMessage
 from openjiuwen.core.foundation.llm.schema.message_chunk import AssistantMessageChunk
 from openjiuwen.core.foundation.llm.utils.openai_urls import is_openai_api_host
@@ -104,6 +104,26 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
     def _get_client_name(self) -> str:
         """Get client name."""
         return "OpenAI client"
+
+    def _validate_config(self):
+        """Check the config as every model client does, then require ``api_mode="responses"``.
+
+        The request body takes its reasoning rules from ``api_mode``: without it they would be
+        Chat Completions'. A config that leaves it unset is used on a copy with
+        ``api_mode="responses"``; any other value is refused. ``OpenAIAccountModelClient``
+        overrides this method and leaves ``api_mode`` alone, as before: its provider or auth
+        mode already selects the Responses rules.
+        """
+        super()._validate_config()
+        api_mode = getattr(self.model_client_config, "api_mode", None)
+        api_mode = api_mode.value if hasattr(api_mode, "value") else api_mode
+        if api_mode is None:
+            self.model_client_config = self.model_client_config.model_copy(update={"api_mode": LLMApiMode.Responses})
+        elif api_mode != LLMApiMode.Responses.value:
+            raise build_error(
+                StatusCode.MODEL_SERVICE_CONFIG_ERROR,
+                error_msg=f"{type(self).__name__} needs api_mode='responses', not '{api_mode}'.",
+            )
 
     def _use_shared_client(self) -> bool:
         """Whether to reuse the process-wide cached client (default True).
