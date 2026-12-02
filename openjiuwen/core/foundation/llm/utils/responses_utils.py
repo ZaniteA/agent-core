@@ -428,7 +428,12 @@ class ResponsesStreamParser:
             return None
         item_pieces = self._streamed_reasoning.pieces_for(event)
         index_field = "summary_index" if event_type == "response.reasoning_summary_text.delta" else "content_index"
-        part = (id(item_pieces), event_type, event.get(index_field))
+        index = event.get(index_field)
+        previous = self._reasoning_part
+        if index is None and previous is not None and previous[:2] == (id(item_pieces), event_type):
+            # A delta without its index continues the part before it.
+            index = previous[2]
+        part = (id(item_pieces), event_type, index)
         separator = "\n" if self._reasoning_emitted and part != self._reasoning_part else ""
         if item_pieces:
             item_pieces.extend((separator, delta))
@@ -497,12 +502,13 @@ class ResponsesStreamParser:
         if item_type == "reasoning":
             full = "\n".join(_reasoning_text(item))
             streamed = self._streamed_reasoning.pop(event, item, full)
+            # The item is closed, so the next reasoning delta starts a new part.
+            self._reasoning_part = None
             rest = _unstreamed_rest(streamed, full, item=item)
             if not rest:
                 return None
             if streamed is None and self._reasoning_emitted:
                 rest = "\n" + rest
-            self._reasoning_part = None
             self._reasoning_emitted = True
             return AssistantMessageChunk(content="", reasoning_content=rest, finish_reason="null")
         return None
@@ -1120,25 +1126,29 @@ def _message_content_text(item: dict[str, Any]) -> list[str]:
 
 
 def _reasoning_text(item: dict[str, Any]) -> list[str]:
-    texts: list[str] = []
-    summary = item.get("summary")
-    if isinstance(summary, list):
-        for part in summary:
-            if isinstance(part, str):
-                texts.append(part)
-            elif isinstance(part, dict) and part.get("text") is not None:
-                texts.append(str(part.get("text")))
+    """Readable reasoning of a reasoning item, one entry per non-empty part.
 
-    # Some providers (DeepSeek and GLM, for example) send readable reasoning as
-    # ``content[]`` ``reasoning_text`` parts.
+    Some providers (DeepSeek and GLM, for example) send it as ``content[]`` ``reasoning_text``
+    parts, others as ``summary`` parts. An item with both usually holds the same reasoning twice,
+    or a summary of the raw text, so ``content`` is used when it has text, else ``summary``.
+    """
+    texts: list[str] = []
     content = item.get("content")
     if isinstance(content, list):
         for part in content:
-            if isinstance(part, dict) and part.get("type") == "reasoning_text" and part.get("text") is not None:
+            if isinstance(part, dict) and part.get("type") == "reasoning_text" and part.get("text"):
+                texts.append(str(part.get("text")))
+
+    summary = item.get("summary")
+    if not texts and isinstance(summary, list):
+        for part in summary:
+            if isinstance(part, str) and part:
+                texts.append(part)
+            elif isinstance(part, dict) and part.get("text"):
                 texts.append(str(part.get("text")))
 
     text = item.get("text")
-    if text is not None:
+    if text:
         texts.append(str(text))
     return texts
 

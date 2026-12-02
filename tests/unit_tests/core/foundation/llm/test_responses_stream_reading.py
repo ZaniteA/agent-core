@@ -202,6 +202,25 @@ _ITEM_END_CASES = [
     ("repeated_done_without_deltas", [
         _done(_message(_output_text("Hello"))), _done(_message(_output_text("Hello"))),
     ], "Hello", ""),
+    # Reasoning parts: an index only on a part's first delta, deltas without ids, an empty part.
+    ("summary_index_only_on_first_delta", [
+        _summary("Plan", 0),
+        {"type": "response.reasoning_summary_text.delta", "item_id": "rs_1", "output_index": 0, "delta": "ning."},
+        _done(_reasoning(summary=("Planning.",))),
+    ], "", "Planning."),
+    ("reasoning_deltas_without_ids_for_two_items", [
+        {"type": "response.reasoning_text.delta", "delta": "A"},
+        _done(_reasoning(content=("A",), item_id="rs_1")),
+        {"type": "response.reasoning_text.delta", "delta": "B"},
+        _done(_reasoning(content=("B",), item_id="rs_2"), output_index=1),
+    ], "", "A\nB"),
+    ("summary_with_an_empty_part", [_summary("A", 0), _summary("B", 2), _done(_reasoning(summary=("A", "", "B")))],
+     "", "A\nB"),
+    # One reasoning field: content when it has text, else summary.
+    ("summary_streamed_and_same_text_as_content", [
+        _summary("Think.", 0), _done(_reasoning(summary=("Think.",), content=("Think.",))),
+    ], "", "Think."),
+    ("summary_and_other_content_at_item_end", [_done(_reasoning(summary=("Sum.",), content=("Raw.",)))], "", "Raw."),
 ]
 _ITEM_END_IDS = [case_id for case_id, _, _, _ in _ITEM_END_CASES]
 
@@ -282,6 +301,19 @@ async def test_streamed_reasoning_parts_are_joined_like_parse_response():
 
     assert merged.reasoning_content == "First idea.\nSecond idea.\nAnother item."
     assert merged.reasoning_content == parse_response({"output": [first, second]}).reasoning_content
+
+
+@pytest.mark.parametrize(
+    ("item", "expected"),
+    [
+        (_reasoning(summary=("Sum.",), content=("Raw.",)), "Raw."),
+        (_reasoning(summary=("Think.",), content=("Think.",)), "Think."),
+        (_reasoning(summary=("A", "", "B")), "A\nB"),
+    ],
+    ids=["content_over_summary", "same_text_in_both", "empty_summary_part"],
+)
+def test_parse_response_reads_one_reasoning_field(item, expected):
+    assert parse_response({"output": [item]}).reasoning_content == expected
 
 
 @pytest.mark.asyncio
