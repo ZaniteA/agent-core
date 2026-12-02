@@ -1247,21 +1247,31 @@ class OpenAIModelClient(DashScopeMediaMixin, BaseModelClient):
         return value == LLMApiMode.Responses.value
 
     def _responses_hand_off(self) -> ResponsesModelClient:
-        """The ResponsesModelClient that serves this client's Responses-mode calls, built on first use.
+        """The ResponsesModelClient that sends this client's Responses-mode calls.
 
-        Only an OpenAIModelClient built directly with ``api_mode="responses"``
-        gets here; ``Model`` and ``create_model_client`` build ResponsesModelClient.
+        Built on first use, and again once ``model_config`` or ``model_client_config``
+        is replaced, so calls always use this client's current configs. Any
+        OpenAIModelClient with ``api_mode="responses"`` gets here: one built directly,
+        or a subclass that ``Model`` and ``create_model_client`` find in the client
+        registry by its ``__client_name__``. Its overrides (headers, ``connection_key``,
+        request body, transport) don't apply to these calls.
         """
-        if self._responses_client is None:
+        client = self._responses_client
+        if (
+            client is None
+            or client.model_config is not self.model_config
+            or client.model_client_config is not self.model_client_config
+        ):
             if not OpenAIModelClient._responses_hand_off_warned:
                 OpenAIModelClient._responses_hand_off_warned = True
                 llm_logger.warning(
-                    "OpenAIModelClient with api_mode='responses' is deprecated: it hands its calls to "
-                    "ResponsesModelClient. Build ResponsesModelClient, or go through Model or "
-                    "create_model_client. This hand-off will be removed in a future release."
+                    "%s with api_mode='responses' is deprecated: it passes its calls to a ResponsesModelClient, "
+                    "without this class's overrides. Use ResponsesModelClient, or a subclass of it, for "
+                    "Responses mode. This hand-off will be removed in a future release.",
+                    type(self).__name__,
                 )
-            self._responses_client = ResponsesModelClient(self.model_config, self.model_client_config)
-        return self._responses_client
+            client = self._responses_client = ResponsesModelClient(self.model_config, self.model_client_config)
+        return client
 
     async def invoke(
             self,

@@ -1265,6 +1265,57 @@ class TestOpenAIResponsesApiKeyMode:
         logger.warning.assert_called_once()
         assert "ResponsesModelClient" in logger.warning.call_args.args[0]
 
+    @pytest.mark.asyncio
+    async def test_hand_off_uses_configs_replaced_after_the_first_call(self):
+        """Chat mode reads the configs on every call; the hand-off client is rebuilt when they are replaced."""
+        import copy
+
+        import httpx
+
+        seen_requests = []
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content.decode())
+            seen_requests.append((request.url.host, request.headers.get("Authorization"), body["model"]))
+            return httpx.Response(
+                200,
+                content=self._responses_stream_body(),
+                headers={"content-type": "text/event-stream"},
+            )
+
+        client = self._make_responses_client(OpenAIModelClient)
+        with patch.object(
+            ResponsesModelClient,
+            "_make_responses_transport",
+            autospec=True,
+            side_effect=lambda responses_client, **_: OpenAIAccountResponsesTransport(
+                base_url=responses_client.model_client_config.api_base,
+                transport=httpx.MockTransport(handler),
+            ),
+        ):
+            await client.invoke("hello")
+            first_hand_off = client._responses_client
+            await client.invoke("hello")
+            kept_while_unchanged = client._responses_client is first_hand_off
+            client.model_config = ModelRequestConfig(model="gpt-5.4")
+            client.model_client_config = client.model_client_config.model_copy(
+                update={"api_base": "https://b.example.test/v1", "api_key": "sk-b"}
+            )
+            await client.invoke("hello")
+            copied = copy.copy(client)
+            copied.model_config = ModelRequestConfig(model="gpt-5.4-nano")
+            await copied.invoke("hello")
+            await client.invoke("hello")
+
+        assert kept_while_unchanged
+        assert seen_requests == [
+            ("api.openai.com", "Bearer sk-test-key", "gpt-5.4-mini"),
+            ("api.openai.com", "Bearer sk-test-key", "gpt-5.4-mini"),
+            ("b.example.test", "Bearer sk-b", "gpt-5.4"),
+            ("b.example.test", "Bearer sk-b", "gpt-5.4-nano"),
+            ("b.example.test", "Bearer sk-b", "gpt-5.4"),
+        ]
+
     def test_responses_client_does_not_use_the_chat_client(self):
         import inspect
         from pathlib import Path
