@@ -296,7 +296,7 @@ async def test_responses_does_not_restart_after_receiving_sse(make_model):
     model = make_model("responses", respond)
     chunks = []
     with disabled_thinking_fallback_scope():
-        with pytest.raises(BaseError, match="Responses stream event 'error' is not valid JSON"):
+        with pytest.raises(BaseError, match="Responses stream sent an 'error' event that is not JSON"):
             async for chunk in model.stream("extract", temperature=0, send_sampling_params=True):
                 chunks.append(chunk.content)
 

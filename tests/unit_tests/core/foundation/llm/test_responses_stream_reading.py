@@ -84,25 +84,33 @@ def _sse(events: list) -> bytes:
     return "".join(blocks).encode()
 
 
-class _DroppedBody(httpx.AsyncByteStream):
-    """A response body that sends its bytes and then loses the connection."""
+class _Body(httpx.AsyncByteStream):
+    """A response body sent in pieces, which may end with a read error (a dropped connection, say)."""
 
-    def __init__(self, body: bytes):
-        self._body = body
+    def __init__(self, pieces: list[bytes], error: Exception | None = None):
+        self._pieces = pieces
+        self._error = error
 
     async def __aiter__(self):
-        yield self._body
-        raise httpx.RemoteProtocolError("peer closed connection without sending complete message body")
+        for piece in self._pieces:
+            yield piece
+        if self._error is not None:
+            raise self._error
+
+
+def _raw_transport(
+    pieces: list[str], *, error: Exception | None = None, content_type: str = "text/event-stream"
+) -> OpenAIAccountResponsesTransport:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = _Body([piece.encode() for piece in pieces], error)
+        return httpx.Response(200, stream=body, headers={"content-type": content_type})
+
+    return OpenAIAccountResponsesTransport(transport=httpx.MockTransport(handler))
 
 
 def _transport(events: list, *, drop: bool = False) -> OpenAIAccountResponsesTransport:
-    async def handler(request: httpx.Request) -> httpx.Response:
-        headers = {"content-type": "text/event-stream"}
-        if drop:
-            return httpx.Response(200, stream=_DroppedBody(_sse(events)), headers=headers)
-        return httpx.Response(200, content=_sse(events), headers=headers)
-
-    return OpenAIAccountResponsesTransport(transport=httpx.MockTransport(handler))
+    error = httpx.RemoteProtocolError("peer closed connection without sending complete message body") if drop else None
+    return _raw_transport([_sse(events).decode()], error=error)
 
 
 def _body() -> dict:
@@ -397,6 +405,129 @@ async def test_connection_drop_after_closing_event_is_ignored():
 
     assert merged.content == "Done."
     assert merged.finish_reason == "stop"
+
+
+@pytest.mark.asyncio
+async def test_data_ignored_after_closing_event_is_logged(monkeypatch):
+    debug_lines = []
+    monkeypatch.setattr(
+        "openjiuwen.core.foundation.llm.utils.responses_transport.logger.debug",
+        lambda message, *args, **kwargs: debug_lines.append(message % args),
+    )
+
+    await _stream([_text("Done."), _COMPLETED, _text(" Extra")], drop=True)
+
+    assert any("event after the closing event (event: response.output_text.delta)" in line for line in debug_lines)
+    assert any("read error after the closing event" in line for line in debug_lines)
+
+
+@pytest.mark.asyncio
+async def test_closing_event_without_its_blank_line_before_a_drop_finishes():
+    closing_block = 'event: response.completed\ndata: {"response": {"status": "completed"}}\n'
+    transport = _raw_transport(
+        [_sse([_text("Done.")]).decode() + closing_block],
+        error=httpx.RemoteProtocolError("peer closed connection"),
+    )
+
+    merged = await _merged(transport.stream_response(body=_body(), access_token="token"))
+
+    assert (merged.content, merged.finish_reason) == ("Done.", "stop")
+
+
+@pytest.mark.asyncio
+async def test_body_ending_in_the_middle_of_an_event_misses_its_closing_event():
+    transport = _raw_transport([_sse([_text("Hi")]).decode() + 'event: response.output_text.delta\ndata: {"delta": "x'])
+
+    with pytest.raises(ResponsesStreamInterruptedError) as exc_info:
+        await _merged(transport.stream_response(body=_body(), access_token="token"))
+
+    assert exc_info.value.reason == ResponsesStreamInterruptedError.MISSING_CLOSING_EVENT
+    assert exc_info.value.partial.content == "Hi"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "reason", "words"),
+    [
+        (httpx.ReadTimeout("timed out"), ResponsesStreamInterruptedError.CONNECTION_LOST, "lost or timed out"),
+        (httpx.DecodingError("bad gzip data"), ResponsesStreamInterruptedError.GARBLED_EVENT, "could not be decoded"),
+    ],
+    ids=["read_timeout", "decoding_error"],
+)
+async def test_read_errors_become_interrupted_errors(error, reason, words):
+    transport = _raw_transport([_sse([_text("Hi")]).decode()], error=error)
+
+    with pytest.raises(ResponsesStreamInterruptedError) as exc_info:
+        await _merged(transport.stream_response(body=_body(), access_token="token"))
+
+    assert exc_info.value.reason == reason
+    assert words in str(exc_info.value)
+    assert exc_info.value.__cause__ is error
+    assert exc_info.value.partial.content == "Hi"
+
+
+@pytest.mark.asyncio
+async def test_untyped_error_payload_is_a_provider_error():
+    """Some OpenAI-compatible proxies send an error Chat-style, with no event name and no type."""
+    error_block = 'data: {"error": {"code": "context_length_exceeded", "message": "Too many tokens."}}\n\n'
+
+    with pytest.raises(OpenAIAccountResponsesError) as exc_info:
+        await _stream([_text("Hi"), error_block])
+
+    assert not isinstance(exc_info.value, ResponsesStreamInterruptedError)
+    assert str(exc_info.value) == "Error code: context_length_exceeded - Too many tokens."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event_type", ["error", "response.failed"])
+async def test_plain_text_error_event_is_a_provider_error_with_its_text(event_type):
+    # The marker sits past character 200, which a garbled-event sample would cut off.
+    text = "Request rejected. " * 15 + "insufficient_quota"
+
+    with pytest.raises(OpenAIAccountResponsesError) as exc_info:
+        await _stream([_text("Hi"), f"event: {event_type}\ndata: {text}\n\n"])
+
+    assert not isinstance(exc_info.value, ResponsesStreamInterruptedError)
+    assert f"'{event_type}' event that is not JSON" in str(exc_info.value)
+    assert "insufficient_quota" in str(exc_info.value)
+    assert len(str(exc_info.value)) <= 500
+
+
+@pytest.mark.asyncio
+async def test_body_that_is_not_an_event_stream_is_shown_in_the_error():
+    transport = _raw_transport(['{"error": {"message": "model not found"}}'], content_type="application/json")
+
+    with pytest.raises(ResponsesStreamInterruptedError) as exc_info:
+        await transport.create_response(body=_body(), access_token="token")
+
+    assert exc_info.value.reason == ResponsesStreamInterruptedError.MISSING_CLOSING_EVENT
+    assert "content type: application/json" in str(exc_info.value)
+    assert "model not found" in str(exc_info.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("separator", [" ", " ", "\u0085"], ids=["U+2028", "U+2029", "U+0085"])
+async def test_unicode_line_separators_inside_json_are_kept(separator):
+    # JSON allows them unescaped inside strings; only \r\n, \n and \r end an SSE line.
+    delta_block = f'event: response.output_text.delta\ndata: {{"delta": "one{separator}two"}}\n\n'
+    transport = _raw_transport([delta_block + _sse([_COMPLETED]).decode()])
+
+    merged = await _merged(transport.stream_response(body=_body(), access_token="token"))
+
+    assert merged.content == f"one{separator}two"
+
+
+@pytest.mark.asyncio
+async def test_cr_and_crlf_line_endings_are_read_across_pieces():
+    pieces = [
+        'event: response.output_text.delta\r\ndata: {"delta": "Hel"}\r',  # "\r\n" split between two pieces
+        '\n\r\nevent: response.output_text.delta\rdata: {"delta": "lo"}\r\r',
+        'event: response.completed\ndata: {"response": {"status": "completed"}}\n\n',
+    ]
+
+    merged = await _merged(_raw_transport(pieces).stream_response(body=_body(), access_token="token"))
+
+    assert (merged.content, merged.finish_reason) == ("Hello", "stop")
 
 
 @pytest.mark.asyncio

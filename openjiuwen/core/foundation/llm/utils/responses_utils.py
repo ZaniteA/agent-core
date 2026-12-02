@@ -407,6 +407,9 @@ class ResponsesStreamParser:
             )
         if event_type in {"response.failed", "error"}:
             raise OpenAIAccountResponsesError(_stream_error_message(event))
+        if not event_type and isinstance(event.get("error"), dict):
+            # Some OpenAI-compatible proxies send an error Chat-style: data: {"error": {...}}, with no type.
+            raise OpenAIAccountResponsesError(_stream_error_message(event))
         if event_type == "response.cancelled":
             # Someone stopped this response on purpose; asking again would not help.
             raise OpenAIAccountResponsesError(
@@ -745,6 +748,11 @@ def parse_sse_block(lines: list[str]) -> Optional[dict[str, Any]]:
     try:
         parsed = json.loads(raw_data)
     except json.JSONDecodeError as exc:
+        if event_type in {"error", "response.failed"}:
+            # Some gateways send their error as plain text: keep it, it is the provider's message.
+            raise OpenAIAccountResponsesError(
+                _bounded_event_text(f"Responses stream sent an '{event_type}' event that is not JSON: ", raw_data)
+            ) from exc
         raise ResponsesStreamInterruptedError(
             _garbled_event_message(event_type, raw_data),
             reason=ResponsesStreamInterruptedError.GARBLED_EVENT,
@@ -1224,10 +1232,20 @@ def _stream_error_message(event: dict[str, Any]) -> str:
 def _garbled_event_message(event_type: str, raw_data: str) -> str:
     """Short error text for a stream event that is not valid JSON: the event name and a short sample."""
     name = f"'{event_type}'" if event_type else "without an event name"
+    return _bounded_event_text(
+        f"Responses stream event {name} is not valid JSON: ", raw_data, sample_chars=_MAX_GARBLED_EVENT_SAMPLE_CHARS
+    )
+
+
+def _bounded_event_text(prefix: str, raw_data: str, *, sample_chars: Optional[int] = None) -> str:
+    """``prefix`` and as much of ``raw_data`` as fits in the 500-character limit (or ``sample_chars``)."""
+    if sample_chars is None:
+        # Leave room for the "... [N chars]" marker.
+        sample_chars = max(0, _MAX_GARBLED_EVENT_MESSAGE_CHARS - len(prefix) - 20)
     sample = raw_data
-    if len(sample) > _MAX_GARBLED_EVENT_SAMPLE_CHARS:
-        sample = f"{sample[:_MAX_GARBLED_EVENT_SAMPLE_CHARS]}... [{len(raw_data)} chars]"
-    message = f"Responses stream event {name} is not valid JSON: {sample}"
+    if len(sample) > sample_chars:
+        sample = f"{sample[:sample_chars]}... [{len(raw_data)} chars]"
+    message = prefix + sample
     if len(message) > _MAX_GARBLED_EVENT_MESSAGE_CHARS:
         message = f"{message[:_MAX_GARBLED_EVENT_MESSAGE_CHARS - 3]}..."
     return message
