@@ -10,6 +10,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 
+from openjiuwen.core.common.exception.codes import StatusCode
 from openjiuwen.core.common.exception.errors import BaseError
 from openjiuwen.core.common.logging import LogEventType
 from openjiuwen.core.foundation.llm import Model, ModelClientConfig, ModelRequestConfig
@@ -370,3 +371,47 @@ async def test_llm_output_event_has_the_same_fields_in_both_clients(monkeypatch,
     }
     assert events[0]["response"] == "Kyoto"
     assert events[0]["is_stream"] is (call == "stream")
+
+
+# Unusable custom_headers fail the call in both clients: after LLM_INPUT, with LLM_CALL_ERROR and a wrapped error.
+@pytest.mark.asyncio
+@pytest.mark.parametrize("call", ["invoke", "stream"])
+@pytest.mark.parametrize("client", ["api_key", "account"])
+async def test_custom_headers_error_is_reported_as_a_failed_call(monkeypatch, client, call):
+    requests: list[httpx.Request] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return _sse(_OK_STREAM)
+
+    if client == "api_key":
+        _use_mock_transport(monkeypatch, handler)
+        model = _model()
+    else:
+        model = _account_client(handler)
+    events: list[str] = []
+
+    async def capture_input(session=None, **kwargs):  # the callback framework adds the session
+        events.append("input")
+
+    async def capture_error(session=None, **kwargs):
+        events.append("error")
+
+    framework = Runner.callback_framework
+    framework.register_sync(LLMCallEvents.LLM_INPUT, capture_input, namespace="test-responses-header-error")
+    framework.register_sync(LLMCallEvents.LLM_CALL_ERROR, capture_error, namespace="test-responses-header-error")
+    try:
+        with pytest.raises(BaseError) as caught:
+            if call == "invoke":
+                await model.invoke("Name a city.", custom_headers=["not", "a", "mapping"])
+            else:
+                async for _ in model.stream("Name a city.", custom_headers=["not", "a", "mapping"]):
+                    pass
+    finally:
+        framework.unregister_sync(LLMCallEvents.LLM_INPUT, capture_input)
+        framework.unregister_sync(LLMCallEvents.LLM_CALL_ERROR, capture_error)
+
+    assert caught.value.code == StatusCode.MODEL_CALL_FAILED.code
+    assert isinstance(caught.value.__cause__, AttributeError)
+    assert events == ["input", "error"]
+    assert requests == []

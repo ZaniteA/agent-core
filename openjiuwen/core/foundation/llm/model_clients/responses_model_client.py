@@ -454,7 +454,6 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         if tracer_record_data:
             await tracer_record_data(llm_params=body)
 
-        request_headers = self._build_request_headers(self._base_headers, request_custom_headers)
         await trigger(
             LLMCallEvents.LLM_INPUT,
             model_name=body.get("model"),
@@ -468,6 +467,8 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         )
 
         try:
+            # Inside the try: unusable custom_headers fail the call like any other request error.
+            request_headers = self._build_request_headers(self._base_headers, request_custom_headers)
             response = await self._create_response(
                 body=body,
                 timeout=timeout,
@@ -544,7 +545,6 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         if tracer_record_data:
             await tracer_record_data(llm_params=body)
 
-        request_headers = self._build_request_headers(self._base_headers, request_custom_headers)
         await trigger(
             LLMCallEvents.LLM_INPUT,
             model_name=body.get("model"),
@@ -560,6 +560,8 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         final_message = None
         accumulated_for_parser = ""
         try:
+            # Inside the try: unusable custom_headers fail the call like any other request error.
+            request_headers = self._build_request_headers(self._base_headers, request_custom_headers)
             # aclosing: when the reader stops early, the HTTP response is
             # closed at once instead of waiting for garbage collection.
             async with aclosing(self._stream_response(
