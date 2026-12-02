@@ -471,11 +471,16 @@ async def test_rail_does_not_retry_rate_limit_after_visible_output():
     assert model.call_count == 1
 
 
-# Responses streams that break raise ResponsesStreamInterruptedError. Until the agent gets its own
-# broken-stream rule, this rail treats it like other transient failures: retried before visible
-# output (tool-call arguments are not visible output), not retried after text was shown.
+# Responses streams that break raise ResponsesStreamInterruptedError. This rail retries it like other
+# transient failures, as long as no answer text was shown: before any output, after reasoning only
+# (reasoning models stream it first), or while tool-call arguments are written. Not after answer text.
 _RESPONSES_TEXT = 'event: response.output_text.delta\ndata: {"delta": "%s"}\n\n'
 _RESPONSES_COMPLETED = 'event: response.completed\ndata: {"response": {"status": "completed"}}\n\n'
+_RESPONSES_CANCELLED = 'event: response.cancelled\ndata: {"response": {"status": "cancelled"}}\n\n'
+_RESPONSES_REASONING = (
+    'event: response.reasoning_summary_text.delta\n'
+    'data: {"item_id": "rs_1", "output_index": 0, "summary_index": 0, "delta": "Thinking about it."}\n\n'
+)
 _RESPONSES_TOOL_ARGUMENTS = (
     'event: response.output_item.added\n'
     'data: {"item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "write", "arguments": ""}}\n\n'
@@ -525,10 +530,26 @@ def _responses_model(monkeypatch, first_body: str, *, drop: bool) -> tuple[Model
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("first_body", "drop"),
-    [("", True), (_RESPONSES_TOOL_ARGUMENTS, True), (_RESPONSES_TOOL_ARGUMENTS, False)],
-    ids=["dropped_before_output", "dropped_in_tool_arguments", "no_closing_event_in_tool_arguments"],
+    [
+        ("", True),
+        (_RESPONSES_TOOL_ARGUMENTS, True),
+        (_RESPONSES_TOOL_ARGUMENTS, False),
+        (_RESPONSES_REASONING, True),
+        (_RESPONSES_REASONING, False),
+        (_RESPONSES_REASONING + _RESPONSES_TOOL_ARGUMENTS, True),
+        (_RESPONSES_REASONING + _RESPONSES_TOOL_ARGUMENTS, False),
+    ],
+    ids=[
+        "dropped_before_output",
+        "dropped_in_tool_arguments",
+        "no_closing_event_in_tool_arguments",
+        "dropped_after_reasoning",
+        "no_closing_event_after_reasoning",
+        "dropped_in_tool_arguments_after_reasoning",
+        "no_closing_event_in_tool_arguments_after_reasoning",
+    ],
 )
-async def test_rail_retries_broken_responses_stream_before_visible_output(monkeypatch, first_body, drop):
+async def test_rail_retries_broken_responses_stream_before_answer_text(monkeypatch, first_body, drop):
     agent = _make_agent()
     await agent.register_rail(ModelAnomalyDetectionRail(transient_base_delay_seconds=0.0))
     model, requests = _responses_model(monkeypatch, first_body, drop=drop)
@@ -549,9 +570,17 @@ async def test_rail_retries_broken_responses_stream_before_visible_output(monkey
     [
         (_RESPONSES_TEXT % "partial", True),
         (_RESPONSES_TEXT % "partial", False),
-        ('event: response.cancelled\ndata: {"response": {"status": "cancelled"}}\n\n', False),
+        (_RESPONSES_REASONING + _RESPONSES_TEXT % "partial", True),
+        (_RESPONSES_CANCELLED, False),
+        (_RESPONSES_REASONING + _RESPONSES_CANCELLED, False),
     ],
-    ids=["dropped_after_text", "no_closing_event_after_text", "cancelled"],
+    ids=[
+        "dropped_after_text",
+        "no_closing_event_after_text",
+        "dropped_after_reasoning_and_text",
+        "cancelled",
+        "cancelled_after_reasoning",
+    ],
 )
 async def test_rail_does_not_retry_broken_responses_stream_after_text_or_cancel(monkeypatch, first_body, drop):
     agent = _make_agent()
