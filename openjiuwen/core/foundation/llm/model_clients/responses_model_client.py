@@ -5,6 +5,7 @@
 
 from contextlib import aclosing
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any, AsyncIterator, Iterable, List, Mapping, Optional, Tuple, Union
 
 from openjiuwen.core.common.exception.codes import StatusCode
@@ -48,7 +49,8 @@ class ResponsesRequestDefaults:
         send_sampling_params: Send temperature and top_p.
         send_max_output_tokens: Send ``max_output_tokens``.
         include_reasoning_encrypted_content: Ask for encrypted reasoning, which later turns can send back.
-        reasoning: Reasoning to send when neither the call nor the model config sets it.
+        reasoning: Reasoning to send when neither the call nor the model config sets it. Held as a
+            read-only copy, since one defaults object serves every client of its class.
         drop_top_p_for_openai_com: When ``api_base`` contains ``openai.com`` and both temperature
             and top_p are set, send only temperature.
     """
@@ -58,6 +60,10 @@ class ResponsesRequestDefaults:
     include_reasoning_encrypted_content: bool = False
     reasoning: Optional[Mapping[str, Any]] = None
     drop_top_p_for_openai_com: bool = True
+
+    def __post_init__(self):
+        if self.reasoning is not None:
+            object.__setattr__(self, "reasoning", MappingProxyType(dict(self.reasoning)))
 
 
 class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
