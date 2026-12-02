@@ -33,8 +33,8 @@ DASHSCOPE_LANGUAGE_TYPE = frozenset({
 class DashScopeMediaMixin:
     """``generate_image``, ``generate_speech`` and ``generate_video`` through the dashscope SDK.
 
-    For model clients that hold ``model_config`` and ``model_client_config``, as
-    :class:`BaseModelClient` does. The calls are made only with the ``dashscope``
+    For subclasses of :class:`BaseModelClient`, whose ``model_config``, ``model_client_config``
+    and ``_endpoint_profile_name`` it uses. The calls are made only with the ``dashscope``
     endpoint profile; any other profile gets a ``MODEL_CALL_FAILED`` error.
     """
 
@@ -225,9 +225,6 @@ class DashScopeMediaMixin:
             )
         except Exception as exc:
             self._raise_dashscope_model_error("speech generation", exc)
-
-    def _endpoint_profile_name(self) -> str:
-        return str(getattr(self.model_client_config, "endpoint_profile", "") or "").strip().lower()
 
     def _require_dashscope_media_profile(self, operation: str) -> None:
         if self._endpoint_profile_name() == "dashscope":
