@@ -9,7 +9,7 @@ import hashlib
 import inspect
 import json
 import time
-from contextlib import aclosing
+from contextlib import aclosing, nullcontext
 from dataclasses import dataclass, field, fields
 from threading import Lock
 from typing import List, Optional, AsyncIterator, Union, Dict, Any
@@ -784,16 +784,22 @@ class IntelliRouterModelClient(BaseModelClient):
 
         output_emitted = False
         try:
-            # aclosing: when the reader stops early, the router's stream (and
-            # its HTTP response) is closed at once instead of waiting for
-            # garbage collection.
-            async with aclosing(self._router.stream(
+            router_stream = self._router.stream(
                 messages=converted_messages,
                 tools=self._convert_tools_to_dict(tools),
                 model=model_name,
                 **params,
                 **kwargs
-            )) as router_chunks:
+            )
+            # aclosing: when the reader stops early, the router's stream (and
+            # its HTTP response) is closed at once instead of waiting for
+            # garbage collection. A stream object without aclose (a custom
+            # router's iterator) is read as is, as ReActAgent does.
+            stream_context = (
+                aclosing(router_stream) if callable(getattr(router_stream, "aclose", None))
+                else nullcontext(router_stream)
+            )
+            async with stream_context as router_chunks:
                 async for chunk in router_chunks:
                     converted = self._to_ow_chunk(chunk)
                     if converted.carries_output_token():

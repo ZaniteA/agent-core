@@ -889,6 +889,29 @@ class TestIntelliRouterModelClientStream:
 
         assert closed == [True]
 
+    @pytest.mark.asyncio
+    async def test_stream_from_iterator_without_aclose_reads_to_the_end(self, client):
+        """A custom router's stream object without aclose() still works."""
+        class _IteratorStream:
+            def __init__(self):
+                self._chunks = [
+                    MagicMock(content="Hello", finish_reason="stop", tool_calls=None, reasoning_content=None, spec=[])
+                ]
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                if not self._chunks:
+                    raise StopAsyncIteration
+                return self._chunks.pop(0)
+
+        client._router.stream = MagicMock(return_value=_IteratorStream())
+
+        contents = [chunk.content async for chunk in client.stream([UserMessage(content="Hi")])]
+
+        assert contents == ["Hello"]
+
 
 # ---------------------------------------------------------------------------
 # TestIntelliRouterModelClientMultimodal
