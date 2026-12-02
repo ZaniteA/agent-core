@@ -270,6 +270,21 @@ Responses 模式下，流在 `response.completed` 之前中断（被截断、连
 
 ---
 
+## class openjiuwen.core.foundation.llm.model_clients.responses_model_client.ResponsesModelClient
+
+```
+class openjiuwen.core.foundation.llm.model_clients.responses_model_client.ResponsesModelClient(model_config: ModelRequestConfig, model_client_config: ModelClientConfig)
+```
+
+继承 `BaseModelClient`，使用 API Key 调用 OpenAI Responses API（`POST {api_base}/responses`）。当 `client_provider="OpenAI"`（或映射到它的 provider 名称）且 `api_mode="responses"` 时，`Model` 与 `create_model_client` 使用该客户端；Chat Completions 仍由 `OpenAIModelClient` 处理，Anthropic 与 IntelliRouter 客户端会忽略 `api_mode="responses"` 并记录一条警告。它的 HTTP 客户端缓存即 `OpenAIModelClient` 在 Responses 模式下使用的缓存，因此 `OpenAIModelClient` 的 `aclose` / `aclose_connections` 也会关闭它。在 DashScope 别名下，它同样提供 `generate_image`、`generate_speech` 与 `generate_video`。KV Cache 亲和仅支持 Chat Completions：配置 `extensions.kv_cache.mode="affinity"` 时，该客户端记录一条警告，且不发送任何亲和字段。直接以 `api_mode="responses"` 构造的 `OpenAIModelClient` 已弃用：它只记录一次警告，并将调用交给 `ResponsesModelClient`，因此同样适用上述亲和规则。
+
+**参数**：
+
+* **model_config**(ModelRequestConfig)：模型请求参数。
+* **model_client_config**(ModelClientConfig)：客户端配置。
+
+---
+
 ## SiliconFlowModelClient（已删除）
 
 请使用 `Model` + `client_provider="SiliconFlow"`。实现为 `OpenAIModelClient` 别名映射。
