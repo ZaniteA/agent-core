@@ -278,7 +278,7 @@ Use `Model` with `client_provider="SiliconFlow"`. Implementation is the OpenAI-c
 class openjiuwen.core.foundation.llm.model_clients.openai_account_model_client.OpenAIAccountModelClient(model_config: ModelRequestConfig, model_client_config: ModelClientConfig)
 ```
 
-Inherits `BaseModelClient`, interfaces with the OpenAI account backend (`chatgpt.com/backend-api/codex`). This provider does not require `api_key` in `ModelClientConfig`; instead, it resolves an access token at request time via `OpenAIAccountAuthManager` from the local OAuth credential store, and refreshes it automatically when it expires. Implements `invoke`, `stream`, and supports tool_calls, output_parser.
+Inherits `ResponsesModelClient`, interfaces with the OpenAI account backend (`chatgpt.com/backend-api/codex`). This provider does not require `api_key` in `ModelClientConfig`; instead, it resolves an access token at request time via `OpenAIAccountAuthManager` from the local OAuth credential store, and refreshes it automatically when it expires. Implements `invoke`, `stream`, and supports tool_calls, output_parser.
 
 The client keeps a process-wide cache of long-lived httpx clients, one per base address, `verify_ssl`, `ssl_cert`, token store (`auth_path`) and event loop, so accounts in different token stores never share a client or its cookies. `connection_key`, `aclose`, `aclose_connections` and `use_shared_llm_http_client` work as on `OpenAIModelClient`.
 
