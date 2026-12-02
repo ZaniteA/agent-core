@@ -257,6 +257,8 @@ Inherits `BaseModelClient`, interfaces with OpenAI-compatible format APIs, uses 
 
 The client keeps process-wide caches of long-lived HTTP clients, bucketed by `api_key`, `api_base`, `verify_ssl` and `ssl_cert` (in Responses mode, one per event loop), so calls reuse connections. Use `connection_key` to compute a connection identity and `aclose` / `aclose_connections` to close the cached clients; Responses clients of other event loops are dropped rather than closed. With `use_shared_llm_http_client=False`, each call builds its own client and closes it afterwards.
 
+In Responses mode, a stream that breaks before `response.completed` (cut off, dropped or garbled) fails with a `MODEL_CALL_FAILED` error caused by `ResponsesStreamInterruptedError` (`openjiuwen.core.foundation.llm.utils`, with `reason` and `partial`); `OpenAIAccountModelClient` does the same.
+
 **Parameters**:
 
 * **model_config** (ModelRequestConfig): Model request parameters.
@@ -404,7 +406,7 @@ Message chunk base class, inheriting from `BaseMessage`, supports content merge 
 
 ## class openjiuwen.core.foundation.llm.schema.message_chunk.AssistantMessageChunk
 
-Streaming chunk of assistant message, inheriting from `AssistantMessage` and `BaseMessageChunk`. Supports merging with another `AssistantMessageChunk` (content, tool_calls merge fragments by id, usage_metadata, finish_reason, etc. take the latter or merge).
+Streaming chunk of assistant message, inheriting from `AssistantMessage` and `BaseMessageChunk`. Supports merging with another `AssistantMessageChunk` (content, tool_calls merge fragments by id (Responses fragments by item id), usage_metadata, finish_reason, etc. take the latter or merge).
 
 ---
 
