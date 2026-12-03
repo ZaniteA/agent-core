@@ -23,6 +23,7 @@ generated: true
 | [core.runner.resources_manager](#module-core-runner-resources_manager) |
 | [core.session.tracer](#module-core-session-tracer) |
 | [core/foundation/llm](#module-core-foundation-llm) |
+| [core/single_agent](#module-core-single_agent) |
 | [core/sys_operation](#module-core-sys_operation) |
 | [extensions.tracer_otel](#module-extensions-tracer_otel) |
 | [extensions/observability](#module-extensions-observability) |
@@ -266,6 +267,15 @@ generated: true
 |---|---|---|---|---|
 | [F_20261103_0928_model-group-routed-model](F_20261103_0928_model-group-routed-model.md) | F | 模型组路由模型的全程命名与可观测 | hh0205 | 无独立 D：issue |
 | [F_20261112_1120_goal-assessment-isolation](F_20261112_1120_goal-assessment-isolation.md) | F | Goal 评估调用的观测隔离实施 | alan_cheng | [D-20261112-1120-goal-assessment-isolation](../designs/active/D-20261112-1120-goal-assessment-isolation/design.md) |
+| [F_20261202_2259_responses-separate-connector](F_20261202_2259_responses-separate-connector.md) | F | Responses phase 1: a separate ResponsesModelClient | AlbertYulius | D-20261127-1102-responses-native-support（非本仓或待定位） |
+
+<a id="module-core-single_agent"></a>
+
+## core/single_agent
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261202_2259_responses-separate-connector](F_20261202_2259_responses-separate-connector.md) | F | Responses phase 1: a separate ResponsesModelClient | AlbertYulius | D-20261127-1102-responses-native-support（非本仓或待定位） |
 
 <a id="module-core-sys_operation"></a>
 
