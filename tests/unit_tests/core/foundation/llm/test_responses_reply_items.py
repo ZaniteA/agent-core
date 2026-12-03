@@ -11,6 +11,7 @@ import httpx
 import pytest
 
 from openjiuwen.core.foundation.llm import Model, ModelClientConfig, ModelRequestConfig
+from openjiuwen.core.foundation.llm.model_clients.base_model_client import BaseModelClient
 from openjiuwen.core.foundation.llm.model_clients.openai_account_model_client import DEFAULT_OPENAI_ACCOUNT_BASE_URL
 from openjiuwen.core.foundation.llm.utils.responses_transport import OpenAIAccountResponsesTransport
 from openjiuwen.core.foundation.llm.utils.responses_utils import (
@@ -248,3 +249,14 @@ async def test_model_clients_save_where_the_reply_came_from(fake_model_server, c
     saved = reply.metadata["responses_items"]
     assert saved["origin"] == {**origin, "model": _MODEL}
     assert saved["items"] == [{"type": "message", "role": "assistant", "status": "completed"}]
+
+
+def test_chat_sends_a_plain_dict_history_without_saved_reply_items():
+    question = {"role": "user", "content": "Hello."}
+    reply = {"role": "assistant", "content": "Hi", "metadata": {**_saved(_REASONING), "transient": True}}
+
+    sent = BaseModelClient._convert_messages_to_dict([question, reply])
+
+    assert sent == [question, {"role": "assistant", "content": "Hi", "metadata": {"transient": True}}]
+    assert sent[0] is question
+    assert reply["metadata"]["responses_items"]["items"] == [_REASONING]

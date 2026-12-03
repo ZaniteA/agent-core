@@ -41,6 +41,7 @@ from openjiuwen.core.foundation.llm.schema.message import (
     UserMessage,
 )
 from openjiuwen.core.foundation.llm.schema.message_chunk import AssistantMessageChunk
+from openjiuwen.core.foundation.llm.utils.responses_items import without_reply_items
 from openjiuwen.core.foundation.tool import ToolInfo
 
 
@@ -494,7 +495,8 @@ class BaseModelClient(ABC):
             return [{"role": "user", "content": messages}]
 
         if all(isinstance(item, dict) for item in messages):
-            return messages
+            # Sent as they are, but saved Responses reply items have no place in a Chat message.
+            return without_reply_items(messages)
 
         # Convert BaseMessage list
         result = []
