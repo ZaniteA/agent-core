@@ -56,6 +56,14 @@ def _done(item: dict, output_index: int) -> dict:
     return {"type": "response.output_item.done", "output_index": output_index, "item": item}
 
 
+def _text(delta: str, output_index: int, item_id: str | None = None) -> dict:
+    return {"type": "response.output_text.delta", "item_id": item_id, "output_index": output_index, "delta": delta}
+
+
+def _message(text: str, item_id: str | None, **fields) -> dict:
+    return {**_MESSAGE, "id": item_id, "content": [{"type": "output_text", "text": text}] if text else [], **fields}
+
+
 def _completed(output: list, **response) -> dict:
     return {"type": "response.completed", "response": {"status": "completed", "output": output, **response}}
 
@@ -156,35 +164,49 @@ _TEXT_DELTAS = [
     {"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0, "delta": "H"},
     {"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0, "delta": "i"},
 ]
-_FIRST = {**_MESSAGE, "id": "msg_0", "content": [{"type": "output_text", "text": "First. "}]}
-_UNDELIVERED_CASES = [
-    pytest.param(_TEXT_DELTAS, [_MESSAGE], "Hi", None, [], id="text_streamed_without_a_done_event"),
-    pytest.param(_TEXT_DELTAS + [_done({**_MESSAGE, "content": []}, 0)], [_MESSAGE], "Hi", None, [],
-                 id="done_event_copy_differs_from_the_closing_copy"),
-    # Nothing was streamed for an item whose done event has no text, so its copy under another id is read.
-    pytest.param([_done({**_MESSAGE, "content": []}, 0)], [{**_MESSAGE, "id": "msg_2"}], "Hi", None, [],
-                 id="text_only_in_the_closing_copy_of_an_empty_done_item"),
-    pytest.param([], [_REASONING, {**_MESSAGE, "id": "msg_2"}], "Hi", "Plan.", [],
-                 id="reasoning_and_text_only_in_the_closing_event"),
-    pytest.param([], [_call(1, "search", '{"q": "a"}')], "", None, [("call_1", "search", '{"q": "a"}')],
-                 id="tool_call_only_in_the_closing_event"),
-    # A gateway may number the items differently from its done events, or list them under other ids.
+_SEALED_ONLY = {"type": "reasoning", "summary": [], "encrypted_content": "gAAAA-other"}
+_PAIRING_CASES = [
+    # Every streamed item's id is in the list: the listed items with other ids are read whole, after the streamed
+    # text, even one that starts like it.
+    pytest.param(_TEXT_DELTAS, [_REASONING, _message("Hi again.", "msg_0"), _MESSAGE, _call(1, "search", "{}")],
+                 "HiHi again.", "Plan.", [("call_1", "search", "{}")], id="ids_pair_the_stream_with_the_list"),
+    # A gateway may number the items differently from its done events.
     pytest.param(_TEXT_DELTAS + [_done(_MESSAGE, 0)], [_call(1, "search", "{}"), _MESSAGE], "Hi", None,
                  [("call_1", "search", "{}")], id="tool_call_listed_where_a_done_item_was"),
-    pytest.param([_done(_call(1, "search", "{}"), 1)], [_call(9, "search", "{}")], "", None,
-                 [("call_1", "search", "{}")], id="delivered_call_listed_under_other_ids"),
-    # Recovered text comes after the streamed text; the saved items keep the output order.
-    pytest.param(_TEXT_DELTAS, [_FIRST, _MESSAGE], "HiFirst. ", None, [],
-                 id="message_listed_before_one_streamed_without_its_done_event"),
     # Calls with the same name and arguments are separate calls, numbered after the one already delivered.
     pytest.param([_done(_call(1, "search", "{}"), 0)], [_call(n, "search", "{}") for n in (1, 2, 3)], "", None,
                  [(f"call_{n}", "search", "{}") for n in (1, 2, 3)], id="same_call_twice_more_in_the_closing_event"),
+    # A streamed item without an id, or with an id the list doesn't hold: the reply keeps exactly what was streamed.
+    # The items only the list holds are saved, not read.
+    pytest.param([_done(_message("One. ", None), 0), _done(_message("Two.", None), 0)],
+                 [_REASONING, _message("One. ", None), _message("Two.", None)], "One. Two.", None, [],
+                 id="ids_missing"),
+    pytest.param([_done(_call(1, "search", "{}"), 1)], [_call(9, "search", "{}"), _message("Hi", "msg_2")], "", None,
+                 [("call_1", "search", "{}")], id="ids_renamed"),
+    # Nothing streamed: the reply is read from the list. A done event without text delivers nothing.
+    pytest.param([_done(_message("", "msg_1"), 0)], [_REASONING, _message("Hi", "msg_2"), _call(1, "search", "{}")],
+                 "Hi", "Plan.", [("call_1", "search", "{}")], id="nothing_streamed"),
+    # Done events that leave text out, with ids missing or renamed: nothing is read twice.
+    pytest.param([_text("Hello", 0, "msg_1"), _done(_message("", "msg_1"), 0)], [_message("Hello", "msg_2")],
+                 "Hello", None, [], id="done_event_without_text_listed_under_another_id"),
+    pytest.param([{"type": "response.reasoning_summary_text.delta", "output_index": 0, "summary_index": 0,
+                   "delta": "Plan."},
+                  _done({**_REASONING, "id": None, "summary": []}, 0), _done(_SEALED_ONLY, 1)],
+                 [{**_REASONING, "id": None}, _SEALED_ONLY], "", "Plan.", [],
+                 id="reasoning_and_sealed_reasoning_without_ids"),
+    pytest.param([_text("Hi", 0), _done(_message("", None), 0), _text("Hi there", 1), _done(_message("", None), 1)],
+                 [_message("Hi there", None), _message("Hi", None)], "HiHi there", None, [],
+                 id="text_that_starts_another_listed_in_reverse_without_ids"),
+    # Without ids, an answer that only the list holds stays out of the message.
+    pytest.param([_text("Checking.", 0), _done(_message("", None, phase="commentary"), 0)],
+                 [_message("Checking. Done.", None), _message("Checking.", None, phase="commentary")],
+                 "Checking.", None, [], id="answer_only_in_the_list_after_a_commentary_without_ids"),
 ]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("events", "output", "content", "reasoning", "calls"), _UNDELIVERED_CASES)
-async def test_items_sent_only_in_the_closing_event_are_read_once(events, output, content, reasoning, calls):
+@pytest.mark.parametrize(("events", "output", "content", "reasoning", "calls"), _PAIRING_CASES)
+async def test_closing_event_items_are_paired_with_the_stream_by_id(events, output, content, reasoning, calls):
     chunks = await _chunks(events + [_completed(output)])
     merged = _merged(chunks)
 
