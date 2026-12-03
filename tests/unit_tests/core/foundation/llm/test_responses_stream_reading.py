@@ -52,8 +52,12 @@ def _added(item: dict) -> dict:
     return {"type": "response.output_item.added", "item": item}
 
 
-def _done(item: dict, output_index: int = 0) -> dict:
-    return {"type": "response.output_item.done", "output_index": output_index, "item": item}
+def _done(item: dict, output_index: int = 0, *, listed_as: dict | None = None) -> dict:
+    """``output_item.done`` for ``item``; ``listed_as`` is the copy ``_closing`` lists instead (it is not sent)."""
+    event = {"type": "response.output_item.done", "output_index": output_index, "item": item}
+    if listed_as is not None:
+        event["listed_as"] = listed_as
+    return event
 
 
 def _arguments(item_id: str, delta: str) -> dict:
@@ -75,13 +79,20 @@ def _summary(delta: str, summary_index: int, item_id: str = "rs_1") -> dict:
 
 
 def _closing(events: list, lists_items: bool) -> dict:
-    """``response.completed``, listing the items the done events closed (each once) if ``lists_items``."""
+    """``response.completed``, listing the items the done events closed (each once) if ``lists_items``.
+
+    A done event's ``listed_as`` copy is listed in place of its item: a gateway may leave text out of
+    the done event and list the whole item at the end.
+    """
     if not lists_items:
         return _COMPLETED
     output = []
     for event in events:
-        if event["type"] == "response.output_item.done" and event["item"] not in output:
-            output.append(event["item"])
+        if event["type"] != "response.output_item.done":
+            continue
+        item = event.get("listed_as", event["item"])
+        if item not in output:
+            output.append(item)
     return {"type": "response.completed", "response": {"status": "completed", "output": output}}
 
 
@@ -92,7 +103,7 @@ def _sse(events: list) -> bytes:
         if isinstance(event, str):
             blocks.append(event)
             continue
-        data = {key: value for key, value in event.items() if key != "type"}
+        data = {key: value for key, value in event.items() if key not in ("type", "listed_as")}
         blocks.append(f"event: {event['type']}\ndata: {json.dumps(data)}\n\n")
     return "".join(blocks).encode()
 
@@ -175,7 +186,9 @@ _ITEM_END_CASES = [
     ("text_partly_streamed", [_text("Hel"), _done(_message(_output_text("Hello")))], "Hello", ""),
     ("text_fully_streamed", [_text("Hel"), _text("lo"), _done(_message(_output_text("Hello")))], "Hello", ""),
     ("text_in_two_parts", [_done(_message(_output_text("Hel"), _output_text("lo")))], "Hello", ""),
-    ("done_without_content", [_text("Hello"), _done(_message())], "Hello", ""),
+    ("done_without_content", [
+        _text("Hello"), _done(_message(), listed_as=_message(_output_text("Hello"))),
+    ], "Hello", ""),
     # Streamed text is already concatenated downstream and cannot be taken back.
     ("done_text_differs", [_text("Hello"), _done(_message(_output_text("Goodbye")))], "Hello", ""),
     ("text_deltas_name_only_output_index", [
@@ -223,6 +236,35 @@ _ITEM_END_CASES = [
     ("repeated_done_without_deltas", [
         _done(_message(_output_text("Hello"))), _done(_message(_output_text("Hello"))),
     ], "Hello", ""),
+    # A done event may leave text out while the closing event lists the whole item, under other ids or none.
+    ("done_without_content_or_ids", [
+        _text("Hello", item_id=None),
+        _done(_message(item_id=None), listed_as=_message(_output_text("Hello"), item_id=None)),
+    ], "Hello", ""),
+    ("done_without_content_listed_with_other_id", [
+        _text("Hello"), _done(_message(), listed_as=_message(_output_text("Hello"), item_id="msg_2")),
+    ], "Hello", ""),
+    ("done_without_content_or_id_listed_with_other_id", [
+        _text("Hello"), _done(_message(item_id=None), listed_as=_message(_output_text("Hello"), item_id="msg_2")),
+    ], "Hello", ""),
+    # The rest of a longer listed copy is not read, as when the copy keeps the item's id.
+    ("done_with_part_of_text_listed_with_other_id", [
+        _text("Hel"), _done(_message(_output_text("Hel")), listed_as=_message(_output_text("Hello"), item_id="msg_2")),
+    ], "Hel", ""),
+    ("reasoning_done_without_summary", [
+        _summary("Plan.", 0), _done(_reasoning(), listed_as=_reasoning(summary=("Plan.",))),
+    ], "", "Plan."),
+    ("reasoning_done_without_summary_or_ids", [
+        _summary("Plan.", 0, item_id=None),
+        _done(_reasoning(item_id=None), listed_as=_reasoning(summary=("Plan.",), item_id=None)),
+    ], "", "Plan."),
+    ("reasoning_done_without_summary_listed_with_other_id", [
+        _summary("Plan.", 0), _done(_reasoning(), listed_as=_reasoning(summary=("Plan.",), item_id="rs_2")),
+    ], "", "Plan."),
+    ("reasoning_done_without_summary_or_id_listed_with_other_id", [
+        _summary("Plan.", 0),
+        _done(_reasoning(item_id=None), listed_as=_reasoning(summary=("Plan.",), item_id="rs_2")),
+    ], "", "Plan."),
     # A gateway may reuse an item id or an output index for the next item; that item is not a repeat.
     ("two_messages_share_an_item_id", [
         _text("One. ", item_id="msg"),

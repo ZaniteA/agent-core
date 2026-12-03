@@ -8,6 +8,7 @@ from __future__ import annotations
 import functools
 import json
 import uuid
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Iterable, Mapping, Optional, Union
 
 import httpx
@@ -363,14 +364,18 @@ class ResponsesStreamParser:
     everything streamed before, while the saved items keep the output order. A
     stream without its closing event saves no items.
 
+    One case is read twice: two items with the same text that no done event closed,
+    streamed under ids their listed copies don't carry (or under none). Nothing tells
+    which streamed item a copy belongs to, so the text is added again.
+
     One parser instance serves exactly one response stream.
     """
 
     def __init__(self, *, model_name: str = "", origin: Optional[Mapping[str, str]] = None) -> None:
         self._model_name = model_name
         self._origin = dict(origin) if origin is not None else {"provider": "", "host": "", "model": model_name}
-        # Items closed by output_item.done events, as (output index, item), in the order they closed.
-        self._closed_output: list[tuple[Any, dict[str, Any]]] = []
+        # Items closed by output_item.done events, in the order they closed.
+        self._closed_output: list[_ClosedItem] = []
         # Response item id -> (tool call id, arguments emitted so far).
         self._streamed_calls: dict[str, tuple[str, str]] = {}
         # Tool call id (else item id) -> position of the call among this response's function calls.
@@ -523,7 +528,8 @@ class ResponsesStreamParser:
         if self._is_repeated_done(event, item):
             logger.debug("Ignoring a repeated Responses output_item.done event for item %s.", item.get("id"))
             return None
-        self._closed_output.append((event.get("output_index"), item))
+        closed = _ClosedItem(event.get("output_index"), item)
+        self._closed_output.append(closed)
         item_type = item.get("type")
         if item_type == "function_call":
             return self._done_function_call_chunk(item)
@@ -531,6 +537,7 @@ class ResponsesStreamParser:
             full = "".join(_message_content_text(item))
             streamed = self._streamed_text.pop(event, item, full)
             rest = _unstreamed_rest(streamed, full, item=item)
+            closed.delivered = (streamed or "") + rest
             return AssistantMessageChunk(content=rest, finish_reason="null") if rest else None
         if item_type == "reasoning":
             full = "\n".join(_reasoning_text(item))
@@ -538,6 +545,7 @@ class ResponsesStreamParser:
             # The item is closed, so the next reasoning delta starts a new part.
             self._reasoning_part = None
             rest = _unstreamed_rest(streamed, full, item=item)
+            closed.delivered = (streamed or "") + rest
             if not rest:
                 return None
             if streamed is None and self._reasoning_emitted:
@@ -598,14 +606,16 @@ class ResponsesStreamParser:
         Each item a done event closed accounts for one listed item at most: first one with the
         same item id or call id and the same content, then one with the same item id or call id
         (the closing copy may differ), then one with the same content (a gateway may rename ids
-        or send none). A position in the list is not compared: a gateway may number its done
-        events differently, or not at all. Every other item is read as a done event without an
-        output index would be, so a part already streamed by delta events is not repeated.
+        or send none), then, for a message or reasoning item, one whose text is or starts with
+        the text the stream delivered for it (a done event may leave out text its deltas sent, or
+        send only part of it). A position in the list is not compared: a gateway may number its
+        done events differently, or not at all. Every other item is read as a done event without
+        an output index would be, so a part already streamed by delta events is not repeated.
         """
         items = [item for item in output if isinstance(item, dict)]
-        closed = [item for _, item in self._closed_output]
+        closed = list(self._closed_output)
         delivered = [False] * len(items)
-        for same in (_same_item_and_content, _same_item, _same_content):
+        for same in (_same_item_and_content, _same_item, _same_content, _starts_with_delivered):
             for position, item in enumerate(items):
                 if delivered[position]:
                     continue
@@ -623,9 +633,9 @@ class ResponsesStreamParser:
     def _closed_output_items(self) -> list[dict[str, Any]]:
         """The items done events closed, in output order when every event gave its output index."""
         closed = self._closed_output
-        if all(isinstance(index, int) and not isinstance(index, bool) for index, _ in closed):
-            closed = sorted(closed, key=lambda pair: pair[0])
-        return [item for _, item in closed]
+        if all(isinstance(entry.output_index, int) and not isinstance(entry.output_index, bool) for entry in closed):
+            closed = sorted(closed, key=lambda entry: entry.output_index)
+        return [entry.item for entry in closed]
 
     def _done_function_call_chunk(self, item: dict[str, Any]) -> AssistantMessageChunk:
         item_id = str(item.get("id") or "").strip()
@@ -680,6 +690,19 @@ class ResponsesStreamParser:
         if call_key:
             self._call_indexes[call_key] = index
         return index
+
+
+@dataclass
+class _ClosedItem:
+    """An item an ``output_item.done`` event closed.
+
+    For a message or reasoning item, ``delivered`` is the text the stream delivered for it: its
+    deltas, then what the done event added. A done event may leave out text its deltas sent.
+    """
+
+    output_index: Any
+    item: dict[str, Any]
+    delivered: Optional[str] = None
 
 
 class _PartialOutput:
@@ -737,16 +760,18 @@ def _done_item_signature(item: dict[str, Any]) -> tuple[str, str, str]:
     return item_type, str(item.get("call_id") or ""), content
 
 
-def _same_content(item: dict[str, Any], other: dict[str, Any]) -> bool:
-    """Whether two output items have the same type, name and content (text, reasoning or arguments)."""
+def _same_content(item: dict[str, Any], closed: _ClosedItem) -> bool:
+    """Whether a listed item has the type, name and content (text, reasoning or arguments) of a closed one."""
+    other = closed.item
     item_type, _, content = _done_item_signature(item)
     other_type, _, other_content = _done_item_signature(other)
     same_name = str(item.get("name") or "") == str(other.get("name") or "")
     return same_name and (item_type, content) == (other_type, other_content)
 
 
-def _same_item(item: dict[str, Any], other: dict[str, Any]) -> bool:
-    """Whether two output items have the same type and share an item id or a call id."""
+def _same_item(item: dict[str, Any], closed: _ClosedItem) -> bool:
+    """Whether a listed item has the type of a closed one and shares its item id or call id."""
+    other = closed.item
     if item.get("type") != other.get("type"):
         return False
     for field in ("id", "call_id"):
@@ -756,9 +781,18 @@ def _same_item(item: dict[str, Any], other: dict[str, Any]) -> bool:
     return False
 
 
-def _same_item_and_content(item: dict[str, Any], other: dict[str, Any]) -> bool:
-    """Whether two output items share an item id or a call id and have the same content."""
-    return _same_item(item, other) and _same_content(item, other)
+def _same_item_and_content(item: dict[str, Any], closed: _ClosedItem) -> bool:
+    """Whether a listed item shares an item id or a call id with a closed one and has the same content."""
+    return _same_item(item, closed) and _same_content(item, closed)
+
+
+def _starts_with_delivered(item: dict[str, Any], closed: _ClosedItem) -> bool:
+    """Whether a listed message or reasoning item's text is, or starts with, the text delivered for a closed one.
+
+    The rest of a longer text is not read, as when the listed copy keeps the closed item's id.
+    """
+    item_type, _, text = _done_item_signature(item)
+    return bool(closed.delivered) and item_type == closed.item.get("type") and text.startswith(closed.delivered)
 
 
 def _item_keys(item_id: Any, output_index: Any) -> list[str]:

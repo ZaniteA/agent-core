@@ -161,6 +161,9 @@ _UNDELIVERED_CASES = [
     pytest.param(_TEXT_DELTAS, [_MESSAGE], "Hi", None, [], id="text_streamed_without_a_done_event"),
     pytest.param(_TEXT_DELTAS + [_done({**_MESSAGE, "content": []}, 0)], [_MESSAGE], "Hi", None, [],
                  id="done_event_copy_differs_from_the_closing_copy"),
+    # Nothing was streamed for an item whose done event has no text, so its copy under another id is read.
+    pytest.param([_done({**_MESSAGE, "content": []}, 0)], [{**_MESSAGE, "id": "msg_2"}], "Hi", None, [],
+                 id="text_only_in_the_closing_copy_of_an_empty_done_item"),
     pytest.param([], [_REASONING, {**_MESSAGE, "id": "msg_2"}], "Hi", "Plan.", [],
                  id="reasoning_and_text_only_in_the_closing_event"),
     pytest.param([], [_call(1, "search", '{"q": "a"}')], "", None, [("call_1", "search", '{"q": "a"}')],
