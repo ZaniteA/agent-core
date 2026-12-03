@@ -1,0 +1,250 @@
+# coding: utf-8
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
+"""Each Responses reply saves the items the model returned, in ``metadata["responses_items"]``."""
+
+from __future__ import annotations
+
+import json
+
+import httpx
+import pytest
+
+from openjiuwen.core.foundation.llm import Model, ModelClientConfig, ModelRequestConfig
+from openjiuwen.core.foundation.llm.model_clients.openai_account_model_client import DEFAULT_OPENAI_ACCOUNT_BASE_URL
+from openjiuwen.core.foundation.llm.utils.responses_transport import OpenAIAccountResponsesTransport
+from openjiuwen.core.foundation.llm.utils.responses_utils import (
+    ResponsesStreamInterruptedError,
+    build_request_body,
+)
+from tests.unit_tests.fixtures.fake_llm_servers import fake_model_server  # noqa: F401  (a fixture)
+
+_MODEL = "gpt-5.6-luna"
+_ORIGIN = {"provider": "openai", "host": "api.openai.com", "model": _MODEL}
+_REASONING = {
+    "type": "reasoning",
+    "id": "rs_1",
+    "summary": [{"type": "summary_text", "text": "Plan."}],
+    "encrypted_content": "gAAAA-sealed",
+}
+_MESSAGE = {
+    "type": "message",
+    "id": "msg_1",
+    "role": "assistant",
+    "status": "completed",
+    "phase": "final_answer",
+    "content": [{"type": "output_text", "text": "Hi", "annotations": []}],
+}
+_SEARCH = {"type": "web_search_call", "id": "ws_1", "status": "completed", "action": {"type": "search", "query": "x"}}
+
+
+def _call(number: int, name: str, arguments: str) -> dict:
+    return {
+        "type": "function_call",
+        "id": f"fc_{number}",
+        "call_id": f"call_{number}",
+        "name": name,
+        "arguments": arguments,
+        "status": "completed",
+    }
+
+
+def _done(item: dict, output_index: int) -> dict:
+    return {"type": "response.output_item.done", "output_index": output_index, "item": item}
+
+
+def _completed(output: list, **response) -> dict:
+    return {"type": "response.completed", "response": {"status": "completed", "output": output, **response}}
+
+
+def _saved(*items: dict, reasoning_tokens: int = 0) -> dict:
+    return {
+        "responses_items": {
+            "version": 1,
+            "origin": _ORIGIN,
+            "reasoning_tokens": reasoning_tokens,
+            "items": list(items),
+        },
+    }
+
+
+def _sse(events: list) -> bytes:
+    blocks = []
+    for event in events:
+        data = {key: value for key, value in event.items() if key != "type"}
+        blocks.append(f"event: {event['type']}\ndata: {json.dumps(data)}\n\n")
+    return "".join(blocks).encode()
+
+
+def _transport(events: list) -> OpenAIAccountResponsesTransport:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=_sse(events), headers={"content-type": "text/event-stream"})
+
+    return OpenAIAccountResponsesTransport(transport=httpx.MockTransport(handler))
+
+
+async def _chunks(events: list, **kwargs) -> list:
+    stream = _transport(events).stream_response(
+        body=build_request_body(model=_MODEL, messages="Hello."), access_token="token", **kwargs
+    )
+    return [chunk async for chunk in stream]
+
+
+def _merged(chunks: list):
+    merged = None
+    for chunk in chunks:
+        merged = merged + chunk if merged else chunk
+    return merged
+
+
+@pytest.mark.asyncio
+async def test_closing_chunk_saves_every_item_of_the_reply():
+    fc_1, fc_2 = _call(1, "search", '{"q": "a"}'), _call(2, "open", '{"id": 1}')
+    events = [
+        {"type": "response.reasoning_summary_text.delta", "item_id": "rs_1", "output_index": 0,
+         "summary_index": 0, "delta": "Plan."},
+        _done(_REASONING, 0),
+        {"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 1, "delta": "Hi"},
+        _done(_MESSAGE, 1),
+        {"type": "response.output_item.added", "output_index": 2, "item": {**fc_1, "arguments": ""}},
+        {"type": "response.function_call_arguments.delta", "item_id": "fc_1", "output_index": 2,
+         "delta": '{"q": "a"}'},
+        _done(fc_1, 2),
+        _done(fc_2, 3),
+        _done(_SEARCH, 4),
+        _completed(
+            [_REASONING, _MESSAGE, fc_1, fc_2, _SEARCH],
+            usage={"input_tokens": 9, "output_tokens": 900, "output_tokens_details": {"reasoning_tokens": 812}},
+        ),
+    ]
+
+    chunks = await _chunks(events, reply_origin=_ORIGIN)
+    merged = _merged(chunks)
+
+    assert [chunk.metadata for chunk in chunks[:-1]] == [{}] * (len(chunks) - 1)
+    assert chunks[-1].metadata == _saved(
+        _REASONING,
+        {"type": "message", "role": "assistant", "status": "completed", "phase": "final_answer"},
+        {"type": "function_call", "call_id": "call_1", "name": "search", "status": "completed"},
+        {"type": "function_call", "call_id": "call_2", "name": "open", "status": "completed"},
+        _SEARCH,
+        reasoning_tokens=812,
+    )
+    assert (merged.content, merged.reasoning_content) == ("Hi", "Plan.")
+    assert [(call.id, call.arguments) for call in merged.tool_calls] == [
+        ("call_1", '{"q": "a"}'), ("call_2", '{"id": 1}'),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("closing", [
+    pytest.param(_completed([]), id="completed_with_an_empty_output"),
+    pytest.param({"type": "response.incomplete", "response": {"status": "incomplete"}}, id="incomplete"),
+])
+async def test_done_items_are_saved_in_output_order_when_the_closing_event_lists_none(closing):
+    fc_1 = _call(1, "search", "{}")
+
+    chunks = await _chunks([_done(fc_1, 1), _done(_MESSAGE, 0), closing], reply_origin=_ORIGIN)
+
+    assert chunks[-1].metadata == _saved(
+        {"type": "message", "role": "assistant", "status": "completed", "phase": "final_answer"},
+        {"type": "function_call", "call_id": "call_1", "name": "search", "status": "completed"},
+    )
+
+
+@pytest.mark.asyncio
+async def test_closing_event_output_wins_over_the_done_events():
+    unsealed = {key: value for key, value in _REASONING.items() if key != "encrypted_content"}
+
+    merged = _merged(await _chunks([_done(unsealed, 0), _completed([_REASONING])], reply_origin=_ORIGIN))
+
+    assert merged.metadata == _saved(_REASONING)
+    assert merged.reasoning_content == "Plan."
+
+
+_TEXT_DELTAS = [
+    {"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0, "delta": "H"},
+    {"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0, "delta": "i"},
+]
+_UNDELIVERED_CASES = [
+    pytest.param([], [_MESSAGE], "Hi", None, [], id="text_only_in_the_closing_event"),
+    pytest.param(_TEXT_DELTAS, [_MESSAGE], "Hi", None, [], id="text_streamed_without_a_done_event"),
+    pytest.param(_TEXT_DELTAS + [_done({**_MESSAGE, "content": []}, 0)], [_MESSAGE], "Hi", None, [],
+                 id="done_event_copy_differs_from_the_closing_copy"),
+    pytest.param([], [_REASONING, {**_MESSAGE, "id": "msg_2"}], "Hi", "Plan.", [],
+                 id="reasoning_and_text_only_in_the_closing_event"),
+    pytest.param([], [_call(1, "search", '{"q": "a"}')], "", None, [("call_1", "search", '{"q": "a"}')],
+                 id="tool_call_only_in_the_closing_event"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("events", "output", "content", "reasoning", "calls"), _UNDELIVERED_CASES)
+async def test_items_sent_only_in_the_closing_event_are_read_once(events, output, content, reasoning, calls):
+    merged = _merged(await _chunks(events + [_completed(output)]))
+
+    assert (merged.content, merged.reasoning_content or None) == (content, reasoning)
+    assert [(call.id, call.name, call.arguments) for call in merged.tool_calls or []] == calls
+    assert merged.finish_reason == ("tool_calls" if calls else "stop")
+
+
+@pytest.mark.asyncio
+async def test_stream_without_closing_event_saves_no_items():
+    received = []
+    with pytest.raises(ResponsesStreamInterruptedError) as error:
+        stream = _transport(_TEXT_DELTAS + [_done(_MESSAGE, 0)]).stream_response(
+            body=build_request_body(model=_MODEL, messages="Hello."), access_token="token"
+        )
+        async for chunk in stream:
+            received.append(chunk)
+
+    assert received and all(chunk.metadata == {} for chunk in received)
+    assert error.value.partial.content == "Hi"
+    assert error.value.partial.metadata == {}
+
+
+class _AccountLogin:
+    def resolve_access_token(self, *, force_refresh: bool = False) -> str:
+        return "access-token"
+
+
+_CLIENTS = [
+    pytest.param(
+        {"client_provider": "OpenAI", "api_key": "mock-api-key", "api_base": "https://api.openai.com/v1"},
+        {"provider": "openai", "host": "api.openai.com"},
+        id="openai",
+    ),
+    pytest.param(
+        {"client_provider": "OpenRouter", "api_key": "mock-api-key", "api_base": "https://openrouter.ai/api/v1"},
+        {"provider": "openrouter", "host": "openrouter.ai"},
+        id="openrouter",
+    ),
+    pytest.param(
+        {"client_provider": "OpenAI", "api_key": "mock-api-key", "api_base": "http://localhost:8000/v1"},
+        {"provider": "openai", "host": "localhost:8000"},
+        id="self_hosted",
+    ),
+    pytest.param(
+        {"client_provider": "OpenAIAccount", "api_base": DEFAULT_OPENAI_ACCOUNT_BASE_URL,
+         "openai_account_auth_manager": _AccountLogin()},
+        {"provider": "openaiaccount", "host": "chatgpt.com"},
+        id="chatgpt_login",
+    ),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(("client", "origin"), _CLIENTS)
+async def test_model_clients_save_where_the_reply_came_from(fake_model_server, client, origin, stream):
+    fake_model_server.add_reply(text="Hi")
+    model = Model(
+        ModelClientConfig(api_mode="responses", verify_ssl=False, **client),
+        ModelRequestConfig(model=_MODEL),
+    )
+
+    reply = await model.invoke("Hello.") if not stream else _merged([chunk async for chunk in model.stream("Hello.")])
+
+    saved = reply.metadata["responses_items"]
+    assert saved["origin"] == {**origin, "model": _MODEL}
+    assert saved["items"] == [{"type": "message", "role": "assistant", "status": "completed"}]

@@ -102,6 +102,16 @@ def provider_identity(client_config: ModelClientConfig) -> str:
     return str(_value(provider) or "").strip()
 
 
+def provider_key(client_config: ModelClientConfig) -> str:
+    """Short, lowercase provider name of a model config, as the per-provider rules use it.
+
+    The endpoint profile when it names a provider (``deepseek``, ``openrouter``, ...); else the
+    provider whose host ``api_base`` points at; else the profile or the provider name. For
+    example ``"openai"`` for ``client_provider="OpenAI"`` on ``api.openai.com``.
+    """
+    return _provider_key(client_config)
+
+
 def _provider_key(client_config: ModelClientConfig) -> str:
     return _provider_key_from_values(
         provider=provider_identity(client_config),

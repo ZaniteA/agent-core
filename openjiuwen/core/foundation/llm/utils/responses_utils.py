@@ -8,7 +8,7 @@ from __future__ import annotations
 import functools
 import json
 import uuid
-from typing import Any, Iterable, Optional, Union
+from typing import Any, Iterable, Mapping, Optional, Union
 
 import httpx
 from pydantic import BaseModel
@@ -25,6 +25,7 @@ from openjiuwen.core.foundation.llm.schema.message_chunk import AssistantMessage
 from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
 from openjiuwen.core.foundation.llm.utils.provider_error import summarize_provider_error_text
 from openjiuwen.core.foundation.llm.utils.request_sanitizer import clean_unicode
+from openjiuwen.core.foundation.llm.utils.responses_items import RESPONSES_ITEMS_KEY, saved_reply_items
 from openjiuwen.core.foundation.tool import ToolInfo
 
 # Cap for provider error metadata copied into error text (e.g. OpenRouter's error.metadata.raw).
@@ -337,11 +338,23 @@ class ResponsesStreamParser:
     (:attr:`finished`); later events are ignored. ``response.failed``, ``error``
     and ``response.cancelled`` raise :class:`OpenAIAccountResponsesError`.
 
+    The chunk of the closing event carries the reply's output items, tagged with
+    ``origin``, in ``metadata["responses_items"]`` (see :mod:`responses_items`):
+    the closing event's ``response.output`` when it lists items, else the items
+    that ``response.output_item.done`` events closed. An item of that
+    list that no earlier event delivered (a backend may send some items only in the
+    closing event) is read as a done event would be, so its text is not lost and
+    the part already streamed is not repeated. A stream without its closing event
+    saves no items.
+
     One parser instance serves exactly one response stream.
     """
 
-    def __init__(self, *, model_name: str = "") -> None:
+    def __init__(self, *, model_name: str = "", origin: Optional[Mapping[str, str]] = None) -> None:
         self._model_name = model_name
+        self._origin = dict(origin) if origin is not None else {"provider": "", "host": "", "model": model_name}
+        # Items closed by output_item.done events, as (output index, item), in the order they closed.
+        self._closed_output: list[tuple[Any, dict[str, Any]]] = []
         # Response item id -> (tool call id, arguments emitted so far).
         self._streamed_calls: dict[str, tuple[str, str]] = {}
         # Tool call id (else item id) -> position of the call among this response's function calls.
@@ -404,12 +417,7 @@ class ResponsesStreamParser:
             return self._done_output_item_chunk(event)
         if event_type in {"response.completed", "response.incomplete"}:
             self._finished = True
-            return _terminal_stream_chunk(
-                event,
-                event_type=event_type,
-                model_name=self._model_name,
-                has_tool_calls=self._has_function_call,
-            )
+            return self._closing_chunk(event, event_type)
         if event_type in {"response.failed", "error"}:
             raise OpenAIAccountResponsesError(_stream_error_message(event))
         if not event_type and isinstance(event.get("error"), dict):
@@ -499,6 +507,7 @@ class ResponsesStreamParser:
         if self._is_repeated_done(event, item):
             logger.debug("Ignoring a repeated Responses output_item.done event for item %s.", item.get("id"))
             return None
+        self._closed_output.append((event.get("output_index"), item))
         item_type = item.get("type")
         if item_type == "function_call":
             return self._done_function_call_chunk(item)
@@ -535,6 +544,68 @@ class ResponsesStreamParser:
         for key in keys:
             self._closed_items[key] = signature
         return False
+
+    def _closing_chunk(self, event: dict[str, Any], event_type: str) -> AssistantMessageChunk:
+        """The chunk of ``response.completed`` or ``response.incomplete``, with the reply's saved items."""
+        response = event.get("response")
+        final_output = response.get("output") if isinstance(response, dict) else None
+        if not isinstance(final_output, list) or not final_output:
+            final_output = None
+        undelivered = self._undelivered_output(final_output) if final_output is not None else None
+        # Built after the undelivered items are read: one of them may be the reply's first tool call.
+        closing = _terminal_stream_chunk(
+            event,
+            event_type=event_type,
+            model_name=self._model_name,
+            has_tool_calls=self._has_function_call,
+        )
+        usage = closing.usage_metadata
+        saved = saved_reply_items(
+            final_output if final_output is not None else self._closed_output_items(),
+            origin=self._origin,
+            reasoning_tokens=usage.reasoning_tokens if usage is not None else 0,
+        )
+        update: dict[str, Any] = {"metadata": {RESPONSES_ITEMS_KEY: saved}}
+        if undelivered is not None:
+            update.update(
+                content=undelivered.content,
+                reasoning_content=undelivered.reasoning_content or None,
+                tool_calls=undelivered.tool_calls,
+            )
+        return closing.model_copy(update=update)
+
+    def _undelivered_output(self, output: list[Any]) -> Optional[AssistantMessageChunk]:
+        """Text, reasoning and tool calls of the closing event's items that no done event closed.
+
+        Each such item is read as its done event would have been, so a part already streamed
+        by delta events is not repeated. An item a done event closed is skipped, even when the
+        closing event's copy of it differs.
+        """
+        closed_keys = set(self._closed_items)
+        # A done item without an id or output index has no key; it is recognised by its content.
+        keyless = {
+            _done_item_signature(item)
+            for index, item in self._closed_output
+            if not any(_item_keys(item.get("id"), index))
+        }
+        undelivered: Optional[AssistantMessageChunk] = None
+        for index, item in enumerate(output):
+            if not isinstance(item, dict):
+                continue
+            keys = [key for key in _item_keys(item.get("id"), index) if key]
+            if closed_keys.intersection(keys) or _done_item_signature(item) in keyless:
+                continue
+            chunk = self._done_output_item_chunk({"output_index": index, "item": item})
+            if chunk is not None:
+                undelivered = undelivered + chunk if undelivered else chunk
+        return undelivered
+
+    def _closed_output_items(self) -> list[dict[str, Any]]:
+        """The items done events closed, in output order when every event gave its output index."""
+        closed = self._closed_output
+        if all(isinstance(index, int) and not isinstance(index, bool) for index, _ in closed):
+            closed = sorted(closed, key=lambda pair: pair[0])
+        return [item for _, item in closed]
 
     def _done_function_call_chunk(self, item: dict[str, Any]) -> AssistantMessageChunk:
         item_id = str(item.get("id") or "").strip()
@@ -819,6 +890,7 @@ def message_from_stream_chunk(chunk: Optional[AssistantMessageChunk]) -> Assista
 
     return AssistantMessage(
         content=chunk.content,
+        metadata=chunk.metadata,
         tool_calls=chunk.tool_calls,
         usage_metadata=chunk.usage_metadata,
         finish_reason=finish_reason,
@@ -830,6 +902,7 @@ def message_from_stream_chunk(chunk: Optional[AssistantMessageChunk]) -> Assista
         response_id=chunk.response_id,
         response_model=chunk.response_model,
         provider_metadata=chunk.provider_metadata,
+        provider_content=chunk.provider_content,
     )
 
 
