@@ -24,7 +24,8 @@ and ``phase``: its text is the message's ``content``. A function-call item keeps
 ``ToolCall``. The value is plain JSON, so it survives every message store.
 
 Stores keep the items whole. A Chat request and the logs leave them out
-(:func:`without_reply_items`).
+(:func:`without_reply_items`); exported traces show their count and types
+(:func:`reply_items_summary`).
 """
 
 from __future__ import annotations
@@ -80,6 +81,19 @@ def without_reply_items(messages: Any) -> Any:
         kept = [_without_items(message) for message in messages]
         return messages if all(new is old for new, old in zip(kept, messages)) else kept
     return _without_items(messages)
+
+
+def reply_items_summary(metadata: Any) -> Any:
+    """``metadata`` with its saved reply items cut down to their count and types, for traces.
+
+    Metadata without saved reply items comes back as it is.
+    """
+    saved = metadata.get(RESPONSES_ITEMS_KEY) if isinstance(metadata, Mapping) else None
+    items = saved.get("items") if isinstance(saved, Mapping) else None
+    if not isinstance(items, list):
+        return metadata
+    types = [item.get("type") for item in items if isinstance(item, Mapping)]
+    return {**metadata, RESPONSES_ITEMS_KEY: {"count": len(items), "types": types}}
 
 
 def _without_items(message: Any) -> Any:
