@@ -2,8 +2,8 @@
 
 `openjiuwen.core.foundation.llm` is the unified **large model invocation and management module** in openJiuwen, responsible for:
 
-- Providing `Model` as the unified entry; `client_provider` selects the OpenAI-compatible or Anthropic protocol;
-- Defining `BaseModelClient` plus `OpenAIModelClient` and `AnthropicModelClient`; legacy vendor names are aliases, see [LLM Protocol Consolidation](../../../../Basic%20Functions/LLM%20Protocol%20Consolidation.md);
+- Providing `Model` as the unified entry; `client_provider` selects the OpenAI-compatible or Anthropic protocol, and `api_mode="responses"` selects the OpenAI Responses API;
+- Defining `BaseModelClient` plus `OpenAIModelClient`, `ResponsesModelClient` and `AnthropicModelClient`; legacy vendor names are aliases, see [LLM Protocol Consolidation](../../../../Basic%20Functions/LLM%20Protocol%20Consolidation.md);
 - Providing `JevSystemOneClient` as a standalone lightweight client for System One typed evaluations;
 - Providing model request/client configuration (`ModelRequestConfig`, `ModelClientConfig`) and schemas for messages, streaming chunks, tool calls, etc.;
 - Providing output parser abstraction (`BaseOutputParser`) and `JsonOutputParser` implementation.
@@ -178,7 +178,7 @@ Asynchronously stream LLM invocation, returning assistant messages chunk by chun
 
 ### async generate_image(...) -> ImageGenerationResponse
 
-Generate images (text-to-image or image-to-image). **Note**: Available when `client_provider="DashScope"` or `endpoint_profile="dashscope"`, implemented by `OpenAIModelClient`.
+Generate images (text-to-image or image-to-image). **Note**: Available when `client_provider="DashScope"` or `endpoint_profile="dashscope"`, implemented by `OpenAIModelClient` (by `ResponsesModelClient` with `api_mode="responses"`).
 
 ### async generate_speech(...) -> AudioGenerationResponse
 
@@ -257,7 +257,22 @@ Inherits `BaseModelClient`, interfaces with OpenAI-compatible format APIs, uses 
 
 The client keeps process-wide caches of long-lived HTTP clients, bucketed by `api_key`, `api_base`, `verify_ssl` and `ssl_cert` (in Responses mode, one per event loop), so calls reuse connections. Use `connection_key` to compute a connection identity and `aclose` / `aclose_connections` to close the cached clients; Responses clients of other event loops are dropped rather than closed. With `use_shared_llm_http_client=False`, each call builds its own client and closes it afterwards.
 
-In Responses mode, a stream that breaks before `response.completed` (cut off, dropped or garbled) fails with a `MODEL_CALL_FAILED` error caused by `ResponsesStreamInterruptedError` (`openjiuwen.core.foundation.llm.utils`, with `reason` and `partial`); `OpenAIAccountModelClient` does the same.
+**Parameters**:
+
+* **model_config** (ModelRequestConfig): Model request parameters.
+* **model_client_config** (ModelClientConfig): Client configuration.
+
+---
+
+## class openjiuwen.core.foundation.llm.model_clients.responses_model_client.ResponsesModelClient
+
+```
+class openjiuwen.core.foundation.llm.model_clients.responses_model_client.ResponsesModelClient(model_config: ModelRequestConfig, model_client_config: ModelClientConfig)
+```
+
+Inherits `BaseModelClient`, calls the OpenAI Responses API (`POST {api_base}/responses`) with an API key. `Model` and `create_model_client` use it when `client_provider="OpenAI"` (or a provider name that maps to it) and `api_mode="responses"`; Chat Completions stays with `OpenAIModelClient`, and the Anthropic and IntelliRouter clients ignore `api_mode="responses"` and log a warning. Built directly, it expects `api_mode="responses"`: when the config leaves `api_mode` unset, the client uses a copy of it with that value, and any other value raises an error. Its HTTP client cache is the one `OpenAIModelClient` keeps for Responses mode, so `OpenAIModelClient.aclose` / `aclose_connections` close it too. Under the DashScope alias it also provides `generate_image`, `generate_speech` and `generate_video`. KV-cache affinity works with Chat Completions only: this client always reports it as unsupported, and with `extensions.kv_cache.mode="affinity"` it logs one warning. An `OpenAIModelClient` with `api_mode="responses"`, built directly or found in the client registry as a subclass, is deprecated: it logs a warning once and hands its calls to `ResponsesModelClient`. A subclass's overrides don't apply to these calls: put Responses-mode overrides in a subclass of `ResponsesModelClient`.
+
+A stream that breaks before `response.completed` (cut off, dropped or garbled) fails with a `MODEL_CALL_FAILED` error caused by `ResponsesStreamInterruptedError` (`openjiuwen.core.foundation.llm.utils`, with `reason` and `partial`); `OpenAIAccountModelClient` does the same.
 
 **Parameters**:
 
@@ -278,7 +293,7 @@ Use `Model` with `client_provider="SiliconFlow"`. Implementation is the OpenAI-c
 class openjiuwen.core.foundation.llm.model_clients.openai_account_model_client.OpenAIAccountModelClient(model_config: ModelRequestConfig, model_client_config: ModelClientConfig)
 ```
 
-Inherits `BaseModelClient`, interfaces with the OpenAI account backend (`chatgpt.com/backend-api/codex`). This provider does not require `api_key` in `ModelClientConfig`; instead, it resolves an access token at request time via `OpenAIAccountAuthManager` from the local OAuth credential store, and refreshes it automatically when it expires. Implements `invoke`, `stream`, and supports tool_calls, output_parser.
+Inherits `ResponsesModelClient`, interfaces with the OpenAI account backend (`chatgpt.com/backend-api/codex`). This provider does not require `api_key` in `ModelClientConfig`; instead, it resolves an access token at request time via `OpenAIAccountAuthManager` from the local OAuth credential store, and refreshes it automatically when it expires. Implements `invoke`, `stream`, and supports tool_calls, output_parser.
 
 The client keeps a process-wide cache of long-lived httpx clients, one per base address, `verify_ssl`, `ssl_cert`, token store (`auth_path`) and event loop, so accounts in different token stores never share a client or its cookies. `connection_key`, `aclose`, `aclose_connections` and `use_shared_llm_http_client` work as on `OpenAIModelClient`.
 
@@ -291,7 +306,7 @@ The client keeps a process-wide cache of long-lived httpx clients, one per base 
 
 ## DashScopeModelClient (removed)
 
-Use `Model` with `client_provider="DashScope"`. Multimodal APIs are on `OpenAIModelClient` under that alias.
+Use `Model` with `client_provider="DashScope"`. Multimodal APIs are on `OpenAIModelClient` (on `ResponsesModelClient` with `api_mode="responses"`) under that alias.
 
 ---
 ## class openjiuwen.core.foundation.llm.schema.config.ProviderType
