@@ -167,9 +167,13 @@ _TEXT_DELTAS = [
 _SEALED_ONLY = {"type": "reasoning", "summary": [], "encrypted_content": "gAAAA-other"}
 _PAIRING_CASES = [
     # Every streamed item's id is in the list: the listed items with other ids are read whole, after the streamed
-    # text, even one that starts like it.
-    pytest.param(_TEXT_DELTAS, [_REASONING, _message("Hi again.", "msg_0"), _MESSAGE, _call(1, "search", "{}")],
-                 "HiHi again.", "Plan.", [("call_1", "search", "{}")], id="ids_pair_the_stream_with_the_list"),
+    # text, even one that starts like it. A call listed again under another item id, with the call id the stream
+    # delivered, is the streamed call.
+    pytest.param(_TEXT_DELTAS + [_done(_call(1, "search", "{}"), 1)],
+                 [_REASONING, _message("Hi again.", "msg_0"), _MESSAGE, _call(1, "search", "{}"),
+                  {**_call(1, "search", "{}"), "id": "fc_9"}, _call(2, "open", "{}")],
+                 "HiHi again.", "Plan.", [("call_1", "search", "{}"), ("call_2", "open", "{}")],
+                 id="ids_pair_the_stream_with_the_list"),
     # A gateway may number the items differently from its done events.
     pytest.param(_TEXT_DELTAS + [_done(_MESSAGE, 0)], [_call(1, "search", "{}"), _MESSAGE], "Hi", None,
                  [("call_1", "search", "{}")], id="tool_call_listed_where_a_done_item_was"),
