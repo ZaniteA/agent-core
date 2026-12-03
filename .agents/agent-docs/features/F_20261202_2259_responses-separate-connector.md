@@ -37,11 +37,11 @@ files:
 - Design: `D-20261127-1102-responses-native-support` (native Responses API support, issue #2898), section 5.3 (F1, a separate Responses connector) and the phase-1 rows of the roadmap in section 6.1. It is still a proposal and is not in this repository yet.
 - Specs: none changed. No spec covers the LLM model clients.
 - Date: 2026-12-02.
-- Delivered: phase 1, in the four changes below. The same branch also carries the stream-reading fix (design section 5.7, phase 2), which merges before the move; that fix is not recorded here, and neither is anything from phase 2 on.
+- Delivered: phase 1, in the four changes below.
 
 ## Decision ownership
 
-A new record: no F, B or S record covered the Responses clients before. The design's decisions stay in the design; this record keeps what development added or changed.
+This is a new record. No earlier F, B or S record covers the Responses clients, so it continues or replaces nothing. The decisions made in the design stay there and are not repeated here; this record adds the decisions made during development and the points where the work differs from the design.
 
 ## What was built
 
@@ -53,11 +53,11 @@ A new record: no F, B or S record covered the Responses clients before. The desi
 ## Development decisions
 
 - **KV-cache affinity off in Responses mode (D-05), with the move.** The affinity gateway speaks Chat Completions only, so its code stays in `OpenAIModelClient`. `ResponsesModelClient.supports_kv_cache_affinity()` returns `False` and warns once per client, and the hand-off asks it, so both ways of building the client agree.
-- **A hand-off, not a removal,** for `OpenAIModelClient(api_mode="responses")`, so code that builds it directly keeps working. The hand-off client is rebuilt when either config object is replaced. Subclass overrides do not apply to these calls; this is listed as a behaviour change, with no new hook, since the path is deprecated.
+- **A hand-off, not a removal,** for `OpenAIModelClient(api_mode="responses")`, so code that builds it directly keeps working. The hand-off client is rebuilt when either config object is replaced. A subclass of `OpenAIModelClient` that overrides how Responses requests are built or sent (headers, `connection_key`, request body, transport) loses those overrides, because the hand-off builds a plain `ResponsesModelClient`. The PR lists this as a behaviour change, and the warning tells users to subclass `ResponsesModelClient` instead. No hook keeps the overrides, since the hand-off is deprecated.
 - **`api_mode` on a directly built `ResponsesModelClient`.** Left unset, the client works on a config copy with `"responses"`; any other value is a config error. `OpenAIAccountModelClient` keeps its own check, since its provider or login already selects the Responses rules.
 - **One Responses client cache** for `OpenAIModelClient` and `ResponsesModelClient`; the ChatGPT-login client keeps its own.
-- **Read-only shared defaults.** The reasoning default in `ResponsesRequestDefaults` is held as a `MappingProxyType`.
-- **`_endpoint_profile_name` on `BaseModelClient`,** so building a Chat request does not depend on the media mixin.
+- **The ChatGPT-login defaults cannot be changed in place.** All ChatGPT-login clients share one set of request defaults, so its default reasoning setting is read-only: otherwise a change made through one client would reach every other client.
+- **The endpoint-profile lookup moved to the base class.** Chat requests and DashScope media generation both read which endpoint profile a config uses. The helper that reads it (`_endpoint_profile_name`) moved to `BaseModelClient`, which every model client inherits, not into the DashScope media code, so Chat requests do not depend on that code.
 
 Not chosen:
 
@@ -66,28 +66,36 @@ Not chosen:
 
 ## Deviations from the design
 
-- D-05 was planned with the provider-settings change (section 6.1, item 6). It landed with the move, and only in part: `Model` and the ReAct hook add no affinity fields, but fields passed by hand to `invoke` or `stream` still reach the request body. The design removes them; the provider-settings change will.
+- D-05 was planned with the provider-settings change (section 6.1, item 6). It landed with the move, and only in part: `Model` and the ReAct hook add no affinity fields, but fields passed by hand to `invoke` or `stream` still reach the request body. The design says these fields should be removed from Responses requests; the provider-settings change will do that, not this one.
 - The design says the move changes nothing that is sent. The affinity fields are the one change. The routing table's three API-key Responses rows also changed: they now name the new class.
 
 ## Evidence
 
 | Date / scope | Version and environment | Command or record | Result | Gaps |
 | --- | --- | --- | --- | --- |
-| 2026-12-02, the LLM tests and the ReAct, KV-cache, model-anomaly rail, MoA, Symphony fallback, external-provider and context-processor tests | the code at this record's commit; Windows 11, Python 3.11, fake model servers | pytest on those files and folders | 1860 passed, 3 skipped | Windows only |
-| 2026-12-02, the 9 test files that touch KV-cache affinity | same | pytest on those files | 230 passed | — |
-| 2026-12-02, `tests/unit_tests/core` | same | pytest on the folder | 7530 passed, 58 skipped; 14 failed and 23 errors, the same 37 as in the runs before the review fixes | known failures on this machine, outside the LLM clients |
-| 2026-12-02, `tests/unit_tests/harness` | same | pytest on the folder, without the `personal_context` capacity worker tests and one `subagent_runtime` test that can hang | 9231 passed, 136 skipped, 43 failed: the 42 that also fail on `develop` on this machine, and one shell-output test that hit a Windows file lock under load and passes when run alone (3 of 3) | known failures on this machine, outside the LLM clients |
-| 2026-12-02, `tests/unit_tests/agent` | same | pytest on the folder | 383 passed, 3 skipped | — |
-| 2026-12-02, live OpenRouter, `api_mode="responses"` | same; real OpenRouter calls | `Model` with `client_provider="OpenRouter"`; a text prompt and a two-tool prompt | `openai/gpt-5.6-luna`, `deepseek/deepseek-v4.1-flash` and `qwen/qwen3.8-flash`, invoke and stream: 12 of 12 OK, all through `ResponsesModelClient`; one call through the `OpenAIModelClient` hand-off OK | native DeepSeek and DashScope endpoints not called |
-| 2026-12-02, live ChatGPT login | same; a real ChatGPT login | a text prompt and a two-tool prompt | `gpt-6.2-sol` and `gpt-5.6-luna`: streams equal to `response.completed`; invoke OK | one account |
-| 2026-12-02, live connection reuse (change 3) | the connection change, before the move | OpenRouter, `openai/gpt-5.6-luna` | one client and one connection for three calls; no busy connection after an early stop (Responses and Chat); calls in separate `asyncio.run()`s work | ChatGPT login checked by unit tests only |
+| 2026-12-03, the LLM tests and the ReAct, KV-cache, model-anomaly rail, MoA, Symphony fallback, external-provider and context-processor tests | the code at this record's commit; Windows 11, Python 3.11, fake model servers | pytest on those files and folders | 1861 passed, 3 skipped. In two other runs one ReAct streaming test failed: it needs a latency above zero, and on Windows Python 3.11's `time.monotonic()` moves in 15.6 ms steps; it passes alone (5 of 5) | Windows only |
+| 2026-12-03, the 9 test files that touch KV-cache affinity | same | pytest on those files | 230 passed | — |
+| 2026-12-03, `tests/unit_tests/core` | same | pytest on the folder | 7530 passed, 58 skipped; 15 failed and 23 errors: the same 37 as in the runs before the review fixes, and one file-lock cleanup test that passes when run alone (3 of 3) and with its file | known failures on this machine, outside the LLM clients |
+| 2026-12-03, `tests/unit_tests/harness` | same | pytest on the folder, without the `personal_context` capacity worker tests and one `subagent_runtime` test that can hang | 9232 passed, 136 skipped, 42 failed: the 42 that also fail on `develop` on this machine | known failures on this machine, outside the LLM clients |
+| 2026-12-03, `tests/unit_tests/agent` | same | pytest on the folder | 383 passed, 3 skipped | — |
+| 2026-12-02, live OpenRouter, `api_mode="responses"` | Windows 11, Python 3.11; real OpenRouter calls | `Model` with `client_provider="OpenRouter"`; a text prompt and a two-tool prompt | `openai/gpt-5.6-luna`, `deepseek/deepseek-v4.1-flash` and `qwen/qwen3.8-flash`, invoke and stream: 12 of 12 OK, all through `ResponsesModelClient`; one call through the `OpenAIModelClient` hand-off OK | native DeepSeek and DashScope endpoints not called |
+| 2026-12-02, live ChatGPT login | Windows 11, Python 3.11; a real ChatGPT login | a text prompt and a two-tool prompt | `gpt-6.2-sol` and `gpt-5.6-luna`: streams equal to `response.completed`; invoke OK | one account |
+| 2026-12-03, live connection reuse (change 3) | the code at this record's commit; Windows 11, Python 3.11; real OpenRouter calls | OpenRouter, `openai/gpt-5.6-luna`; TCP connections counted in httpcore | one client and one connection for three calls; no busy connection after an early stop (Responses and Chat); calls in separate `asyncio.run()`s work | ChatGPT login checked by unit tests only |
 
-The saved copies were taken from the code before phase 1 and compare every address, header and body byte for byte. The request-setup change updated three API-key Responses copies on purpose; the move changed only the routing table's three API-key Responses rows (the class name). This evidence holds for the code at this record's commit; the same unit tests recheck any change to request building, routing or the fake servers.
+The saved copies were taken from the code before phase 1 and compare every address, header and body byte for byte. The request-setup change updated three API-key Responses copies on purpose; the move changed only the routing table's three API-key Responses rows (the class name). The same unit tests recheck any change to request building, routing or the fake servers.
 
 ## Verification conclusion
 
-- Shown: Chat and ChatGPT-login requests unchanged; API-key Responses requests changed only where the request-setup change meant to, and by the move only in the affinity fields; routing as designed; connections reused and closed; live calls through the new class on OpenRouter (three model families) and with a ChatGPT login.
-- Not covered: Linux and macOS; lint and type checks (not run, by the repository rule); live calls to the native DeepSeek and DashScope Responses endpoints.
+- Shown:
+  - Chat and ChatGPT-login requests unchanged.
+  - API-key Responses requests changed only where the request-setup change meant to, and by the move only in the affinity fields.
+  - Routing as designed.
+  - Connections reused and closed.
+  - Live calls through the new class on OpenRouter (three model families) and with a ChatGPT login.
+- Not covered:
+  - Linux and macOS.
+  - Lint and type checks (not run, by the repository rule).
+  - Live calls to the native DeepSeek and DashScope Responses endpoints.
 - Phase 1's scope is met as far as these checks reach.
 
 ### Docs sync
