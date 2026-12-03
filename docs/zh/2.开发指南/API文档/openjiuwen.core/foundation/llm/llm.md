@@ -2,8 +2,8 @@
 
 `openjiuwen.core.foundation.llm` 是 openJiuwen 中统一的**大模型调用与管理模块**，负责：
 
-- 提供 `Model` 统一调用入口，根据 `client_provider` 选择协议实现（OpenAI 兼容或 Anthropic）；
-- 定义 `BaseModelClient` 抽象基类及 `OpenAIModelClient`、`AnthropicModelClient` 实现；旧厂商名是别名，见[LLM 协议收敛](../../../基础功能/LLM协议收敛.md)；
+- 提供 `Model` 统一调用入口，根据 `client_provider` 选择协议实现（OpenAI 兼容或 Anthropic），`api_mode="responses"` 时使用 OpenAI Responses API；
+- 定义 `BaseModelClient` 抽象基类及 `OpenAIModelClient`、`ResponsesModelClient`、`AnthropicModelClient` 实现；旧厂商名是别名，见[LLM 协议收敛](../../../基础功能/LLM协议收敛.md)；
 - 提供独立的轻量 `JevSystemOneClient`，用于 System One 类型化评估；
 - 提供模型请求/客户端配置（`ModelRequestConfig`、`ModelClientConfig`）及消息、流式块、工具调用等 Schema；
 - 提供输出解析器抽象（`BaseOutputParser`）及 `JsonOutputParser`实现。
@@ -182,7 +182,7 @@ class openjiuwen.core.foundation.llm.model.Model(model_client_config: ModelClien
 
 ### async generate_image(...) -> ImageGenerationResponse
 
-生成图像（文本生图或图生图）。**注意**：仅在 `client_provider="DashScope"` 或 `endpoint_profile="dashscope"` 时可用，由 `OpenAIModelClient` 实现。
+生成图像（文本生图或图生图）。**注意**：仅在 `client_provider="DashScope"` 或 `endpoint_profile="dashscope"` 时可用，由 `OpenAIModelClient` 实现（`api_mode="responses"` 时由 `ResponsesModelClient` 实现）。
 
 ### async generate_speech(...) -> AudioGenerationResponse
 
@@ -261,7 +261,22 @@ class openjiuwen.core.foundation.llm.model_clients.openai_model_client.OpenAIMod
 
 该客户端维护进程级的长连接 HTTP 客户端缓存，按 `api_key`、`api_base`、`verify_ssl`、`ssl_cert` 分桶（Responses 模式下每个事件循环各一个），调用之间复用连接。可通过 `connection_key` 计算连接标识，通过 `aclose` / `aclose_connections` 关闭缓存的客户端；其他事件循环的 Responses 客户端会被丢弃，而不是关闭。设置 `use_shared_llm_http_client=False` 时，每次调用新建客户端并在调用结束后关闭。
 
-Responses 模式下，流在 `response.completed` 之前中断（被截断、连接断开或数据损坏）时，调用以 `MODEL_CALL_FAILED` 错误失败，其原因为 `ResponsesStreamInterruptedError`（位于 `openjiuwen.core.foundation.llm.utils`，含 `reason` 与 `partial`）；`OpenAIAccountModelClient` 同样如此。
+**参数**：
+
+* **model_config**(ModelRequestConfig)：模型请求参数。
+* **model_client_config**(ModelClientConfig)：客户端配置。
+
+---
+
+## class openjiuwen.core.foundation.llm.model_clients.responses_model_client.ResponsesModelClient
+
+```
+class openjiuwen.core.foundation.llm.model_clients.responses_model_client.ResponsesModelClient(model_config: ModelRequestConfig, model_client_config: ModelClientConfig)
+```
+
+继承 `BaseModelClient`，使用 API Key 调用 OpenAI Responses API（`POST {api_base}/responses`）。当 `client_provider="OpenAI"`（或映射到它的 provider 名称）且 `api_mode="responses"` 时，`Model` 与 `create_model_client` 使用该客户端；Chat Completions 仍由 `OpenAIModelClient` 处理，Anthropic 与 IntelliRouter 客户端会忽略 `api_mode="responses"` 并记录一条警告。直接构造时，它要求 `api_mode="responses"`：配置未设置 `api_mode` 时，客户端使用设置了该值的配置副本；其他取值会报错。它的 HTTP 客户端缓存即 `OpenAIModelClient` 在 Responses 模式下使用的缓存，因此 `OpenAIModelClient` 的 `aclose` / `aclose_connections` 也会关闭它。在 DashScope 别名下，它同样提供 `generate_image`、`generate_speech` 与 `generate_video`。KV Cache 亲和仅支持 Chat Completions：该客户端总是报告不支持亲和，配置 `extensions.kv_cache.mode="affinity"` 时还会记录一条警告。`api_mode="responses"` 的 `OpenAIModelClient`（直接构造，或作为子类经客户端注册表找到）已弃用：它只记录一次警告，并将调用交给 `ResponsesModelClient`。子类的重写对这些调用不生效：Responses 模式的重写请放在 `ResponsesModelClient` 的子类中。
+
+流在 `response.completed` 之前中断（被截断、连接断开或数据损坏）时，调用以 `MODEL_CALL_FAILED` 错误失败，其原因为 `ResponsesStreamInterruptedError`（位于 `openjiuwen.core.foundation.llm.utils`，含 `reason` 与 `partial`）；`OpenAIAccountModelClient` 同样如此。
 
 **参数**：
 
@@ -282,7 +297,7 @@ Responses 模式下，流在 `response.completed` 之前中断（被截断、连
 class openjiuwen.core.foundation.llm.model_clients.openai_account_model_client.OpenAIAccountModelClient(model_config: ModelRequestConfig, model_client_config: ModelClientConfig)
 ```
 
-继承 `BaseModelClient`，对接 OpenAI 账户后端（`chatgpt.com/backend-api/codex`）。该 provider 不要求在 `ModelClientConfig` 中配置 `api_key`，而是在请求时通过 `OpenAIAccountAuthManager` 从本地 OAuth 凭据存储中解析访问令牌，并在令牌过期时自动刷新；实现 `invoke`、`stream`，支持 tool_calls、output_parser。
+继承 `ResponsesModelClient`，对接 OpenAI 账户后端（`chatgpt.com/backend-api/codex`）。该 provider 不要求在 `ModelClientConfig` 中配置 `api_key`，而是在请求时通过 `OpenAIAccountAuthManager` 从本地 OAuth 凭据存储中解析访问令牌，并在令牌过期时自动刷新；实现 `invoke`、`stream`，支持 tool_calls、output_parser。
 
 该客户端维护进程级 httpx 长连接客户端缓存，每个基础地址、`verify_ssl`、`ssl_cert`、令牌存储（`auth_path`）和事件循环各一个，因此位于不同令牌存储中的账户不会共用客户端及其 Cookie。`connection_key`、`aclose`、`aclose_connections` 与 `use_shared_llm_http_client` 的用法与 `OpenAIModelClient` 相同。
 
@@ -295,7 +310,7 @@ class openjiuwen.core.foundation.llm.model_clients.openai_account_model_client.O
 
 ## DashScopeModelClient（已删除）
 
-请使用 `Model` + `client_provider="DashScope"`。多模态接口由 `OpenAIModelClient` 在 DashScope 别名下提供。
+请使用 `Model` + `client_provider="DashScope"`。多模态接口由 `OpenAIModelClient`（`api_mode="responses"` 时由 `ResponsesModelClient`）在 DashScope 别名下提供。
 
 ---
 ## class openjiuwen.core.foundation.llm.schema.config.ProviderType
