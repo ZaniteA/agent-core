@@ -86,14 +86,21 @@ def without_reply_items(messages: Any) -> Any:
 def reply_items_summary(metadata: Any) -> Any:
     """``metadata`` with its saved reply items cut down to their count and types, for traces.
 
-    Metadata without saved reply items comes back as it is.
+    Any other value under the key (another version, or a damaged store) is cut down to its
+    ``version`` and the length of its ``items`` list (0 without one). Metadata without the key
+    comes back as it is.
     """
-    saved = metadata.get(RESPONSES_ITEMS_KEY) if isinstance(metadata, Mapping) else None
-    items = saved.get("items") if isinstance(saved, Mapping) else None
-    if not isinstance(items, list):
+    if not isinstance(metadata, Mapping) or RESPONSES_ITEMS_KEY not in metadata:
         return metadata
-    types = [item.get("type") for item in items if isinstance(item, Mapping)]
-    return {**metadata, RESPONSES_ITEMS_KEY: {"count": len(items), "types": types}}
+    saved = metadata[RESPONSES_ITEMS_KEY]
+    version = saved.get("version") if isinstance(saved, Mapping) else None
+    items = saved.get("items") if isinstance(saved, Mapping) else None
+    count = len(items) if isinstance(items, list) else 0
+    if version == RESPONSES_ITEMS_VERSION and isinstance(items, list):
+        summary = {"count": count, "types": [item.get("type") for item in items if isinstance(item, Mapping)]}
+    else:
+        summary = {"version": version, "count": count}
+    return {**metadata, RESPONSES_ITEMS_KEY: summary}
 
 
 def _without_items(message: Any) -> Any:
