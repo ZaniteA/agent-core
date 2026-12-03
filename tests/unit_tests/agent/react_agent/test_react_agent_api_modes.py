@@ -244,8 +244,18 @@ async def test_camera_task_sends_no_key_of_the_other_protocol(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("streaming", [False, True], ids=["invoke", "stream"])
-async def test_stored_replies_keep_what_the_responses_model_returned(
-    fake_model_server, runner, monkeypatch, streaming,
+@pytest.mark.parametrize(
+    ("api_mode", "response_id", "provider_metadata", "saved_items"),
+    [
+        pytest.param(None, "chatcmpl-fake-{}", {}, [None, None], id="chat"),
+        pytest.param("responses", "resp_fake_{}", {"status": "completed"}, [
+            [{"type": "function_call", "call_id": "call_1", "name": "take_picture", "status": "completed"}],
+            [{"type": "message", "role": "assistant", "status": "completed"}],
+        ], id="responses"),
+    ],
+)
+async def test_stored_replies_keep_what_the_model_returned(
+    fake_model_server, runner, monkeypatch, streaming, api_mode, response_id, provider_metadata, saved_items,
 ):
     contexts = []
     create_context = ContextEngine.create_context
@@ -256,17 +266,14 @@ async def test_stored_replies_keep_what_the_responses_model_returned(
 
     monkeypatch.setattr(ContextEngine, "create_context", keep_context)
     # Its own agent: the history of an agent the other tests ran is still kept.
-    await _run_camera_task(fake_model_server, "responses", streaming=streaming, tag="_stored")
+    await _run_camera_task(fake_model_server, api_mode, streaming=streaming, tag="_stored")
 
     replies = [message for message in contexts[-1].get_messages() if isinstance(message, AssistantMessage)]
     assert [(reply.response_id, reply.response_model) for reply in replies] == [
-        ("resp_fake_1", "gpt-test"), ("resp_fake_2", "gpt-test"),
+        (response_id.format(1), "gpt-test"), (response_id.format(2), "gpt-test"),
     ]
-    assert [reply.provider_metadata for reply in replies] == [{"status": "completed"}] * 2
-    assert [reply.metadata["responses_items"]["items"] for reply in replies] == [
-        [{"type": "function_call", "call_id": "call_1", "name": "take_picture", "status": "completed"}],
-        [{"type": "message", "role": "assistant", "status": "completed"}],
-    ]
+    assert [reply.provider_metadata for reply in replies] == [provider_metadata] * 2
+    assert [reply.metadata.get("responses_items", {}).get("items") for reply in replies] == saved_items
 
 
 @pytest.mark.asyncio

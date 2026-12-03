@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 
 import httpx
@@ -244,11 +245,15 @@ async def test_model_clients_save_where_the_reply_came_from(fake_model_server, c
     assert saved["items"] == [{"type": "message", "role": "assistant", "status": "completed"}]
 
 
-def test_chat_sends_a_plain_dict_history_without_saved_reply_items():
+def test_chat_sends_a_plain_dict_history_without_what_agent_core_stored_on_a_reply():
     question = {"role": "user", "content": "Hello."}
-    reply = {"role": "assistant", "content": "Hi", "metadata": {**_saved(_REASONING), "transient": True}}
+    # A stored reply dumped with model_dump(): its response fields, and saved items in its metadata.
+    stored = {"response_id": "resp_1", "response_model": _MODEL, "provider_metadata": {"status": "completed"},
+              "provider_content": {"output": []}}
+    reply = {"role": "assistant", "content": "Hi", "metadata": {**_saved(_REASONING), "transient": True}, **stored}
+    before = copy.deepcopy(reply)
 
     sent = BaseModelClient._convert_messages_to_dict([question, reply])
 
     assert sent == [question, {"role": "assistant", "content": "Hi", "metadata": {"transient": True}}]
-    assert reply["metadata"]["responses_items"]["items"] == [_REASONING]
+    assert reply == before

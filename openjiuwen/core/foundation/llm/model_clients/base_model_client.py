@@ -44,6 +44,9 @@ from openjiuwen.core.foundation.llm.schema.message_chunk import AssistantMessage
 from openjiuwen.core.foundation.llm.utils.responses_items import without_reply_items
 from openjiuwen.core.foundation.tool import ToolInfo
 
+# Fields agent-core stores on a reply that a Chat message has no place for.
+_STORED_REPLY_FIELDS = ("response_id", "response_model", "provider_metadata", "provider_content")
+
 
 class BaseModelClient(ABC):
     """LLM Model Client Abstract Base Class
@@ -495,8 +498,12 @@ class BaseModelClient(ABC):
             return [{"role": "user", "content": messages}]
 
         if all(isinstance(item, dict) for item in messages):
-            # Sent as they are, but saved Responses reply items have no place in a Chat message.
-            return without_reply_items(messages)
+            # Sent as they are, without what agent-core stores on a reply (its response fields and
+            # saved Responses items): a Chat message has no place for them.
+            return [
+                {key: value for key, value in message.items() if key not in _STORED_REPLY_FIELDS}
+                for message in without_reply_items(messages)
+            ]
 
         # Convert BaseMessage list
         result = []
