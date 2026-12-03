@@ -68,6 +68,11 @@ def test_the_options_block_refuses_a_key_it_does_not_know():
     assert config.extensions.responses == ResponsesExtensionConfig()
 
 
+def test_an_empty_options_block_in_yaml_sets_no_switch():
+    """YAML reads ``responses:`` with nothing under it as ``None``; the config builds as with ``{}``."""
+    assert _config(extensions={"responses": None}).extensions.responses == ResponsesExtensionConfig()
+
+
 def test_each_request_passes_its_plan_to_convert_messages(monkeypatch):
     plans = []
     convert_messages = responses_utils.convert_messages

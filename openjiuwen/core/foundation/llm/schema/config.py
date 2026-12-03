@@ -4,7 +4,7 @@ import uuid
 from enum import Enum
 from typing import Optional, Union, Any, Self, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from openjiuwen.core.common.exception.codes import StatusCode
 from openjiuwen.core.common.exception.errors import build_error
@@ -54,7 +54,8 @@ class ResponsesExtensionConfig(BaseModel):
 
     Each switch arrives with the feature it controls. Unlike the rest of ``extensions``, the
     block refuses a key it doesn't know when the config is built, so a misspelt switch can't
-    be ignored silently.
+    be ignored silently. The cost: a config that sets a switch only a newer agent-core knows
+    fails the same way. An empty block (``None``) sets no switch.
     """
 
     model_config = {"extra": "forbid"}
@@ -66,6 +67,12 @@ class LLMExtensionsConfig(BaseModel):
     response_fields: dict[str, Any] = Field(default_factory=dict)
     request_extra_body: dict[str, Any] = Field(default_factory=dict)
     responses: ResponsesExtensionConfig = Field(default_factory=ResponsesExtensionConfig)
+
+    @field_validator("responses", mode="before")
+    @classmethod
+    def _empty_responses_block(cls, value: Any) -> Any:
+        # YAML reads `responses:` with nothing under it as None.
+        return {} if value is None else value
 
 
 class ReasoningConfig(BaseModel):

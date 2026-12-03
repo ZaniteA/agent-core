@@ -347,7 +347,7 @@ Client configuration data class.
 * **max_retries** (int): Maximum retry count. Default value: `3`.
 * **verify_ssl** (bool): Whether to verify SSL certificate. Default value: `True`.
 * **ssl_cert** (str, optional): SSL certificate path. Required when `verify_ssl` is `True`. Default value: `None`.
-* **extensions** (LLMExtensionsConfig): Per-feature settings, such as `kv_cache`. Unknown keys are ignored, except in `extensions.responses`, the block for per-model switches of Responses mode (`api_mode="responses"`): it refuses a key it doesn't know when the config is built (`pydantic.ValidationError`), so a misspelt switch can't be ignored silently. No switch is defined yet; each arrives with the feature it controls.
+* **extensions** (LLMExtensionsConfig): Per-feature settings, such as `kv_cache`. Unknown keys are ignored, except in `extensions.responses`, the block for per-model switches of Responses mode (`api_mode="responses"`): it refuses a key it doesn't know when the config is built (`pydantic.ValidationError`), so a misspelt switch can't be ignored silently. A config that sets a switch only a newer agent-core knows fails the same way. An empty block (`responses:` with nothing under it in YAML) sets no switch. No switch is defined yet; each arrives with the feature it controls.
 
 ---
 

@@ -351,7 +351,7 @@ class openjiuwen.core.foundation.llm.model_clients.openai_account_model_client.O
 * **max_retries**(int)：最大重试次数。默认值：`3`。
 * **verify_ssl**(bool)：是否验证 SSL 证书。默认值：`True`。
 * **ssl_cert**(str，可选)：SSL 证书路径。当 `verify_ssl` 为 `True` 时必填。默认值：`None`。
-* **extensions**(LLMExtensionsConfig)：按功能划分的扩展设置，例如 `kv_cache`。未知键会被忽略，`extensions.responses` 除外：它存放 Responses 模式（`api_mode="responses"`）的按模型开关，构建配置时遇到未知键即报错（`pydantic.ValidationError`），避免拼错的开关被静默忽略。目前尚未定义任何开关，每个开关随其控制的功能一同引入。
+* **extensions**(LLMExtensionsConfig)：按功能划分的扩展设置，例如 `kv_cache`。未知键会被忽略，`extensions.responses` 除外：它存放 Responses 模式（`api_mode="responses"`）的按模型开关，构建配置时遇到未知键即报错（`pydantic.ValidationError`），避免拼错的开关被静默忽略。设置了仅较新版本 agent-core 才认识的开关的配置，也会同样报错。空块（YAML 中 `responses:` 下没有内容）不设置任何开关。目前尚未定义任何开关，每个开关随其控制的功能一同引入。
 
 ---
 
