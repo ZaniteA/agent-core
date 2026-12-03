@@ -165,6 +165,7 @@ _TEXT_DELTAS = [
     {"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0, "delta": "i"},
 ]
 _SEALED_ONLY = {"type": "reasoning", "summary": [], "encrypted_content": "gAAAA-other"}
+_CALL_TWICE = [_call(2, "open", '{"y": 1}'), {**_call(2, "open", '{"y": 1}'), "id": "fc_8"}]
 _PAIRING_CASES = [
     # Every streamed item's id is in the list: the listed items with other ids are read whole, after the streamed
     # text, even one that starts like it. A call listed again under another item id, with the call id the stream
@@ -190,6 +191,12 @@ _PAIRING_CASES = [
     # Nothing streamed: the reply is read from the list. A done event without text delivers nothing.
     pytest.param([_done(_message("", "msg_1"), 0)], [_REASONING, _message("Hi", "msg_2"), _call(1, "search", "{}")],
                  "Hi", "Plan.", [("call_1", "search", "{}")], id="nothing_streamed"),
+    # A call only the list holds, listed twice under two item ids, is read once: after a streamed message, and when
+    # nothing was streamed.
+    pytest.param(_TEXT_DELTAS, [_MESSAGE, *_CALL_TWICE], "Hi", None, [("call_2", "open", '{"y": 1}')],
+                 id="call_listed_twice_only_in_the_list_after_a_message"),
+    pytest.param([], _CALL_TWICE, "", None, [("call_2", "open", '{"y": 1}')],
+                 id="call_listed_twice_only_in_the_list_with_nothing_streamed"),
     # Done events that leave text out, with ids missing or renamed: nothing is read twice.
     pytest.param([_text("Hello", 0, "msg_1"), _done(_message("", "msg_1"), 0)], [_message("Hello", "msg_2")],
                  "Hello", None, [], id="done_event_without_text_listed_under_another_id"),

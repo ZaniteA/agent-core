@@ -375,8 +375,8 @@ class ResponsesStreamParser:
         # Item ids of the messages, reasoning items and tool calls the stream delivered, and whether one had none.
         self._streamed_item_ids: set[str] = set()
         self._unnamed_item_streamed = False
-        # Call ids of the tool calls the stream delivered.
-        self._streamed_call_ids: set[str] = set()
+        # Call ids of the tool calls in the reply so far: streamed, or read from the closing event's list.
+        self._delivered_call_ids: set[str] = set()
         # Response item id -> (tool call id, arguments emitted so far).
         self._streamed_calls: dict[str, tuple[str, str]] = {}
         # Tool call id (else item id) -> position of the call among this response's function calls.
@@ -606,38 +606,35 @@ class ResponsesStreamParser:
     def _undelivered_output(self, output: list[Any]) -> list[AssistantMessageChunk]:
         """Chunks for the items of the closing event's list that the stream didn't deliver.
 
-        Listed items are told apart from streamed ones by item id only, never by content or
-        place in the list. When the stream delivered nothing, every listed item is read.
-        Otherwise the list is read only when every message, reasoning item and tool call the
-        stream delivered had an item id that the list holds too; then the listed items with an
-        id the stream never used are read, except a tool call whose call id the stream
-        delivered: that is a copy of the streamed call. When a streamed item had no id, or its
-        id isn't in the list, nothing is read: a gateway that drops or renames ids leaves no
-        safe way to tell a copy of a streamed item from a new one.
+        Listed items are told apart from streamed ones by ids only, never by content or place
+        in the list. When the stream delivered nothing, every listed item is read. Otherwise
+        the list is read only when every message, reasoning item and tool call the stream
+        delivered had an item id that the list holds too; then the listed items with an id the
+        stream never used are read. When a streamed item had no id, or its id isn't in the
+        list, nothing is read: a gateway that drops or renames ids leaves no safe way to tell a
+        copy of a streamed item from a new one. A tool call is read once per call id: a listed
+        call whose call id the stream delivered, or an earlier listed call had, is a copy.
         """
         items = [item for item in output if isinstance(item, dict)]
         if self.partial_output() is not None:
             listed = [(str(item.get("id") or "").strip(), item) for item in items]
             if self._unnamed_item_streamed or not self._streamed_item_ids <= {item_id for item_id, _ in listed}:
                 return []
-            items = [
-                item
-                for item_id, item in listed
-                if item_id
-                and item_id not in self._streamed_item_ids
-                and str(item.get("call_id") or "").strip() not in self._streamed_call_ids
-            ]
+            items = [item for item_id, item in listed if item_id and item_id not in self._streamed_item_ids]
             # The stream's own items are all paired, so none of their streamed parts belongs to what is left.
             self._streamed_text, self._streamed_reasoning, self._streamed_calls = _StreamedItems(), _StreamedItems(), {}
         chunks = []
         for item in items:
+            if str(item.get("call_id") or "").strip() in self._delivered_call_ids:
+                # A copy of a tool call the reply already holds: streamed, or listed before.
+                continue
             chunk = self._done_output_item_chunk({"item": item})
             if chunk is not None:
                 chunks.append(chunk)
         return chunks
 
     def _note_streamed_item(self, item_id: Any, call_id: Any = None) -> None:
-        """Remember the item id of a message, reasoning item or tool call the stream delivered, and a call's id."""
+        """Remember the item id of a message, reasoning item or tool call the reply got, and a call's id."""
         item_id = str(item_id or "").strip()
         if item_id:
             self._streamed_item_ids.add(item_id)
@@ -645,7 +642,7 @@ class ResponsesStreamParser:
             self._unnamed_item_streamed = True
         call_id = str(call_id or "").strip()
         if call_id:
-            self._streamed_call_ids.add(call_id)
+            self._delivered_call_ids.add(call_id)
 
     def _closed_output_items(self) -> list[dict[str, Any]]:
         """The items done events closed, in output order when every event gave its output index."""
