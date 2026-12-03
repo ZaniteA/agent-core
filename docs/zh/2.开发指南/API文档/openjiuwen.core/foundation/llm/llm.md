@@ -292,7 +292,7 @@ class openjiuwen.core.foundation.llm.model_clients.responses_model_client.Respon
 }
 ```
 
-`origin` 记录 provider 键、API 主机与请求的模型。推理项（包括加密内容）以及 agent-core 不读取的输出项类型会完整保存；消息项只保留 `role`、`status` 与 `phase`，函数调用项只保留 `call_id`、`name` 与 `status`，因为文本与参数已在消息中。该值为纯 JSON，会话与检查点随消息一起保存。Chat Completions 请求从不携带该键，模型日志也不记录它，导出的轨迹只显示输出项的数量与类型。`OpenAIAccountModelClient` 同样如此。
+`origin` 记录 provider 键、API 主机与请求的模型。推理项（包括加密内容）以及 agent-core 不读取的输出项类型会完整保存；消息项只保留 `role`、`status` 与 `phase`，函数调用项只保留 `call_id`、`name` 与 `status`，因为文本与参数已在消息中。该值为纯 JSON，会话与检查点随消息一起保存。Chat Completions 请求从不携带该键，模型日志也不记录它，导出的轨迹与 `tracer_agent` 调测信息只显示输出项的数量与类型。`OpenAIAccountModelClient` 同样如此。
 
 **参数**：
 

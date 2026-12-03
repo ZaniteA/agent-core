@@ -288,7 +288,7 @@ Each reply keeps the output items the model returned in `metadata["responses_ite
 }
 ```
 
-`origin` names the provider key, the API host and the requested model. Reasoning items, encrypted content included, and item types agent-core doesn't read are kept whole. A message item keeps `role`, `status` and `phase`, and a function-call item keeps `call_id`, `name` and `status`: the text and the arguments are already on the message. The value is plain JSON, so sessions and checkpoints store it with the message. A Chat Completions request never carries the key, the model logs leave it out, and exported trajectories show only the items' count and types. `OpenAIAccountModelClient` does the same.
+`origin` names the provider key, the API host and the requested model. Reasoning items, encrypted content included, and item types agent-core doesn't read are kept whole. A message item keeps `role`, `status` and `phase`, and a function-call item keeps `call_id`, `name` and `status`: the text and the arguments are already on the message. The value is plain JSON, so sessions and checkpoints store it with the message. A Chat Completions request never carries the key, the model logs leave it out, and exported trajectories and `tracer_agent` trace frames show only the items' count and types. `OpenAIAccountModelClient` does the same.
 
 **Parameters**:
 
