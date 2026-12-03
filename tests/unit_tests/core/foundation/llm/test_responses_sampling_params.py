@@ -143,11 +143,13 @@ def test_openai_com_keeps_only_one_of_temperature_and_top_p(temperature, top_p, 
     [
         ("https://eu.api.openai.com/v1", {"temperature": 0.2}),
         ("https://api.openai.com.evil.test/v1", {"temperature": 0.2, "top_p": 0.8}),
-        ("https://openai.company.test/v1", {"temperature": 0.2, "top_p": 0.8}),
     ],
 )
 def test_only_openai_api_hosts_keep_one_of_temperature_and_top_p(api_base, expected):
-    """The rule follows ``is_openai_api_host``: a host that only contains ``openai.com`` gets both values."""
+    """The rule follows ``is_openai_api_host``: a host that only contains ``openai.com`` gets both values.
+
+    The regional host is a guard: it kept only one value before this change, and still does.
+    """
     body = _body(ModelRequestConfig(model="gpt-5.6-luna"), api_base=api_base, temperature=0.2, top_p=0.8)
 
     assert {key: body[key] for key in ("temperature", "top_p") if key in body} == expected

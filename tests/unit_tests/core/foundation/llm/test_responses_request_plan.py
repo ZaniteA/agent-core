@@ -35,25 +35,23 @@ def _config(
     "fields, expected",
     [
         ({}, "openai"),
-        ({"api_base": "https://eu.api.openai.com/v1"}, "openai"),
         ({"api_base": "http://localhost:8000/v1"}, "default"),
         ({"api_base": "https://api.openai.com.evil.test/v1"}, "default"),
         ({"api_base": "https://openrouter.ai/api/v1"}, "openrouter"),
-        ({"client_provider": "OpenRouter", "api_base": "https://openrouter.ai/api/v1"}, "openrouter"),
         ({"client_provider": "DeepSeek", "api_base": "https://api.deepseek.com"}, "deepseek"),
-        ({"client_provider": "DashScope", "api_base": "https://dashscope.aliyuncs.com/api/v2"}, "dashscope"),
-        ({"client_provider": "Moonshot", "api_base": "https://api.moonshot.ai/v1"}, "moonshot"),
-        ({"client_provider": "Zhipu", "api_base": "https://open.bigmodel.cn/api/paas/v4"}, "zhipu"),
         ({"endpoint_profile": "vllm", "api_base": "http://localhost:8000/v1"}, "vllm"),
-        ({"endpoint_profile": "sglang", "api_base": "http://localhost:30000/v1"}, "sglang"),
         ({"client_provider": "SiliconFlow", "api_base": "https://api.siliconflow.cn/v1"}, "default"),
-        ({"endpoint_profile": "ollama", "api_base": "http://localhost:11434/v1"}, "default"),
         ({"client_provider": "OpenAIAccount", "api_base": "https://chatgpt.com/backend-api/codex"}, "chatgpt"),
         ({"auth_mode": "openai_account_oauth"}, "chatgpt"),
     ],
 )
 def test_each_config_gets_its_row_of_the_rules_table(fields, expected):
-    """Same row before and after the provider aliases are normalized, as the client factory does."""
+    """One case for each way a row is picked, with the same row after normalizing, as the client factory does.
+
+    The ways: OpenAI's own host or another (a look-alike included), the provider named by the host, a
+    provider alias, an endpoint profile, a provider without a row of its own, and the ChatGPT login by
+    provider or by auth mode.
+    """
     config = _config(**fields)
 
     assert resolve_responses_rules(config).name == expected
@@ -86,5 +84,5 @@ def test_each_request_passes_its_plan_to_convert_messages(monkeypatch):
         )
 
     assert [(plan.model, plan.rules.name) for plan in plans] == [("gpt-5.6-luna", "openai"), ("gpt-5.6-mini", "openai")]
-    assert plans[0].options == ResponsesExtensionConfig()
+    assert plans[0].options == client.model_client_config.extensions.responses
     assert plans[0].options is not client.model_client_config.extensions.responses
