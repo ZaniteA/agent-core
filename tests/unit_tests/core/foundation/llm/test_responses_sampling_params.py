@@ -138,6 +138,21 @@ def test_openai_com_keeps_only_one_of_temperature_and_top_p(temperature, top_p, 
     assert {key: body[key] for key in ("temperature", "top_p") if key in body} == expected
 
 
+@pytest.mark.parametrize(
+    "api_base, expected",
+    [
+        ("https://eu.api.openai.com/v1", {"temperature": 0.2}),
+        ("https://api.openai.com.evil.test/v1", {"temperature": 0.2, "top_p": 0.8}),
+        ("https://openai.company.test/v1", {"temperature": 0.2, "top_p": 0.8}),
+    ],
+)
+def test_only_openai_api_hosts_keep_one_of_temperature_and_top_p(api_base, expected):
+    """The rule follows ``is_openai_api_host``: a host that only contains ``openai.com`` gets both values."""
+    body = _body(ModelRequestConfig(model="gpt-5.6-luna"), api_base=api_base, temperature=0.2, top_p=0.8)
+
+    assert {key: body[key] for key in ("temperature", "top_p") if key in body} == expected
+
+
 def test_raw_max_output_tokens_still_wins():
     body = _body(ModelRequestConfig(model="deepseek-v4.1-flash", max_tokens=512), max_output_tokens=128)
 

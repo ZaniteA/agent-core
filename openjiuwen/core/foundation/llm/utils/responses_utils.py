@@ -8,7 +8,7 @@ from __future__ import annotations
 import functools
 import json
 import uuid
-from typing import Any, Iterable, Mapping, Optional, Union
+from typing import TYPE_CHECKING, Any, Iterable, Mapping, Optional, Union
 
 import httpx
 from pydantic import BaseModel
@@ -27,6 +27,9 @@ from openjiuwen.core.foundation.llm.utils.provider_error import summarize_provid
 from openjiuwen.core.foundation.llm.utils.request_sanitizer import clean_unicode
 from openjiuwen.core.foundation.llm.utils.responses_items import RESPONSES_ITEMS_KEY, saved_reply_items
 from openjiuwen.core.foundation.tool import ToolInfo
+
+if TYPE_CHECKING:
+    from openjiuwen.core.foundation.llm.utils.responses_plan import ResponsesRequestPlan
 
 # Cap for provider error metadata copied into error text (e.g. OpenRouter's error.metadata.raw).
 _MAX_ERROR_METADATA_CHARS = 500
@@ -111,12 +114,17 @@ def build_request_body(
     parallel_tool_calls: bool = True,
     store: bool = False,
     extra_body: Optional[dict[str, Any]] = None,
+    plan: Optional[ResponsesRequestPlan] = None,
 ) -> dict[str, Any]:
-    """Create a Responses API request body from OpenJiuwen message objects."""
+    """Create a Responses API request body from OpenJiuwen message objects.
+
+    ``plan`` is the request plan, worked out once per request (see ``responses_plan``); it
+    goes on to :func:`convert_messages`. Without one, the body is built as before.
+    """
     if not model:
         raise OpenAIAccountResponsesError("OpenAI account Responses request requires a model.")
 
-    instructions, input_items = convert_messages(messages)
+    instructions, input_items = convert_messages(messages, plan=plan)
     body: dict[str, Any] = {
         "model": model,
         "instructions": instructions,
@@ -235,8 +243,15 @@ def build_headers(
     return headers
 
 
-def convert_messages(messages: Union[str, list[BaseMessage], list[dict]]) -> tuple[str, list[dict[str, Any]]]:
-    """Map OpenJiuwen messages to Responses ``instructions`` and ``input``."""
+def convert_messages(
+    messages: Union[str, list[BaseMessage], list[dict]],
+    *,
+    plan: Optional[ResponsesRequestPlan] = None,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Map OpenJiuwen messages to Responses ``instructions`` and ``input``.
+
+    ``plan`` is the request plan (see ``responses_plan``). Without one, the input is built as before.
+    """
     instructions: list[str] = []
     inputs: list[dict[str, Any]] = []
     fallback_tool_call_index = 0

@@ -49,11 +49,23 @@ class KVCacheExtensionConfig(BaseModel):
     affinity_field: str = "agent_hint"
 
 
+class ResponsesExtensionConfig(BaseModel):
+    """Per-model switches for Responses mode (``api_mode="responses"``), set as ``extensions.responses``.
+
+    Each switch arrives with the feature it controls. Unlike the rest of ``extensions``, the
+    block refuses a key it doesn't know when the config is built, so a misspelt switch can't
+    be ignored silently.
+    """
+
+    model_config = {"extra": "forbid"}
+
+
 class LLMExtensionsConfig(BaseModel):
     prompt_cache: dict[str, Any] = Field(default_factory=dict)
     kv_cache: KVCacheExtensionConfig = Field(default_factory=KVCacheExtensionConfig)
     response_fields: dict[str, Any] = Field(default_factory=dict)
     request_extra_body: dict[str, Any] = Field(default_factory=dict)
+    responses: ResponsesExtensionConfig = Field(default_factory=ResponsesExtensionConfig)
 
 
 class ReasoningConfig(BaseModel):

@@ -1,0 +1,90 @@
+# coding: utf-8
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+"""The Responses rules table, the ``extensions.responses`` options block and the request plan."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from openjiuwen.core.foundation.llm import ModelClientConfig, ModelRequestConfig
+from openjiuwen.core.foundation.llm.model_clients.responses_model_client import ResponsesModelClient
+from openjiuwen.core.foundation.llm.schema.config import ResponsesExtensionConfig
+from openjiuwen.core.foundation.llm.utils import responses_utils
+from openjiuwen.core.foundation.llm.utils.endpoint_profiles import (
+    normalize_model_client_config,
+    resolve_responses_rules,
+)
+
+
+def _config(
+    client_provider: str = "OpenAI", api_base: str = "https://api.openai.com/v1", **fields: Any
+) -> ModelClientConfig:
+    return ModelClientConfig(
+        client_provider=client_provider,
+        api_key="sk-test",
+        api_base=api_base,
+        api_mode="responses",
+        **fields,
+    )
+
+
+@pytest.mark.parametrize(
+    "fields, expected",
+    [
+        ({}, "openai"),
+        ({"api_base": "https://eu.api.openai.com/v1"}, "openai"),
+        ({"api_base": "http://localhost:8000/v1"}, "default"),
+        ({"api_base": "https://api.openai.com.evil.test/v1"}, "default"),
+        ({"api_base": "https://openrouter.ai/api/v1"}, "openrouter"),
+        ({"client_provider": "OpenRouter", "api_base": "https://openrouter.ai/api/v1"}, "openrouter"),
+        ({"client_provider": "DeepSeek", "api_base": "https://api.deepseek.com"}, "deepseek"),
+        ({"client_provider": "DashScope", "api_base": "https://dashscope.aliyuncs.com/api/v2"}, "dashscope"),
+        ({"client_provider": "Moonshot", "api_base": "https://api.moonshot.ai/v1"}, "moonshot"),
+        ({"client_provider": "Zhipu", "api_base": "https://open.bigmodel.cn/api/paas/v4"}, "zhipu"),
+        ({"endpoint_profile": "vllm", "api_base": "http://localhost:8000/v1"}, "vllm"),
+        ({"endpoint_profile": "sglang", "api_base": "http://localhost:30000/v1"}, "sglang"),
+        ({"client_provider": "SiliconFlow", "api_base": "https://api.siliconflow.cn/v1"}, "default"),
+        ({"endpoint_profile": "ollama", "api_base": "http://localhost:11434/v1"}, "default"),
+        ({"client_provider": "OpenAIAccount", "api_base": "https://chatgpt.com/backend-api/codex"}, "chatgpt"),
+        ({"auth_mode": "openai_account_oauth"}, "chatgpt"),
+    ],
+)
+def test_each_config_gets_its_row_of_the_rules_table(fields, expected):
+    """Same row before and after the provider aliases are normalized, as the client factory does."""
+    config = _config(**fields)
+
+    assert resolve_responses_rules(config).name == expected
+    assert resolve_responses_rules(normalize_model_client_config(config)).name == expected
+
+
+def test_the_options_block_refuses_a_key_it_does_not_know():
+    """Unlike the rest of ``extensions``, a misspelt Responses switch fails when the config is built."""
+    with pytest.raises(ValidationError, match="unknown_switch"):
+        _config(extensions={"responses": {"unknown_switch": True}})
+
+    # Normalizing rebuilds the config from its dump, and the empty block survives that.
+    config = normalize_model_client_config(_config(client_provider="DeepSeek", extensions={"responses": {}}))
+    assert config.extensions.responses == ResponsesExtensionConfig()
+
+
+def test_each_request_passes_its_plan_to_convert_messages(monkeypatch):
+    plans = []
+    convert_messages = responses_utils.convert_messages
+
+    def spy(messages, *, plan=None):
+        plans.append(plan)
+        return convert_messages(messages, plan=plan)
+
+    monkeypatch.setattr(responses_utils, "convert_messages", spy)
+    client = ResponsesModelClient(ModelRequestConfig(model="gpt-5.6-luna"), _config())
+    for model in (None, "gpt-5.6-mini"):
+        client._build_responses_request_body(
+            messages="hello", tools=None, model=model, temperature=None, top_p=None, max_tokens=None, stop=None
+        )
+
+    assert [(plan.model, plan.rules.name) for plan in plans] == [("gpt-5.6-luna", "openai"), ("gpt-5.6-mini", "openai")]
+    assert plans[0].options == ResponsesExtensionConfig()
+    assert plans[0].options is not client.model_client_config.extensions.responses
