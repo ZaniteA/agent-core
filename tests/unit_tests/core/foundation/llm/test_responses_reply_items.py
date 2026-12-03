@@ -154,6 +154,7 @@ _TEXT_DELTAS = [
     {"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0, "delta": "H"},
     {"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0, "delta": "i"},
 ]
+_FIRST = {**_MESSAGE, "id": "msg_0", "content": [{"type": "output_text", "text": "First. "}]}
 _UNDELIVERED_CASES = [
     pytest.param(_TEXT_DELTAS, [_MESSAGE], "Hi", None, [], id="text_streamed_without_a_done_event"),
     pytest.param(_TEXT_DELTAS + [_done({**_MESSAGE, "content": []}, 0)], [_MESSAGE], "Hi", None, [],
@@ -162,17 +163,33 @@ _UNDELIVERED_CASES = [
                  id="reasoning_and_text_only_in_the_closing_event"),
     pytest.param([], [_call(1, "search", '{"q": "a"}')], "", None, [("call_1", "search", '{"q": "a"}')],
                  id="tool_call_only_in_the_closing_event"),
+    # A gateway may number the items differently from its done events, or list them under other ids.
+    pytest.param(_TEXT_DELTAS + [_done(_MESSAGE, 0)], [_call(1, "search", "{}"), _MESSAGE], "Hi", None,
+                 [("call_1", "search", "{}")], id="tool_call_listed_where_a_done_item_was"),
+    pytest.param([_done(_call(1, "search", "{}"), 1)], [_call(9, "search", "{}")], "", None,
+                 [("call_1", "search", "{}")], id="delivered_call_listed_under_other_ids"),
+    # Recovered text comes after the streamed text; the saved items keep the output order.
+    pytest.param(_TEXT_DELTAS, [_FIRST, _MESSAGE], "HiFirst. ", None, [],
+                 id="message_listed_before_one_streamed_without_its_done_event"),
+    # Calls with the same name and arguments are separate calls, numbered after the one already delivered.
+    pytest.param([_done(_call(1, "search", "{}"), 0)], [_call(n, "search", "{}") for n in (1, 2, 3)], "", None,
+                 [(f"call_{n}", "search", "{}") for n in (1, 2, 3)], id="same_call_twice_more_in_the_closing_event"),
 ]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("events", "output", "content", "reasoning", "calls"), _UNDELIVERED_CASES)
 async def test_items_sent_only_in_the_closing_event_are_read_once(events, output, content, reasoning, calls):
-    merged = _merged(await _chunks(events + [_completed(output)]))
+    chunks = await _chunks(events + [_completed(output)])
+    merged = _merged(chunks)
 
     assert (merged.content, merged.reasoning_content or None) == (content, reasoning)
     assert [(call.id, call.name, call.arguments) for call in merged.tool_calls or []] == calls
     assert merged.finish_reason == ("tool_calls" if calls else "stop")
+    # A recovered call carries its position among the reply's calls, as streamed fragments do.
+    positions = {call_id: position for position, (call_id, _, _) in enumerate(calls)}
+    recovered = chunks[-1].tool_calls or []
+    assert [call.index for call in recovered] == [positions[call.id] for call in recovered]
 
 
 @pytest.mark.asyncio

@@ -74,6 +74,17 @@ def _summary(delta: str, summary_index: int, item_id: str = "rs_1") -> dict:
     }
 
 
+def _closing(events: list, lists_items: bool) -> dict:
+    """``response.completed``, listing the items the done events closed (each once) if ``lists_items``."""
+    if not lists_items:
+        return _COMPLETED
+    output = []
+    for event in events:
+        if event["type"] == "response.output_item.done" and event["item"] not in output:
+            output.append(event["item"])
+    return {"type": "response.completed", "response": {"status": "completed", "output": output}}
+
+
 def _sse(events: list) -> bytes:
     """SSE body for ``events``; a string is sent as it is (for example a garbled block)."""
     blocks = []
@@ -249,11 +260,17 @@ _ITEM_END_CASES = [
 _ITEM_END_IDS = [case_id for case_id, _, _, _ in _ITEM_END_CASES]
 
 
+# Each case also runs with a closing event that lists the items, as a normal stream sends; the list adds nothing.
+_LISTS_ITEMS = pytest.mark.parametrize("lists_items", [False, True], ids=["closing_lists_none", "closing_lists_items"])
+
+
 @pytest.mark.asyncio
+@_LISTS_ITEMS
 @pytest.mark.parametrize(("case_id", "events", "content", "reasoning"), _ITEM_END_CASES, ids=_ITEM_END_IDS)
-async def test_text_and_reasoning_sent_at_item_end_are_kept_once(case_id, events, content, reasoning):
-    streamed = await _stream(events + [_COMPLETED])
-    invoked = await _transport(events + [_COMPLETED]).create_response(body=_body(), access_token="token")
+async def test_text_and_reasoning_sent_at_item_end_are_kept_once(case_id, events, content, reasoning, lists_items):
+    events = events + [_closing(events, lists_items)]
+    streamed = await _stream(events)
+    invoked = await _transport(events).create_response(body=_body(), access_token="token")
 
     assert (streamed.content, streamed.reasoning_content) == (content, reasoning)
     assert (invoked.content, invoked.reasoning_content or "") == (content, reasoning)
@@ -301,11 +318,12 @@ _TOOL_CALL_ID_CASES = [
 
 
 @pytest.mark.asyncio
+@_LISTS_ITEMS
 @pytest.mark.parametrize(
     ("case_id", "events", "expected"), _TOOL_CALL_ID_CASES, ids=[case_id for case_id, _, _ in _TOOL_CALL_ID_CASES]
 )
-async def test_tool_calls_with_reused_or_changed_ids_are_kept_once(case_id, events, expected):
-    merged = await _stream(events + [_COMPLETED])
+async def test_tool_calls_with_reused_or_changed_ids_are_kept_once(case_id, events, expected, lists_items):
+    merged = await _stream(events + [_closing(events, lists_items)])
 
     assert [(call.id, call.name, call.arguments) for call in merged.tool_calls] == expected
 

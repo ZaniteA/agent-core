@@ -356,11 +356,12 @@ class ResponsesStreamParser:
     The chunk of the closing event carries the reply's output items, tagged with
     ``origin``, in ``metadata["responses_items"]`` (see :mod:`responses_items`):
     the closing event's ``response.output`` when it lists items, else the items
-    that ``response.output_item.done`` events closed. An item of that
-    list that no earlier event delivered (a backend may send some items only in the
-    closing event) is read as a done event would be, so its text is not lost and
-    the part already streamed is not repeated. A stream without its closing event
-    saves no items.
+    that ``response.output_item.done`` events closed. An item of that list that no
+    done event delivered (a backend may send some items only in the closing event)
+    is read as a done event would be, so its text is not lost and the part already
+    streamed is not repeated. Its text, reasoning and tool calls come after
+    everything streamed before, while the saved items keep the output order. A
+    stream without its closing event saves no items.
 
     One parser instance serves exactly one response stream.
     """
@@ -566,7 +567,7 @@ class ResponsesStreamParser:
         final_output = response.get("output") if isinstance(response, dict) else None
         if not isinstance(final_output, list) or not final_output:
             final_output = None
-        undelivered = self._undelivered_output(final_output) if final_output is not None else None
+        undelivered = self._undelivered_output(final_output) if final_output is not None else []
         # Built after the undelivered items are read: one of them may be the reply's first tool call.
         closing = _terminal_stream_chunk(
             event,
@@ -581,39 +582,43 @@ class ResponsesStreamParser:
             reasoning_tokens=usage.reasoning_tokens if usage is not None else 0,
         )
         update: dict[str, Any] = {"metadata": {RESPONSES_ITEMS_KEY: saved}}
-        if undelivered is not None:
+        if undelivered:
+            # Joined here, not added as chunks: adding would renumber the tool calls.
+            tool_calls = [call for chunk in undelivered for call in chunk.tool_calls or ()]
             update.update(
-                content=undelivered.content,
-                reasoning_content=undelivered.reasoning_content or None,
-                tool_calls=undelivered.tool_calls,
+                content="".join(chunk.content for chunk in undelivered),
+                reasoning_content="".join(chunk.reasoning_content or "" for chunk in undelivered) or None,
+                tool_calls=tool_calls or None,
             )
         return closing.model_copy(update=update)
 
-    def _undelivered_output(self, output: list[Any]) -> Optional[AssistantMessageChunk]:
-        """Text, reasoning and tool calls of the closing event's items that no done event closed.
+    def _undelivered_output(self, output: list[Any]) -> list[AssistantMessageChunk]:
+        """Chunks for the items of the closing event's list that no ``output_item.done`` event delivered.
 
-        Each such item is read as its done event would have been, so a part already streamed
-        by delta events is not repeated. An item a done event closed is skipped, even when the
-        closing event's copy of it differs.
+        Each item a done event closed accounts for one listed item at most: first one with the
+        same item id or call id and the same content, then one with the same item id or call id
+        (the closing copy may differ), then one with the same content (a gateway may rename ids
+        or send none). A position in the list is not compared: a gateway may number its done
+        events differently, or not at all. Every other item is read as a done event without an
+        output index would be, so a part already streamed by delta events is not repeated.
         """
-        closed_keys = set(self._closed_items)
-        # A done item without an id or output index has no key; it is recognised by its content.
-        keyless = {
-            _done_item_signature(item)
-            for index, item in self._closed_output
-            if not any(_item_keys(item.get("id"), index))
-        }
-        undelivered: Optional[AssistantMessageChunk] = None
-        for index, item in enumerate(output):
-            if not isinstance(item, dict):
-                continue
-            keys = [key for key in _item_keys(item.get("id"), index) if key]
-            if closed_keys.intersection(keys) or _done_item_signature(item) in keyless:
-                continue
-            chunk = self._done_output_item_chunk({"output_index": index, "item": item})
+        items = [item for item in output if isinstance(item, dict)]
+        closed = [item for _, item in self._closed_output]
+        delivered = [False] * len(items)
+        for same in (_same_item_and_content, _same_item, _same_content):
+            for position, item in enumerate(items):
+                if delivered[position]:
+                    continue
+                match = next((number for number, done in enumerate(closed) if same(item, done)), None)
+                if match is not None:
+                    del closed[match]
+                    delivered[position] = True
+        chunks = []
+        for item, was_delivered in zip(items, delivered):
+            chunk = None if was_delivered else self._done_output_item_chunk({"item": item})
             if chunk is not None:
-                undelivered = undelivered + chunk if undelivered else chunk
-        return undelivered
+                chunks.append(chunk)
+        return chunks
 
     def _closed_output_items(self) -> list[dict[str, Any]]:
         """The items done events closed, in output order when every event gave its output index."""
@@ -730,6 +735,30 @@ def _done_item_signature(item: dict[str, Any]) -> tuple[str, str, str]:
     else:
         content = _json_argument_string(item.get("arguments") or "")
     return item_type, str(item.get("call_id") or ""), content
+
+
+def _same_content(item: dict[str, Any], other: dict[str, Any]) -> bool:
+    """Whether two output items have the same type, name and content (text, reasoning or arguments)."""
+    item_type, _, content = _done_item_signature(item)
+    other_type, _, other_content = _done_item_signature(other)
+    same_name = str(item.get("name") or "") == str(other.get("name") or "")
+    return same_name and (item_type, content) == (other_type, other_content)
+
+
+def _same_item(item: dict[str, Any], other: dict[str, Any]) -> bool:
+    """Whether two output items have the same type and share an item id or a call id."""
+    if item.get("type") != other.get("type"):
+        return False
+    for field in ("id", "call_id"):
+        value = str(item.get(field) or "").strip()
+        if value and value == str(other.get(field) or "").strip():
+            return True
+    return False
+
+
+def _same_item_and_content(item: dict[str, Any], other: dict[str, Any]) -> bool:
+    """Whether two output items share an item id or a call id and have the same content."""
+    return _same_item(item, other) and _same_content(item, other)
 
 
 def _item_keys(item_id: Any, output_index: Any) -> list[str]:
