@@ -278,6 +278,22 @@ class openjiuwen.core.foundation.llm.model_clients.responses_model_client.Respon
 
 流在 `response.completed` 之前中断（被截断、连接断开或数据损坏）时，调用以 `MODEL_CALL_FAILED` 错误失败，其原因为 `ResponsesStreamInterruptedError`（位于 `openjiuwen.core.foundation.llm.utils`，含 `reason` 与 `partial`）；`OpenAIAccountModelClient` 同样如此。
 
+每次回复都会在 `metadata["responses_items"]` 中保存模型返回的输出项：`invoke` 返回的消息带有该键；`stream` 则在结束事件（`response.completed` 或 `response.incomplete`）对应的块上带有该键。示例：
+
+```python
+{
+    "version": 1,
+    "origin": {"provider": "openai", "host": "api.openai.com", "model": "gpt-5.4"},
+    "reasoning_tokens": 812,
+    "items": [
+        {"type": "reasoning", "id": "rs_1", "summary": [...], "encrypted_content": "..."},
+        {"type": "function_call", "call_id": "call_1", "name": "search", "status": "completed"},
+    ],
+}
+```
+
+`origin` 记录 provider 键、API 主机与请求的模型。推理项（包括加密内容）以及 agent-core 不读取的输出项类型会完整保存；消息项只保留 `role`、`status` 与 `phase`，函数调用项只保留 `call_id`、`name` 与 `status`，因为文本与参数已在消息中。该值为纯 JSON，会话与检查点随消息一起保存。Chat Completions 请求从不携带该键，模型日志也不记录它，导出的轨迹只显示输出项的数量与类型。`OpenAIAccountModelClient` 同样如此。
+
 **参数**：
 
 * **model_config**(ModelRequestConfig)：模型请求参数。
@@ -335,6 +351,7 @@ class openjiuwen.core.foundation.llm.model_clients.openai_account_model_client.O
 * **max_retries**(int)：最大重试次数。默认值：`3`。
 * **verify_ssl**(bool)：是否验证 SSL 证书。默认值：`True`。
 * **ssl_cert**(str，可选)：SSL 证书路径。当 `verify_ssl` 为 `True` 时必填。默认值：`None`。
+* **extensions**(LLMExtensionsConfig)：按功能划分的扩展设置，例如 `kv_cache`。未知键会被忽略，`extensions.responses` 除外：它存放 Responses 模式（`api_mode="responses"`）的按模型开关，构建配置时遇到未知键即报错（`pydantic.ValidationError`），避免拼错的开关被静默忽略。目前尚未定义任何开关，每个开关随其控制的功能一同引入。
 
 ---
 
