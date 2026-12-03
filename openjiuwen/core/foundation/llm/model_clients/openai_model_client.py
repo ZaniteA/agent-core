@@ -1250,11 +1250,13 @@ class OpenAIModelClient(DashScopeMediaMixin, BaseModelClient):
         """The ResponsesModelClient that sends this client's Responses-mode calls.
 
         Built on first use, and again once ``model_config`` or ``model_client_config``
-        is replaced, so calls always use this client's current configs. Any
-        OpenAIModelClient with ``api_mode="responses"`` gets here: one built directly,
-        or a subclass that ``Model`` and ``create_model_client`` find in the client
-        registry by its ``__client_name__``. Its overrides (headers, ``connection_key``,
-        request body, transport) don't apply to these calls.
+        is replaced, so calls always use this client's current configs. A rebuilt
+        client keeps what the previous one learned: the parameters the model refused
+        (this client kept them before the hand-off too), and whether the KV-cache
+        affinity warning was logged. Any OpenAIModelClient with ``api_mode="responses"`` gets
+        here: one built directly, or a subclass that ``Model`` and ``create_model_client``
+        find in the client registry by its ``__client_name__``. Its overrides (headers,
+        ``connection_key``, request body, transport) don't apply to these calls.
         """
         client = self._responses_client
         if (
@@ -1270,7 +1272,12 @@ class OpenAIModelClient(DashScopeMediaMixin, BaseModelClient):
                     "Responses mode. This hand-off will be removed in a future release.",
                     type(self).__name__,
                 )
+            previous = client
             client = self._responses_client = ResponsesModelClient(self.model_config, self.model_client_config)
+            if previous is not None:
+                # pylint: disable=protected-access
+                client._responses_request_fallback = previous._responses_request_fallback
+                client._affinity_warning_logged = previous._affinity_warning_logged
         return client
 
     async def invoke(

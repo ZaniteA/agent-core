@@ -1316,6 +1316,57 @@ class TestOpenAIResponsesApiKeyMode:
             ("b.example.test", "Bearer sk-b", "gpt-5.4"),
         ]
 
+    @pytest.mark.asyncio
+    async def test_hand_off_keeps_refused_parameters_after_a_config_is_replaced(self):
+        """A rebuilt hand-off client keeps the refused temperature, so it is not sent and refused again."""
+        import httpx
+
+        sent_bodies = []
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content.decode())
+            sent_bodies.append(body)
+            if "temperature" in body:
+                return httpx.Response(
+                    400,
+                    json={
+                        "error": {
+                            "message": "Unsupported parameter: 'temperature' is not supported with this model.",
+                            "type": "invalid_request_error",
+                            "param": "temperature",
+                            "code": "unsupported_parameter",
+                        }
+                    },
+                )
+            return httpx.Response(
+                200,
+                content=self._responses_stream_body(),
+                headers={"content-type": "text/event-stream"},
+            )
+
+        client = self._make_responses_client(OpenAIModelClient)
+        with patch.object(
+            ResponsesModelClient,
+            "_make_responses_transport",
+            autospec=True,
+            side_effect=lambda responses_client, **_: OpenAIAccountResponsesTransport(
+                base_url=responses_client.model_client_config.api_base,
+                transport=httpx.MockTransport(handler),
+                request_fallback=responses_client._responses_request_fallback,
+            ),
+        ):
+            await client.invoke("hello")
+            first_hand_off = client._responses_client
+            first_hand_off._affinity_warning_logged = True
+            client.model_client_config = client.model_client_config.model_copy(update={"api_key": "sk-rotated"})
+            await client.invoke("hello")
+
+        assert client._responses_client is not first_hand_off
+        # The first call learns the refusal (refused, then sent without temperature); after the
+        # replacement, one request without it.
+        assert ["temperature" in body for body in sent_bodies] == [True, False, False]
+        assert client._responses_client._affinity_warning_logged
+
     def test_responses_client_does_not_use_the_chat_client(self):
         import inspect
         from pathlib import Path
