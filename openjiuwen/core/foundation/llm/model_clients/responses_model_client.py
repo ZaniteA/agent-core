@@ -23,9 +23,10 @@ from openjiuwen.core.foundation.llm.reasoning import (
     provider_key,
     resolve_reasoning_plan,
 )
-from openjiuwen.core.foundation.llm.schema.config import LLMApiMode, ModelClientConfig, ModelRequestConfig
+from openjiuwen.core.foundation.llm.schema.config import LLMApiMode, ModelClientConfig, ModelRequestConfig, ProviderType
 from openjiuwen.core.foundation.llm.schema.message import AssistantMessage, BaseMessage
 from openjiuwen.core.foundation.llm.schema.message_chunk import AssistantMessageChunk
+from openjiuwen.core.foundation.llm.utils.endpoint_profiles import CHATGPT_RESPONSES_RULES, resolve_responses_rules
 from openjiuwen.core.foundation.llm.utils.openai_urls import is_openai_api_host
 from openjiuwen.core.foundation.llm.utils.provider_error import format_provider_exception
 from openjiuwen.core.foundation.llm.utils.provider_utils import (
@@ -353,10 +354,16 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         return is_openai_api_host(self.model_client_config.api_base)
 
     def _reply_origin(self, body: Mapping[str, Any]) -> dict[str, str]:
-        """Where the reply to ``body`` comes from, saved with its items (see ``responses_items``)."""
+        """Where the reply to ``body`` comes from, saved with its items (see ``responses_items``).
+
+        The provider is named as the rules row is picked, so the ChatGPT login is
+        ``openaiaccount`` whether it is set by provider or by auth mode.
+        """
+        config = self.model_client_config
+        chatgpt_login = resolve_responses_rules(config) is CHATGPT_RESPONSES_RULES
         return reply_origin(
-            provider=provider_key(self.model_client_config),
-            api_base=self.model_client_config.api_base,
+            provider=ProviderType.OpenAIAccount.value.lower() if chatgpt_login else provider_key(config),
+            api_base=config.api_base,
             model=str(body.get("model") or ""),
         )
 

@@ -224,7 +224,14 @@ _CLIENTS = [
         {"client_provider": "OpenAIAccount", "api_base": DEFAULT_OPENAI_ACCOUNT_BASE_URL,
          "openai_account_auth_manager": _AccountLogin()},
         {"provider": "openaiaccount", "host": "chatgpt.com"},
-        id="chatgpt_login",
+        id="chatgpt_login_by_provider",
+    ),
+    # The same login set up the other way saves the same origin, as it gets the same rules row.
+    pytest.param(
+        {"client_provider": "OpenAI", "auth_mode": "openai_account_oauth", "api_base": DEFAULT_OPENAI_ACCOUNT_BASE_URL,
+         "openai_account_auth_manager": _AccountLogin()},
+        {"provider": "openaiaccount", "host": "chatgpt.com"},
+        id="chatgpt_login_by_auth_mode",
     ),
 ]
 
