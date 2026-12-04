@@ -11,6 +11,7 @@ ChatGPT login, where the header goes out.
 
 from __future__ import annotations
 
+import hashlib
 from typing import Callable
 
 import pytest
@@ -81,6 +82,10 @@ def _team_member_session(agent: ReActAgent) -> Session:
     return session
 
 
+def _hashed(session_id: str) -> str:
+    return "sha256-" + hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:32]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("route", "make_session", "expected"),
@@ -107,13 +112,26 @@ async def test_responses_run_sends_its_session_id(fake_model_server, runner, rou
 
 
 @pytest.mark.asyncio
-async def test_session_id_that_is_no_header_value_is_left_out(fake_model_server, runner):
+@pytest.mark.parametrize(
+    ("session_id", "expected"),
+    [
+        pytest.param("   ", None, id="blank"),
+        pytest.param("会话-1", _hashed("会话-1"), id="non-ascii"),
+        pytest.param("run-1\r\nX-Injected: yes", _hashed("run-1\r\nX-Injected: yes"), id="cr-lf"),
+        # The limit is 256 characters.
+        pytest.param("x" * 257, _hashed("x" * 257), id="over-long"),
+    ],
+)
+async def test_session_id_that_cant_go_out_as_it_is(fake_model_server, runner, session_id, expected):
+    """A blank id is left out; any other id that can't be a header value goes as a hash of it."""
     fake_model_server.add_reply(text=_ANSWER)
 
-    result = await Runner.run_agent(_agent("chatgpt_login"), {"query": "Hi"}, session="会话-1")
+    result = await Runner.run_agent(_agent("chatgpt_login"), {"query": "Hi"}, session=session_id)
 
     assert result["output"] == _ANSWER
-    assert "session_id" not in fake_model_server.requests[-1].headers
+    headers = fake_model_server.requests[-1].headers
+    assert headers.get("session_id") == expected
+    assert headers.get("x-client-request-id") == expected
 
 
 @pytest.mark.asyncio

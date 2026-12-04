@@ -185,6 +185,9 @@ _IMAGE_INPUT_UNSUPPORTED_ERROR_PATTERNS = (
 )
 
 
+_SESSION_HEADER_MAX_LENGTH = 256
+
+
 def _responses_session_kwargs(llm: Any, session: Any, context_session_id: Any) -> dict[str, str]:
     """``session_id`` for a model call in Responses mode, so the provider can reuse its prompt cache.
 
@@ -192,15 +195,20 @@ def _responses_session_kwargs(llm: Any, session: Any, context_session_id: Any) -
     (all members of a team share one session). Without a session it is the context's session id.
     The client sends it as the ``session_id`` header only to OpenAI's own hosts and the ChatGPT
     login. Chat clients get nothing, because there a ``session_id`` turns on KV-cache affinity
-    hints. An id that can't be an HTTP header value (non-ASCII or control characters) is left out.
+    hints. The id is stripped, and a blank id is left out. An id that can't go out as it is
+    (non-ASCII or control characters, or more than 256 characters) goes as a short hash of it,
+    so the same id always gives the same header.
     """
     config = getattr(llm, "model_client_config", None)
     if not isinstance(config, ModelClientConfig) or not uses_responses_api(config):
         return {}
     session_id = resolve_session_lineage(session)[0] or context_session_id
-    if isinstance(session_id, str) and session_id and session_id.isascii() and session_id.isprintable():
-        return {"session_id": session_id}
-    return {}
+    if not isinstance(session_id, str) or not session_id.strip():
+        return {}
+    session_id = session_id.strip()
+    if not (session_id.isascii() and session_id.isprintable() and len(session_id) <= _SESSION_HEADER_MAX_LENGTH):
+        session_id = "sha256-" + hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:32]
+    return {"session_id": session_id}
 
 
 def _summarize_tool_call(tc: Any) -> str:
