@@ -31,6 +31,8 @@ from openjiuwen.core.foundation.llm.schema.config import (
 
 
 UNSET_REASONING = object()
+# Logged when an old thinking switch overrides a reasoning config.
+REASONING_CONFIG_IGNORED = "reasoning config ignored because explicit legacy reasoning controls are already set"
 
 _NEW_REASONING_KEYS = {"mode", "effort", "budget_tokens"}
 _LEGACY_REASONING_TOP_LEVEL_FIELDS = {
@@ -341,9 +343,7 @@ def resolve_reasoning_plan(
 
     legacy_values = dict(explicit_kwargs) if has_explicit_reasoning else current_values
     if _has_legacy_reasoning_controls(legacy_values):
-        return ReasoningPlan(
-            warnings=["reasoning config ignored because explicit legacy reasoning controls are already set"]
-        )
+        return ReasoningPlan(warnings=[REASONING_CONFIG_IGNORED])
 
     if protocol == LLMApiMode.AnthropicMessages.value:
         return _anthropic_reasoning_plan(
@@ -352,7 +352,7 @@ def resolve_reasoning_plan(
             model=model,
         )
     if protocol == LLMApiMode.Responses.value:
-        return _openai_responses_reasoning_plan(reasoning)
+        return _openai_responses_reasoning_plan(reasoning, provider=provider, model=model)
     return _openai_chat_reasoning_plan(
         provider=provider,
         model=model,
@@ -409,9 +409,13 @@ def _standard_anthropic_reasoning_plan(reasoning: ReasoningConfig) -> ReasoningP
     return ReasoningPlan(sdk_params=sdk_params)
 
 
-def _openai_responses_reasoning_plan(reasoning: ReasoningConfig) -> ReasoningPlan:
-    if reasoning.mode == "disabled":
-        return ReasoningPlan(sdk_params={"reasoning": None})
+def _openai_responses_reasoning_plan(reasoning: ReasoningConfig, *, provider: str, model: str) -> ReasoningPlan:
+    if reasoning.mode == "disabled" or _is_disabled_reasoning_effort(reasoning.effort):
+        # A model the capability table lists without "off" always thinks, so it gets no reasoning.
+        profile = find_reasoning_profile(provider, model)
+        if profile is not None and "off" not in profile.capability.options:
+            return ReasoningPlan(sdk_params={"reasoning": None})
+        return ReasoningPlan(sdk_params={"reasoning": {"effort": "none"}})
     payload: dict[str, Any] = {}
     if reasoning.effort:
         payload["effort"] = reasoning.effort
