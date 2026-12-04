@@ -63,6 +63,7 @@ from openjiuwen.core.foundation.llm import (
     ToolMessage,
     UserMessage,
 )
+from openjiuwen.core.foundation.llm.model_clients import uses_responses_api
 from openjiuwen.core.foundation.llm.schema.config import (
     ModelClientConfig,
     ModelRequestConfig,
@@ -73,6 +74,7 @@ from openjiuwen.core.foundation.tool import ToolInfo
 from openjiuwen.core.kv_cache.kv_cache_config import KVCacheAffinityConfig
 from openjiuwen.core.kv_cache.kv_cache_metadata import (
     KV_CACHE_AFFINITY_PARENT_SESSION_ID_ENV,
+    resolve_session_lineage,
 )
 from openjiuwen.core.session import with_session
 from openjiuwen.core.session.agent import Session, create_agent_session
@@ -181,6 +183,24 @@ _IMAGE_INPUT_UNSUPPORTED_ERROR_PATTERNS = (
     "unsupported image",
     "vision is not supported",
 )
+
+
+def _responses_session_kwargs(llm: Any, session: Any, context_session_id: Any) -> dict[str, str]:
+    """``session_id`` for a model call in Responses mode, so the provider can reuse its prompt cache.
+
+    The id is the session's cache identity: the session's own id, or a team member's own id
+    (all members of a team share one session). Without a session it is the context's session id.
+    The client sends it as the ``session_id`` header only to OpenAI's own hosts and the ChatGPT
+    login. Chat clients get nothing, because there a ``session_id`` turns on KV-cache affinity
+    hints. An id that can't be an HTTP header value (non-ASCII or control characters) is left out.
+    """
+    config = getattr(llm, "model_client_config", None)
+    if not isinstance(config, ModelClientConfig) or not uses_responses_api(config):
+        return {}
+    session_id = resolve_session_lineage(session)[0] or context_session_id
+    if isinstance(session_id, str) and session_id and session_id.isascii() and session_id.isprintable():
+        return {"session_id": session_id}
+    return {}
 
 
 def _summarize_tool_call(tc: Any) -> str:
@@ -2109,6 +2129,7 @@ class ReActAgent(BaseAgent):
             parent_session_id=parent_session_id,
             turn_num=turn_num,
         )
+        extra_kwargs.update(_responses_session_kwargs(llm, session, ctx.context.session_id()))
 
         if self._config.llm_return_token_ids:
             extra_kwargs["return_token_ids"] = True

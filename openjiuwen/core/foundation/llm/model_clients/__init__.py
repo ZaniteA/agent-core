@@ -111,3 +111,16 @@ def create_model_client(client_config: ModelClientConfig, model_config: ModelReq
                       f" {supported_types}"
         )
     return client
+
+
+def uses_responses_api(client_config: ModelClientConfig) -> bool:
+    """Whether the built-in client that ``create_model_client`` picks for this config calls the Responses API.
+
+    That is the ChatGPT-login client, and the OpenAI client with ``api_mode="responses"``,
+    OpenAI-compatible providers such as OpenRouter included.
+    """
+    config = normalize_model_client_config(client_config)
+    provider = _implementation_provider(config)
+    if provider == ProviderType.OpenAIAccount.value:
+        return True
+    return provider == ProviderType.OpenAI.value and _uses_responses_api(config)
