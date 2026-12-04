@@ -274,6 +274,8 @@ Inherits `BaseModelClient`, calls the OpenAI Responses API (`POST {api_base}/res
 
 A stream that breaks before `response.completed` (cut off, dropped or garbled) fails with a `MODEL_CALL_FAILED` error caused by `ResponsesStreamInterruptedError` (`openjiuwen.core.foundation.llm.utils`, with `reason` and `partial`); `OpenAIAccountModelClient` does the same.
 
+Each reply keeps the output items the model returned in `metadata["responses_items"]`: on the message `invoke` returns, and in `stream` on the chunk of the closing event (`response.completed` or `response.incomplete`). The value holds `version`, `origin` (provider key, API host and requested model), `reasoning_tokens` and `items`. Reasoning items, encrypted content included, and other item types are kept whole; a message item keeps only `role`, `status` and `phase`, and a function-call item only `call_id`, `name` and `status`, since the text and arguments are on the message. Chat Completions requests never carry the value, the model logs leave it out, and traces show only the items' count and types. `OpenAIAccountModelClient` does the same.
+
 **Parameters**:
 
 * **model_config** (ModelRequestConfig): Model request parameters.
