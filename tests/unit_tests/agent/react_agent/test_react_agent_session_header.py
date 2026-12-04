@@ -82,28 +82,38 @@ def _team_member_session(agent: ReActAgent) -> Session:
     return session
 
 
+async def _run(agent: ReActAgent, session) -> dict:
+    return await Runner.run_agent(agent, {"query": "Hi"}, session=session)
+
+
+async def _run_streaming(agent: ReActAgent, session) -> dict:
+    chunks = [chunk async for chunk in Runner.run_agent_streaming(agent, {"query": "Hi"}, session=session)]
+    return next(chunk.payload for chunk in chunks if chunk.type == "answer")
+
+
 def _hashed(session_id: str) -> str:
     return "sha256-" + hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:32]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("route", "make_session", "expected"),
+    ("route", "make_session", "expected", "run"),
     [
-        pytest.param("api_key_responses", lambda agent: "run-1", "run-1", id="openai-host"),
-        pytest.param("chatgpt_login", lambda agent: "run-1", "run-1", id="chatgpt-login"),
+        pytest.param("api_key_responses", lambda agent: "run-1", "run-1", _run, id="openai-host"),
+        pytest.param("chatgpt_login", lambda agent: "run-1", "run-1", _run, id="chatgpt-login"),
+        pytest.param("chatgpt_login", lambda agent: "run-1", "run-1", _run_streaming, id="chatgpt-login-stream"),
         # Team members share the runtime session id; each sends its own cache id.
         pytest.param(
-            "chatgpt_login", _team_member_session, team_member_cache_identity("run-1", "team-1", "writer"),
+            "chatgpt_login", _team_member_session, team_member_cache_identity("run-1", "team-1", "writer"), _run,
             id="team-member",
         ),
     ],
 )
-async def test_responses_run_sends_its_session_id(fake_model_server, runner, route, make_session, expected):
+async def test_responses_run_sends_its_session_id(fake_model_server, runner, route, make_session, expected, run):
     fake_model_server.add_reply(text=_ANSWER)
 
     agent = _agent(route)
-    result = await Runner.run_agent(agent, {"query": "Hi"}, session=make_session(agent))
+    result = await run(agent, make_session(agent))
 
     assert result["output"] == _ANSWER
     headers = fake_model_server.requests[-1].headers
