@@ -1265,7 +1265,7 @@ def test_always_on_profile_ignores_an_invalid_disable_request() -> None:
             api_base="https://openrouter.ai/api/v1",
         ),
         ModelRequestConfig(
-            model="moonshotai/kimi-k3",
+            model="qwen/qwen3.8-max",
             reasoning=ReasoningConfig(mode="disabled"),
         ),
     )
