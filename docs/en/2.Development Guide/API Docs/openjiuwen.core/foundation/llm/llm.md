@@ -274,21 +274,7 @@ Inherits `BaseModelClient`, calls the OpenAI Responses API (`POST {api_base}/res
 
 A stream that breaks before `response.completed` (cut off, dropped or garbled) fails with a `MODEL_CALL_FAILED` error caused by `ResponsesStreamInterruptedError` (`openjiuwen.core.foundation.llm.utils`, with `reason` and `partial`); `OpenAIAccountModelClient` does the same.
 
-Each reply keeps the output items the model returned in `metadata["responses_items"]`: on the message `invoke` returns, and in `stream` on the chunk of the closing event (`response.completed` or `response.incomplete`). For example:
-
-```python
-{
-    "version": 1,
-    "origin": {"provider": "openai", "host": "api.openai.com", "model": "gpt-5.4"},
-    "reasoning_tokens": 812,
-    "items": [
-        {"type": "reasoning", "id": "rs_1", "summary": [...], "encrypted_content": "..."},
-        {"type": "function_call", "call_id": "call_1", "name": "search", "status": "completed"},
-    ],
-}
-```
-
-`origin` names the provider key, the API host and the requested model. Reasoning items, encrypted content included, and item types agent-core doesn't read are kept whole. A message item keeps `role`, `status` and `phase`, and a function-call item keeps `call_id`, `name` and `status`: the text and the arguments are already on the message. The value is plain JSON, so sessions and checkpoints store it with the message. A Chat Completions request never carries the key, the model logs leave it out, and exported trajectories and `tracer_agent` trace frames show only the items' count and types. `OpenAIAccountModelClient` does the same.
+Each reply keeps the output items the model returned in `metadata["responses_items"]`: on the message `invoke` returns, and in `stream` on the chunk of the closing event (`response.completed` or `response.incomplete`). The value holds `version`, `origin` (provider key, API host and requested model), `reasoning_tokens` and `items`. Reasoning items, encrypted content included, and other item types are kept whole; a message item keeps only `role`, `status` and `phase`, and a function-call item only `call_id`, `name` and `status`, since the text and arguments are on the message. Chat Completions requests never carry the value, the model logs leave it out, and traces show only the items' count and types. `OpenAIAccountModelClient` does the same.
 
 **Parameters**:
 
@@ -347,7 +333,6 @@ Client configuration data class.
 * **max_retries** (int): Maximum retry count. Default value: `3`.
 * **verify_ssl** (bool): Whether to verify SSL certificate. Default value: `True`.
 * **ssl_cert** (str, optional): SSL certificate path. Required when `verify_ssl` is `True`. Default value: `None`.
-* **extensions** (LLMExtensionsConfig): Per-feature settings, such as `kv_cache`. Unknown keys are ignored, except in `extensions.responses`, the block for per-model switches of Responses mode (`api_mode="responses"`): it refuses a key it doesn't know when the config is built (`pydantic.ValidationError`), so a misspelt switch can't be ignored silently. A config that sets a switch only a newer agent-core knows fails the same way. An empty block (`responses:` with nothing under it in YAML) sets no switch. No switch is defined yet; each arrives with the feature it controls.
 
 ---
 
