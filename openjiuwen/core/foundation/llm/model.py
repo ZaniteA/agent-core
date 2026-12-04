@@ -350,7 +350,11 @@ class Model:
                             error_msg=f"LLM stream timeout: {error_detail}"
                         ) from exc
 
-                    chunk_count += 1
+                    # Typed updates alone (a caller asked for them) are no model output: they are
+                    # passed on, but not counted, and the completed message is the same without them.
+                    updates_only = isinstance(chunk, AssistantMessageChunk) and chunk.carries_only_stream_events()
+                    if not updates_only:
+                        chunk_count += 1
                     waited_since_progress += time.monotonic() - wait_started_at
                     # Anything other than a message chunk (e.g. a transformed
                     # callback result) cannot be inspected, so it counts as
@@ -361,7 +365,7 @@ class Model:
                     # A client (or an LLM_STREAM_OUTPUT transform callback ahead
                     # of this frame) may yield something other than a message
                     # chunk; only real chunks accumulate into the completion.
-                    if isinstance(chunk, AssistantMessageChunk):
+                    if isinstance(chunk, AssistantMessageChunk) and not updates_only:
                         accumulated_chunk = (
                             accumulated_chunk + chunk
                             if accumulated_chunk is not None
