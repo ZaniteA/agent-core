@@ -123,4 +123,4 @@ def uses_responses_api(client_config: ModelClientConfig) -> bool:
     provider = _implementation_provider(config)
     if provider == ProviderType.OpenAIAccount.value:
         return True
-    return provider == ProviderType.OpenAI.value and _uses_responses_api(config)
+    return provider == ProviderType.OpenAI.value and _value(config.api_mode) == LLMApiMode.Responses.value
