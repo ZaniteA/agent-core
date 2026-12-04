@@ -216,6 +216,7 @@ class Model:
             model: str = None,
             output_parser: Optional[BaseOutputParser] = None,
             timeout: float = None,
+            stream_events: bool = False,
             **kwargs
     ) -> AsyncIterator[AssistantMessageChunk]:
         """Asynchronous streaming LLM invocation
@@ -230,6 +231,10 @@ class Model:
             :param top_p:
             :param max_tokens:
             :param timeout:
+            :param stream_events: When True, chunks also carry typed updates
+                (``AssistantMessageChunk.stream_events``), and chunks with only updates come
+                too. OpenAI Responses API mode only; other clients ignore it with a warning.
+                Never sent to the provider.
             **kwargs: Other parameters
 
         Yields:
@@ -256,6 +261,8 @@ class Model:
             accumulated_chunk: AssistantMessageChunk | None = None
             stream_iterable = None
             stream_iterator = None
+            if stream_events and self._gives_stream_events():
+                kwargs["stream_events"] = True
             try:
                 stream_iterable = self._client.stream(
                     messages=messages,
@@ -383,6 +390,19 @@ class Model:
                 model_config=self.model_config,
                 model_client_config=self.model_client_config,
             )
+
+    def _gives_stream_events(self) -> bool:
+        """Whether the client gives typed stream updates; logs one warning per model when it doesn't."""
+        supports = getattr(self._client, "supports_stream_events", None)
+        if callable(supports) and supports():
+            return True
+        if not getattr(self, "_stream_events_warned", False):
+            self._stream_events_warned = True
+            llm_logger.warning(
+                "stream_events=True is ignored: %s gives typed stream updates only in OpenAI Responses API mode.",
+                type(self._client).__name__,
+            )
+        return False
 
     def supports_kv_cache_affinity(self) -> bool:
         """Whether underlying client supports Ascend KV cache affinity actions."""

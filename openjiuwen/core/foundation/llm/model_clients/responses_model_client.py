@@ -188,6 +188,10 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         if closed:
             llm_logger.info("Closed %s Responses HTTP client(s) for removed/updated model config", closed)
 
+    def supports_stream_events(self) -> bool:
+        """Always True: the Responses stream gives typed updates (``Model.stream(stream_events=True)``)."""
+        return True
+
     def supports_kv_cache_affinity(self) -> bool:
         """Always False: the KV-cache affinity gateway speaks Chat Completions only.
 
@@ -411,6 +415,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
             timeout: Optional[float],
             session_id: Optional[str],
             extra_headers: dict[str, str],
+            stream_events: bool = False,
     ) -> AsyncIterator[AssistantMessageChunk]:
         """Send the request body and yield the reply's chunks as they arrive."""
         transport = self._make_responses_transport(timeout=timeout)
@@ -422,6 +427,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
                 session_id=session_id,
                 extra_headers=extra_headers,
                 reply_origin=self._reply_origin(body),
+                stream_events=stream_events,
             )) as chunks:
                 async for chunk in chunks:
                     yield chunk
@@ -555,10 +561,14 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
             timeout: Optional[float] = None,
             **kwargs
     ) -> AsyncIterator[AssistantMessageChunk]:
-        """Call the Responses endpoint and yield the reply as it streams."""
+        """Call the Responses endpoint and yield the reply as it streams.
+
+        ``stream_events=True`` (a keyword) adds typed updates to the chunks; it is never sent.
+        """
         tracer_record_data = kwargs.pop("tracer_record_data", None)
         request_custom_headers = kwargs.pop("custom_headers", None)
         session_id = kwargs.pop("session_id", None)
+        stream_events = bool(kwargs.pop("stream_events", False))
         kwargs.pop("request_purpose", None)
         kwargs.pop("context_operation_id", None)
 
@@ -599,8 +609,13 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
                 timeout=timeout,
                 session_id=session_id if self._forward_session_headers() else None,
                 extra_headers=request_headers,
+                stream_events=stream_events,
             )) as chunks:
                 async for chunk in chunks:
+                    if chunk.carries_only_stream_events():
+                        # Updates alone are no reply data: nothing was received, parsed or merged.
+                        yield chunk
+                        continue
                     await trigger(
                         LLMCallEvents.LLM_RESPONSE_RECEIVED,
                         model_name=body.get("model"),

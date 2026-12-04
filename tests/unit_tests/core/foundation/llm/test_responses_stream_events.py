@@ -1,0 +1,346 @@
+# coding: utf-8
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+"""Typed stream updates from the Responses API, for callers that ask.
+
+The streams in ``stream_fixtures/`` were captured from real providers. They
+and the hand-written streams below are replayed through the public ``Model``
+entry point and the real Responses client, so the stream reading, the
+hand-off and the callbacks all run.
+
+``chunks_without_updates.json`` saves what ``Model.stream`` and
+``Model.invoke`` gave for each captured stream before typed updates existed.
+A caller who does not ask for updates must keep getting exactly that. To
+update it after an intended change to the chunks, run::
+
+    OPENJIUWEN_UPDATE_SAVED_CHUNKS=1 python -m pytest <this file>
+
+then review the diff line by line before committing.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Optional
+from unittest.mock import MagicMock
+
+import httpx
+import pytest
+
+from openjiuwen.core.common.exception.errors import BaseError
+from openjiuwen.core.foundation.llm import (
+    Model,
+    ModelClientConfig,
+    ModelRequestConfig,
+    ModelStreamEventKind,
+    OpenAIModelClient,
+)
+from openjiuwen.core.foundation.llm.model_clients.openai_account_model_client import DEFAULT_OPENAI_ACCOUNT_BASE_URL
+from openjiuwen.core.foundation.llm.utils.responses_transport import OpenAIAccountResponsesTransport
+from tests.unit_tests.fixtures.fake_llm_servers import (  # noqa: F401  (fake_model_server is a pytest fixture)
+    StreamFault,
+    fake_model_server,
+    faulty_stream,
+)
+
+_MODEL = "gpt-5.6-luna"
+_API_BASE = "https://api.example.test/v1"
+_FIXTURES = Path(__file__).parent / "stream_fixtures"
+_SAVED_CHUNKS = _FIXTURES / "chunks_without_updates.json"
+_UPDATE = os.getenv("OPENJIUWEN_UPDATE_SAVED_CHUNKS") == "1"
+# Captured streams: two native OpenAI ones (``event:`` lines, ``response.metadata``,
+# no ``[DONE]``) and four OpenRouter ones (data lines only, keep-alive comments,
+# ``[DONE]``, temporary item ids).
+_CAPTURED = (
+    "openai-summary-reasoning",
+    "openai-two-calls",
+    "openrouter-incomplete-in-reasoning",
+    "openrouter-keepalive-two-calls",
+    "openrouter-reasoning-text-message-two-calls",
+    "openrouter-sealed-reasoning-no-deltas",
+)
+
+_CREATED = {"type": "response.created", "response": {"id": "resp_1", "model": _MODEL, "status": "in_progress"}}
+_COMPLETED = {"type": "response.completed", "response": {"id": "resp_1", "status": "completed"}}
+_ANSWER = {
+    "type": "message",
+    "id": "msg_1",
+    "role": "assistant",
+    "status": "completed",
+    "content": [{"type": "output_text", "text": "Sunny in Paris.", "annotations": []}],
+}
+_CALL = {
+    "type": "function_call",
+    "id": "fc_1",
+    "call_id": "call_1",
+    "name": "get_weather",
+    "arguments": '{"city": "Paris"}',
+    "status": "completed",
+}
+# Qwen's own endpoint sends no text or argument deltas: each item arrives whole at its done event.
+_WHOLE_ITEMS_AT_DONE = [
+    _CREATED,
+    {"type": "response.output_item.added", "output_index": 0, "item": {**_ANSWER, "content": []}},
+    {"type": "response.output_item.done", "output_index": 0, "item": _ANSWER},
+    {"type": "response.output_item.added", "output_index": 1, "item": {**_CALL, "arguments": ""}},
+    {"type": "response.output_item.done", "output_index": 1, "item": _CALL},
+    {"type": "response.completed", "response": {"id": "resp_1", "status": "completed", "output": [_ANSWER, _CALL]}},
+]
+# The tool call comes only in the closing event's list.
+_CALL_ONLY_IN_CLOSING_LIST = [
+    _CREATED,
+    {"type": "response.output_item.added", "output_index": 0, "item": {**_ANSWER, "content": []}},
+    {"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0, "delta": "Sunny in Paris."},
+    {"type": "response.output_item.done", "output_index": 0, "item": _ANSWER},
+    {"type": "response.completed", "response": {"id": "resp_1", "status": "completed", "output": [_ANSWER, _CALL]}},
+]
+_SEARCH = {"type": "web_search_call", "id": "ws_1", "status": "completed", "action": {"type": "search"}}
+_HOSTED_WEB_SEARCH = [
+    _CREATED,
+    {"type": "response.output_item.added", "output_index": 0, "item": {**_SEARCH, "status": "in_progress"}},
+    {"type": "response.web_search_call.in_progress", "output_index": 0, "item_id": "ws_1"},
+    {"type": "response.web_search_call.searching", "output_index": 0, "item_id": "ws_1"},
+    {"type": "response.web_search_call.completed", "output_index": 0, "item_id": "ws_1"},
+    {"type": "response.output_item.done", "output_index": 0, "item": _SEARCH},
+    {"type": "response.output_item.added", "output_index": 1, "item": {**_ANSWER, "content": []}},
+    {"type": "response.content_part.added", "item_id": "msg_1", "output_index": 1, "content_index": 0},
+    {"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 1, "delta": "Sunny in Paris."},
+    {"type": "response.output_text.annotation.added", "item_id": "msg_1", "output_index": 1, "annotation_index": 0},
+    {"type": "response.output_text.done", "item_id": "msg_1", "output_index": 1, "text": "Sunny in Paris."},
+    {"type": "response.content_part.done", "item_id": "msg_1", "output_index": 1, "content_index": 0},
+    {"type": "response.output_item.done", "output_index": 1, "item": _ANSWER},
+    _COMPLETED,
+]
+# A tool call left open: its arguments have only started.
+_OPEN_CALL = [
+    _CREATED,
+    {"type": "response.output_item.added", "output_index": 0, "item": {**_CALL, "arguments": "", "status": ""}},
+    {"type": "response.function_call_arguments.delta", "item_id": "fc_1", "output_index": 0, "delta": '{"city":'},
+]
+_FAILED = {
+    "type": "response.failed",
+    "response": {"id": "resp_1", "status": "failed", "error": {"code": "server_error", "message": "The model failed."}},
+}
+_ERROR = {"type": "error", "code": "rate_limit_exceeded", "message": "Too many requests."}
+_CANCELLED = {"type": "response.cancelled", "response": {"id": "resp_1", "status": "cancelled"}}
+
+
+class _FakeOpenAIAccountAuthManager:
+    """Stands in for the ChatGPT-login token store."""
+
+    def resolve_access_token(self, *, force_refresh: bool = False) -> str:
+        return "fake-access-token"
+
+
+def _blocks(events: list[dict]) -> list[bytes]:
+    """One SSE block per event, as OpenAI's own endpoint writes them."""
+    return [f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode() for event in events]
+
+
+def _captured(name: str) -> list[bytes]:
+    return [(_FIXTURES / f"{name}.sse").read_bytes()]
+
+
+def _replaying_model(blocks: list[bytes], fault: Optional[StreamFault] = None) -> Model:
+    """A ``Model`` on the API-key Responses client that answers every request with ``blocks``."""
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=faulty_stream(blocks, fault))
+
+    model = Model(
+        ModelClientConfig(
+            client_provider="OpenAI",
+            api_key="sk-test-key",
+            api_base=_API_BASE,
+            api_mode="responses",
+            verify_ssl=False,
+        ),
+        ModelRequestConfig(model=_MODEL),
+    )
+    model._client._make_responses_transport = lambda **_: OpenAIAccountResponsesTransport(
+        transport=httpx.MockTransport(handler)
+    )
+    return model
+
+
+def _assert_in_order(updates: list) -> None:
+    """The response starts first and ends last; each item starts, gets its deltas, and is done."""
+    kinds = [update.kind for update in updates]
+    assert kinds[0] == ModelStreamEventKind.RESPONSE_STARTED
+    assert kinds[-1] == ModelStreamEventKind.RESPONSE_DONE
+    open_items, done_items = set(), set()
+    for update in updates[1:-1]:
+        item = (update.item_id, update.output_index)
+        if update.kind == ModelStreamEventKind.ITEM_STARTED:
+            assert item not in open_items | done_items, update
+            open_items.add(item)
+        elif update.kind == ModelStreamEventKind.ITEM_DONE:
+            assert item in open_items, update
+            open_items.remove(item)
+            done_items.add(item)
+        elif update.kind != ModelStreamEventKind.PROVIDER_EVENT:
+            assert item in open_items, update
+    assert not open_items, "every started item is done"
+
+
+def _joined(updates: list, kind: ModelStreamEventKind) -> str:
+    return "".join(update.delta for update in updates if update.kind == kind)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "blocks, provider_event_types",
+    [
+        pytest.param(_captured("openai-summary-reasoning"), {"response.metadata"}, id="openai-summary-reasoning"),
+        pytest.param(_captured("openai-two-calls"), {"response.metadata"}, id="openai-two-calls"),
+        *(pytest.param(_captured(name), set(), id=name) for name in _CAPTURED if name.startswith("openrouter")),
+        pytest.param(_blocks(_WHOLE_ITEMS_AT_DONE), set(), id="whole-items-at-done"),
+        pytest.param(_blocks(_CALL_ONLY_IN_CLOSING_LIST), set(), id="call-only-in-closing-list"),
+        pytest.param(
+            _blocks(_HOSTED_WEB_SEARCH),
+            {
+                "response.web_search_call.in_progress",
+                "response.web_search_call.searching",
+                "response.web_search_call.completed",
+                "response.output_text.annotation.added",
+            },
+            id="hosted-web-search",
+        ),
+    ],
+)
+async def test_each_stream_style_gives_ordered_updates(blocks, provider_event_types):
+    model = _replaying_model(blocks)
+    plain = [chunk.model_dump_json() async for chunk in model.stream("Hello.")]
+
+    chunks = [chunk async for chunk in model.stream("Hello.", stream_events=True)]
+
+    # Asking changes no chunk: it adds chunks that hold only updates.
+    assert [chunk.model_dump_json() for chunk in chunks if not chunk.carries_only_stream_events()] == plain
+    updates = [update for chunk in chunks for update in chunk.stream_events]
+    _assert_in_order(updates)
+    # The updates rebuild the reply the chunks give.
+    merged = sum(chunks[1:], chunks[0])
+    assert _joined(updates, ModelStreamEventKind.TEXT_DELTA) == merged.content
+    assert _joined(updates, ModelStreamEventKind.REASONING_DELTA) == (merged.reasoning_content or "")
+    arguments = {}
+    for update in updates:
+        if update.kind == ModelStreamEventKind.ARGUMENTS_DELTA:
+            arguments[update.call_id] = arguments.get(update.call_id, "") + update.delta
+    assert arguments == {call.id: call.arguments for call in merged.tool_calls or ()}
+    # Events the reader doesn't interpret come as they are; known framing (parts, .done events) gives nothing.
+    assert {update.event_type for update in updates if update.event_type} == provider_event_types
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "events, fault, kind, status, reason",
+    [
+        pytest.param(
+            _OPEN_CALL + [_COMPLETED], StreamFault.cut(after=3),
+            ModelStreamEventKind.STREAM_INTERRUPTED, None, "connection_lost", id="cut-while-arguments-are-written",
+        ),
+        pytest.param(
+            _OPEN_CALL + [_COMPLETED], StreamFault.no_closing_event(),
+            ModelStreamEventKind.STREAM_INTERRUPTED, None, "missing_closing_event", id="no-closing-event",
+        ),
+        pytest.param(
+            _OPEN_CALL + [_COMPLETED], StreamFault.garbled_line(after=3),
+            ModelStreamEventKind.STREAM_INTERRUPTED, None, "garbled_event", id="garbled-line",
+        ),
+        pytest.param(
+            _OPEN_CALL + [_FAILED], None,
+            ModelStreamEventKind.RESPONSE_FAILED, "failed", None, id="response-failed",
+        ),
+        pytest.param(
+            _OPEN_CALL + [_ERROR], None,
+            ModelStreamEventKind.RESPONSE_FAILED, "failed", None, id="error-event",
+        ),
+        pytest.param(
+            _OPEN_CALL + [_CANCELLED], None,
+            ModelStreamEventKind.RESPONSE_FAILED, "cancelled", "cancelled", id="response-cancelled",
+        ),
+    ],
+)
+async def test_a_broken_or_failed_stream_ends_with_its_update(events, fault, kind, status, reason):
+    model = _replaying_model(_blocks(events), fault)
+    chunks = []
+
+    with pytest.raises(BaseError) as raised:
+        async for chunk in model.stream("Hello.", stream_events=True):
+            chunks.append(chunk)
+
+    # The update comes last, alone in its chunk, just before the error, and names the call left open.
+    assert chunks[-1].carries_only_stream_events()
+    (update,) = chunks[-1].stream_events
+    assert (update.kind, update.status, update.reason) == (kind, status, reason)
+    assert update.message == str(raised.value.__cause__)
+    assert update.open_item_ids == ("fc_1",)
+    earlier = [earlier.kind for chunk in chunks[:-1] for earlier in chunk.stream_events]
+    assert earlier == [
+        ModelStreamEventKind.RESPONSE_STARTED,
+        ModelStreamEventKind.ITEM_STARTED,
+        ModelStreamEventKind.ARGUMENTS_DELTA,
+    ]
+
+
+def _streamer(setup: str):
+    """What the caller streams from: a ``Model``, or the deprecated hand-off of ``OpenAIModelClient`` itself."""
+    responses = {"api_key": "sk-test-key", "api_base": _API_BASE, "api_mode": "responses", "verify_ssl": False}
+    if setup == "openai_client_hand_off":
+        return OpenAIModelClient(
+            ModelRequestConfig(model=_MODEL), ModelClientConfig(client_provider="OpenAI", **responses)
+        )
+    configs = {
+        "api_key_responses": ModelClientConfig(client_provider="OpenAI", **responses),
+        "chatgpt_login": ModelClientConfig(
+            client_provider="OpenAIAccount",
+            api_key="",
+            api_base=DEFAULT_OPENAI_ACCOUNT_BASE_URL,
+            verify_ssl=False,
+            openai_account_auth_manager=_FakeOpenAIAccountAuthManager(),
+        ),
+        "chat": ModelClientConfig(
+            client_provider="OpenAI", api_key="sk-test-key", api_base=_API_BASE, verify_ssl=False
+        ),
+    }
+    return Model(configs[setup], ModelRequestConfig(model=_MODEL))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setup", ["api_key_responses", "chatgpt_login", "openai_client_hand_off", "chat"])
+async def test_stream_events_reach_no_request_body(fake_model_server, monkeypatch, setup):
+    model_logger = MagicMock()
+    monkeypatch.setattr("openjiuwen.core.foundation.llm.model.llm_logger", model_logger)
+    streamer = _streamer(setup)
+
+    chunks = [chunk for _ in range(2) async for chunk in streamer.stream("Hello.", stream_events=True)]
+
+    assert len(fake_model_server.requests) == 2
+    assert all("stream_events" not in json.dumps(request.body) for request in fake_model_server.requests)
+    # Responses clients give updates; Chat ignores the option and says so once per model.
+    assert any(chunk.stream_events for chunk in chunks) == (setup != "chat")
+    warnings = [call for call in model_logger.warning.call_args_list if "stream_events" in str(call)]
+    assert len(warnings) == (1 if setup == "chat" else 0)
+
+
+@pytest.mark.asyncio
+async def test_stream_without_updates_is_unchanged():
+    """A caller who does not ask gets the chunks and the ``invoke`` reply saved before updates existed."""
+    outputs = []
+    for name in _CAPTURED:
+        model = _replaying_model(_captured(name))
+        async for chunk in model.stream("Hello."):
+            outputs.append({"fixture": name, "call": "stream", "output": json.loads(chunk.model_dump_json())})
+        reply = await model.invoke("Hello.")
+        outputs.append({"fixture": name, "call": "invoke", "output": json.loads(reply.model_dump_json())})
+
+    if _UPDATE:
+        lines = ",\n".join(json.dumps(output, ensure_ascii=False) for output in outputs)
+        # One output per line and LF on every system, so the diff stays reviewable.
+        _SAVED_CHUNKS.write_text(f"[\n{lines}\n]\n", encoding="utf-8", newline="\n")
+    saved = json.loads(_SAVED_CHUNKS.read_text(encoding="utf-8"))
+    assert outputs == saved, (
+        f"The chunks differ from {_SAVED_CHUNKS.name}. If the change is intended, run with "
+        "OPENJIUWEN_UPDATE_SAVED_CHUNKS=1 and review the diff."
+    )
