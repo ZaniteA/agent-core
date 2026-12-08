@@ -35,7 +35,7 @@ class DeepAgentRail(AgentRail): ...
 | `SysOperationRail` | 文件系统护栏，注册文件系统工具（ReadFile、WriteFile、EditFile、Glob、Grep、ListDir） |
 | `ContextEngineeringRail` | 上下文工程护栏，在模型调用前动态调整上下文窗口 |
 | `HeartbeatRail` | 心跳护栏，周期性写入 HEARTBEAT.md 状态文件 |
-| `ProgressiveToolRail` | 渐进式工具护栏，根据需要动态暴露/隐藏工具，控制可见工具数量 |
+| `ProgressiveToolRail` | 渐进式工具护栏，根据需要动态暴露/隐藏工具，控制可见工具数量；`tool_search` 找到的工具经 `tool_call` 调用，`progressive_tool_discovered_exposure` 为 `direct`（或 `auto`）时按自身名称直接调用；`activate_tools(session, names)` 把隐藏工具加入单个运行中的任务 |
 | `TeamSkillCreateRail` | 团队技能创建护栏，自动检测多 Agent 协作模式并建议创建团队技能 |
 | `TeamSkillEvolutionRail` | 使用聚合 team trajectory 演进已有 team skill，并通过审批治理经验记录 |
 | `TeamSkillRail` | `TeamSkillEvolutionRail` 的兼容 alias，使用聚合 team trajectory 演进已有 team skill，并通过审批治理经验记录 |
