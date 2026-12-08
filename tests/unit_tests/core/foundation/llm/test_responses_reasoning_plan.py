@@ -221,7 +221,8 @@ def test_chatgpt_login_default_yields_to_an_off_switch():
         (_OPENAI_BASE, "gpt-5.5", _OFF),
         (_OPENAI_BASE, "gpt-5-mini", None),
         (_OPENAI_BASE, "gpt-6-astra", None),
-        ("https://open.bigmodel.cn/api/paas/v4", "glm-5.3", None),
+        # GLM's Responses base: its Chat base /api/paas/v4 is refused in Responses mode.
+        ("https://open.bigmodel.cn/api/v1", "glm-5.3", None),
         (_DASHSCOPE_BASE, "glm-5.3", None),
         (_OPENROUTER_BASE, "z-ai/glm-5.3", None),
         ("https://api.moonshot.cn/v1", "kimi-k3", None),

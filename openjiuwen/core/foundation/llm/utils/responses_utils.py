@@ -932,12 +932,28 @@ def raise_for_http_error(response: httpx.Response) -> None:
             detail = summarize_provider_error_text(text, status_code=response.status_code)
     if not detail:
         detail = "Responses request failed without an error body."
+    message = f"Error code: {response.status_code} - {detail}"
+    if response.status_code in (404, 405):
+        message += _responses_address_hint(response)
     # Same shape as the OpenAI SDK's errors in Chat Completions mode, so logs and
     # text-based classifiers see the HTTP status in both API modes.
     raise OpenAIAccountResponsesError(
-        f"Error code: {response.status_code} - {detail}",
+        message,
         status_code=response.status_code,
         body=payload,
+    )
+
+
+def _responses_address_hint(response: httpx.Response) -> str:
+    """A hint for a 404 or 405: the provider may serve no Responses API at this address."""
+    try:
+        address = f" ({response.request.url})"
+    except RuntimeError:  # A response built without its request.
+        address = ""
+    return (
+        f" A 404 or 405 can also mean that this address{address} has no Responses API. Check that "
+        "api_base is the provider's Responses base (requests go to api_base + /responses), or leave "
+        "api_mode unset to use Chat Completions."
     )
 
 
