@@ -150,7 +150,7 @@ class OpenAIAccountResponsesTransport:
         self._proxy = proxy
         self._max_retries = max(0, int(max_retries or 0))
         self._request_fallback = request_fallback or RequestParameterFallback(
-            "OpenAI", "OpenAI Responses", retry_without_stop=True,
+            "OpenAI", "OpenAI Responses", retry_without_stop=True, retry_without_tool_announcements=True,
         )
         self._client: Optional[httpx.AsyncClient] = None
         self._shared_clients = shared_clients

@@ -6,13 +6,21 @@ from __future__ import annotations
 
 import pytest
 
-from openjiuwen.core.foundation.llm import AssistantMessage, ModelClientConfig, ToolMessage, UserMessage
+from openjiuwen.core.foundation.llm import (
+    AssistantMessage,
+    Model,
+    ModelClientConfig,
+    ModelRequestConfig,
+    ToolMessage,
+    UserMessage,
+)
 from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
 from openjiuwen.core.foundation.llm.utils import responses_utils
 from openjiuwen.core.foundation.llm.utils.responses_items import saved_reply_items
 from openjiuwen.core.foundation.llm.utils.responses_plan import resolve_request_plan
 from openjiuwen.core.foundation.llm.utils.responses_tool_layout import tool_layout_note
 from openjiuwen.core.foundation.llm.utils.responses_utils import build_request_body
+from tests.unit_tests.fixtures.fake_llm_servers import fake_model_server  # noqa: F401  (a fixture)
 
 _MODEL = "gpt-5.6-luna"
 _CONFIG = ModelClientConfig(
@@ -154,3 +162,23 @@ def test_layout_resets_when_a_context_cut_drops_an_announcement(monkeypatch):
         "Responses request announces tools added mid-task: get_price",
     ]
     assert (_top(after_last_cut), _announced(after_last_cut)) == (["lookup_code"], [(3, ["get_price"])])
+
+
+@pytest.mark.asyncio
+async def test_refused_announcement_is_sent_again_with_the_tools_at_the_top(fake_model_server):
+    """A model that refuses the item gets the same tools at the end of the top-level list, then from the start."""
+    fake_model_server.add_error(400, "Invalid value: 'additional_tools'. Supported values are: 'message', ...")
+    model = Model(_CONFIG.model_copy(update={"verify_ssl": False}), ModelRequestConfig(model=_MODEL))
+    first = build_request_body(model=_MODEL, messages="Go.", tools=[LOOKUP], plan=_PLAN)
+    saved = saved_reply_items([], origin=_PLAN.origin, reasoning_tokens=0, tool_layout=tool_layout_note(first))
+    history = [UserMessage(content="Go."), AssistantMessage(content="Done.", metadata={"responses_items": saved})]
+
+    for _ in range(2):
+        await model.invoke(history, tools=[LOOKUP, PRICE])
+
+    sent = [request.body for request in fake_model_server.requests]
+    assert [(_top(body), _announced(body)) for body in sent] == [
+        (["lookup_code"], [(2, ["get_price"])]),  # refused
+        (["lookup_code", "get_price"], []),  # sent again
+        (["lookup_code", "get_price"], []),  # this model's next request
+    ]

@@ -13,6 +13,11 @@ from typing import Any, Optional
 from openjiuwen.core.common.logging import LogEventType, llm_logger
 from openjiuwen.core.foundation.llm.reasoning import reasoning_request_controls
 from openjiuwen.core.foundation.llm.request_context import is_disabled_thinking_fallback_allowed
+from openjiuwen.core.foundation.llm.utils.responses_tool_layout import (
+    ANNOUNCEMENT_TYPE,
+    is_announcement,
+    without_announcements,
+)
 
 
 _DISABLED_THINKING_TYPES = {"disabled"}
@@ -57,6 +62,7 @@ _MAX_STOP_CACHE_ENTRIES = 128
 _TOP_P_FIELD = re.compile(r"(?<![a-z0-9_])top_p(?![a-z0-9_])")
 _MAX_TOP_P_CACHE_ENTRIES = 128
 _MAX_TEMPERATURE_CACHE_ENTRIES = 128
+_MAX_TOOL_ANNOUNCEMENT_CACHE_ENTRIES = 128
 _TEMPERATURE_FIELD = re.compile(r"\btemperature\b")
 _UNSUPPORTED_TEMPERATURE = re.compile(
     r"\b(?:unsupported|unknown|unrecognized) (?:parameter|field)[:\s]+['\"`]?temperature\b"
@@ -81,7 +87,10 @@ class RequestParameterFallback:
     (OpenAI) reject the field while others (e.g. Qwen and DeepSeek via OpenRouter)
     honour it, so it is sent as configured and dropped only after a refusal.
     ``retry_without_temperature`` and ``retry_without_top_p`` do the same for a
-    refused ``temperature`` or ``top_p``.
+    refused ``temperature`` or ``top_p``. With ``retry_without_tool_announcements``, a
+    Responses request whose ``additional_tools`` items are refused is sent again with
+    their tools at the end of the top-level list, and that model's later requests are
+    sent that way from the start.
     """
 
     def __init__(
@@ -92,20 +101,29 @@ class RequestParameterFallback:
         retry_without_stop: bool = False,
         retry_without_temperature: bool = False,
         retry_without_top_p: bool = False,
+        retry_without_tool_announcements: bool = False,
     ) -> None:
         self._provider = provider
         self._api_label = api_label
         self._retry_without_stop = retry_without_stop
         self._retry_without_temperature = retry_without_temperature
         self._retry_without_top_p = retry_without_top_p
+        self._retry_without_tool_announcements = retry_without_tool_announcements
         self._models_rejecting_disabled_thinking: set[str] = set()
         self._models_rejecting_stop: OrderedDict[str, None] = OrderedDict()
         self._rejected_temperatures: OrderedDict[tuple[str, str], None] = OrderedDict()
         self._rejected_top_p: OrderedDict[tuple[str, str], None] = OrderedDict()
+        self._models_rejecting_tool_announcements: OrderedDict[str, None] = OrderedDict()
 
     def apply_cached(self, params: dict[str, Any]) -> dict[str, Any]:
         if self._retry_without_stop and "stop" in params and self._model_key(params) in self._models_rejecting_stop:
             params = self._without_stop(params)
+        if (
+            self._retry_without_tool_announcements
+            and self._has_tool_announcements(params)
+            and self._model_key(params) in self._models_rejecting_tool_announcements
+        ):
+            params = without_announcements(params)
         if (
             self._retry_without_top_p
             and self._has_field(params, "top_p")
@@ -131,7 +149,12 @@ class RequestParameterFallback:
     ) -> Any:
         scoped = is_disabled_thinking_fallback_allowed()
         retry_temperature = scoped or self._retry_without_temperature
-        if not retry_temperature and not self._retry_without_stop and not self._retry_without_top_p:
+        if (
+            not retry_temperature
+            and not self._retry_without_stop
+            and not self._retry_without_top_p
+            and not self._retry_without_tool_announcements
+        ):
             return await create(**params)
 
         request_params = self.apply_cached(params)
@@ -139,6 +162,7 @@ class RequestParameterFallback:
         rejected_temperature = None
         rejected_top_p = None
         rejected_stop = False
+        rejected_announcements = False
         # Each recovery removes the fields it matches, so it can run only once.
         while True:
             try:
@@ -148,6 +172,14 @@ class RequestParameterFallback:
                     request_params = self._without_stop(request_params)
                     rejected_stop = True
                     rejected_option = "stop"
+                elif (
+                    self._retry_without_tool_announcements
+                    and self._has_tool_announcements(request_params)
+                    and self._rejects_tool_announcements(exc)
+                ):
+                    request_params = without_announcements(request_params)
+                    rejected_announcements = True
+                    rejected_option = "tools announced mid-task (additional_tools)"
                 elif retry_temperature and self._rejects_temperature(exc):
                     if self._exception_status_code(exc) != 400 or not self._has_field(request_params, "temperature"):
                         raise exc
@@ -181,6 +213,10 @@ class RequestParameterFallback:
                     self._models_rejecting_stop[model_key] = None
                     if len(self._models_rejecting_stop) > _MAX_STOP_CACHE_ENTRIES:
                         self._models_rejecting_stop.popitem(last=False)
+                if rejected_announcements and model_key:
+                    self._models_rejecting_tool_announcements[model_key] = None
+                    if len(self._models_rejecting_tool_announcements) > _MAX_TOOL_ANNOUNCEMENT_CACHE_ENTRIES:
+                        self._models_rejecting_tool_announcements.popitem(last=False)
                 if rejected_temperature is not None:
                     self._rejected_temperatures[rejected_temperature] = None
                     if len(self._rejected_temperatures) > _MAX_TEMPERATURE_CACHE_ENTRIES:
@@ -200,6 +236,23 @@ class RequestParameterFallback:
     @classmethod
     def _rejects_stop(cls, exc: BaseException) -> bool:
         return cls._rejects_field(exc, "stop", _STOP_FIELD)
+
+    @staticmethod
+    def _has_tool_announcements(params: Mapping[str, Any]) -> bool:
+        inputs = params.get("input")
+        return isinstance(inputs, list) and any(is_announcement(item) for item in inputs)
+
+    @classmethod
+    def _rejects_tool_announcements(cls, exc: BaseException) -> bool:
+        """Whether ``exc`` is a client error that names the ``additional_tools`` item type.
+
+        Any such error counts, whatever its wording: the retry sends the same tools at the top,
+        so an error about a tool itself comes back from the retry and is raised then.
+        """
+        status_code = cls._exception_status_code(exc)
+        if status_code is None or not 400 <= status_code < 500 or status_code in _DISABLED_THINKING_NON_RETRY_STATUSES:
+            return False
+        return ANNOUNCEMENT_TYPE in cls._exception_text(exc).lower()
 
     @classmethod
     def _rejects_top_p(cls, exc: BaseException) -> bool:

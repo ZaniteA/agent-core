@@ -126,7 +126,10 @@ class OpenAIAccountModelClient(ResponsesModelClient):
         self._client_key = self._connection_key(model_client_config, self._auth_manager)
         self._transport_override = extra.get("openai_account_transport")
         self._request_fallback = RequestParameterFallback(
-            model_client_config.client_provider, "OpenAI Responses", retry_without_stop=True,
+            model_client_config.client_provider,
+            "OpenAI Responses",
+            retry_without_stop=True,
+            retry_without_tool_announcements=True,
         )
         # The transports ResponsesModelClient builds read the fallback under this name.
         self._responses_request_fallback = self._request_fallback
