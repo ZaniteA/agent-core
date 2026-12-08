@@ -257,6 +257,25 @@ provider packages `.agents/agent-docs/features/harness/F_07_third-party-harness-
     Built-in tools are never removed to resolve the clash: a CLI's own
     subagents and messaging are its business, and the team's teammates are a
     layer above them.
+13. **Model stream items follow the host's capability.** `native` and
+    `native_v2` list `MODEL_STREAM_OBSERVATION`; when the host declares it they
+    switch on the agent's `stream_model_events` (`native_v2` after
+    `agent.start`, which may rebuild the inner ReAct agent) and
+    `native/model_stream.py` turns each `llm_stream_event` frame back into a
+    `ModelStreamEvent` and then into item events. Function-call arguments go
+    out as `UPDATED {"arguments_delta"}` once a batch holds 1 KB or its first
+    delta is 200 ms old; the item's `COMPLETED` carries the whole arguments,
+    `call_id` and `name`. Every opened item is completed: by its own done
+    update, by the closing update (`interrupted` with the reason, `failed`,
+    `cancelled`), by a restart, or at the turn's end. Envelope item ids stay
+    unique within the turn (a reused provider id gets `#n`, kept in
+    `data["provider_item_id"]`). Without the capability the frames are
+    dropped, even when the agent owner turned the option on. An
+    `llm_stream_restart` frame always drops the partial answer from the turn
+    result and stays the `ProviderEvent` it was; with the capability the
+    harness first closes the open items and restates the kept text with a
+    SNAPSHOT. `HarnessIOAdapter` projects that provider event back to an
+    `llm_stream_restart` chunk.
 
 ## Change requirements
 
