@@ -408,9 +408,9 @@ async def test_camera_task_puts_the_picture_inside_its_call_output_on_openai(
 
 @pytest.mark.asyncio
 async def test_browser_screenshot_reaches_chat_as_text_today(fake_model_server, runner):
-    # Known gap, recorded as it is: the browser client turns the screenshot
-    # into a text placeholder, so the next Chat request carries no image. A
-    # later change makes screenshots reach vision models and updates this test.
+    # The browser client keeps the screenshot now, but this model doesn't say it
+    # takes images, so the next Chat request carries only the tool result's text
+    # placeholder and no image.
     client = BrowserMoveStdioClient(
         McpServerConfig(
             server_id="browser", server_name="browser", server_path="stdio://playwright", client_type="stdio",
@@ -436,7 +436,7 @@ async def test_browser_screenshot_reaches_chat_as_text_today(fake_model_server, 
         Runner.resource_mgr.remove_tool(card.id)
 
     last_request = fake_model_server.requests[-1].body
-    assert _conversation(last_request)[-1] == ("tool result", "call_1", "[binary content: image/png]")
+    assert _conversation(last_request)[-1] == ("tool result", "call_1", "[image content: image/png, 12 base64 chars]")
     assert not [item for item in _conversation(last_request) if item[1:2] == ("image",)]
 
 
