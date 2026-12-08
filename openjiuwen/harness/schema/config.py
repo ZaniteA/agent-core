@@ -256,6 +256,12 @@ class DeepAgentConfig:
             workspace, hot-reload snapshot, hosted confirmation).
         parallel_tool_calls: Whether or not tool calls are executed in parallel
             (True for parallel, False for sequential)
+        stream_model_events: Pass typed model stream updates on to stream callers
+            as ``llm_stream_event`` frames (OpenAI Responses API models only).
+            Off by default; copied to the inner ReAct agent.
+        interrupt_stream_on_steer: Stop a streaming model answer as soon as a
+            user instruction (steer) is waiting. Off by default; copied to the
+            inner ReAct agent.
     """
 
     model: Optional[Model] = None
@@ -337,6 +343,8 @@ class DeepAgentConfig:
     # construction retains its original argument order.
     subagent_registration_mode: Literal["legacy", "event"] = "legacy"
     event_subagent_configs: Optional[List["SubAgentConfig"]] = None
+    stream_model_events: bool = False
+    interrupt_stream_on_steer: bool = False
 
     def __post_init__(self) -> None:
         if self.tool_registration_mode not in ("legacy", "event"):
