@@ -126,7 +126,7 @@ Provider settings:
   4. the ChatGPT login's default `{effort: "medium", summary: "auto"}`, which gives way to an "off" switch.
   An explicit effort beats `thinking: {type: "enabled"}`.
 - **`max_tokens` beats `max_completion_tokens`** (call, then config), with one warning when both are set and differ.
-- **`top_logprobs` is tried, not translated,** although it is a Responses field: where it is accepted, trying costs nothing.
+- **`top_logprobs` is tried, like the Chat-only fields,** although Responses has a field of the same name: it goes out as given either way, and the retry after a refusal costs nothing where a provider accepts it.
 - **Memory and warnings are bounded.** The memories of refused fields and of refused `"none"` keep the latest 128 entries, and each dropped setting warns once per client. A name shorter than three letters (`n`) counts as refused only when the error names it in `param` or in quotes.
 
 Not chosen:
