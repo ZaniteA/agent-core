@@ -32,10 +32,10 @@ _THINKING_DISABLED_EXTRA_BODY = {
     "enable_thinking": False,
     "reasoning": {"enabled": False},
 }
-# Probe verdicts keyed by (api_base, model_name): one round-trip per endpoint
-# and model for the lifetime of the process.
-_probe_results: dict[tuple[str, str], bool] = {}
-_probe_tasks: dict[tuple[str, str], "asyncio.Task[None]"] = {}
+# Probe verdicts keyed by (api_base, model_name, api_mode): one round-trip per endpoint,
+# model and protocol for the lifetime of the process.
+_probe_results: dict[tuple[str, str, str], bool] = {}
+_probe_tasks: dict[tuple[str, str, str], "asyncio.Task[None]"] = {}
 _IMAGE_INPUT_UNSUPPORTED_ERROR_CODES = (
     "invalid_image_input",
     "image_input_unsupported",
@@ -157,15 +157,22 @@ def is_image_modality_rejection(exc: BaseException) -> bool:
     return False
 
 
-def probe_cache_key(llm) -> Optional[tuple[str, str]]:
-    """Return the (api_base, model_name) cache key for *llm*, if resolvable."""
+def probe_cache_key(llm) -> Optional[tuple[str, str, str]]:
+    """Return the (api_base, model_name, api_mode) cache key for *llm*, if resolvable.
+
+    The protocol is part of the key: an endpoint may take images in Chat mode and not in
+    Responses mode, or the other way round. ``api_mode`` is ``"chat"`` when the config leaves
+    it unset or names Chat Completions.
+    """
     client_config = getattr(llm, "model_client_config", None)
     model_config = getattr(llm, "model_config", None)
     model_name = str(getattr(model_config, "model_name", "") or "").strip()
     if not model_name:
         return None
     api_base = str(getattr(client_config, "api_base", "") or "").strip()
-    return api_base, model_name
+    api_mode = getattr(client_config, "api_mode", None)
+    api_mode = str(getattr(api_mode, "value", api_mode) or "").strip()
+    return api_base, model_name, api_mode if api_mode and api_mode != "chat_completions" else "chat"
 
 
 def get_cached_image_support(llm) -> Optional[bool]:
@@ -176,14 +183,14 @@ def get_cached_image_support(llm) -> Optional[bool]:
     return _probe_results.get(key)
 
 
-def set_cached_image_support(key: tuple[str, str], supported: bool) -> None:
+def set_cached_image_support(key: tuple[str, str, str], supported: bool) -> None:
     """Pre-populate the probe cache with a known verdict.
 
     Used when a model entry declares ``supports_vision`` explicitly in the
     configuration, so no round-trip probe is needed.
 
     Args:
-        key: The ``(api_base, model_name)`` cache key.
+        key: The ``(api_base, model_name, api_mode)`` cache key (see :func:`probe_cache_key`).
         supported: The declared verdict.
     """
     _probe_results[key] = supported
@@ -198,7 +205,7 @@ def reset_image_support_cache() -> None:
 
 
 def schedule_image_support_probe(llm) -> None:
-    """Probe *llm* in the background, at most once per (api_base, model_name).
+    """Probe *llm* in the background, at most once per (api_base, model_name, api_mode).
 
     The caller is not meant to wait for the result: until the verdict lands,
     read_file stays in metadata-only mode, and the next agent built on the same
@@ -231,7 +238,7 @@ def schedule_image_support_probe(llm) -> None:
     task.add_done_callback(lambda _task: _probe_tasks.pop(key, None))
 
 
-async def _probe_and_cache(llm, key: tuple[str, str]) -> None:
+async def _probe_and_cache(llm, key: tuple[str, str, str]) -> None:
     """Run one probe for *key* and cache a conclusive verdict."""
     # Cancellation needs no clause of its own: CancelledError derives from
     # BaseException, so the handler below never swallows it.
