@@ -27,7 +27,7 @@ from openjiuwen.core.foundation.llm.schema.config import LLMApiMode, ModelClient
 from openjiuwen.core.foundation.llm.schema.message import AssistantMessage, BaseMessage
 from openjiuwen.core.foundation.llm.schema.message_chunk import AssistantMessageChunk
 from openjiuwen.core.foundation.llm.utils.endpoint_profiles import resolve_responses_rules
-from openjiuwen.core.foundation.llm.utils.openai_urls import is_openai_api_host
+from openjiuwen.core.foundation.llm.utils.openai_urls import glm_responses_base_for, is_openai_api_host
 from openjiuwen.core.foundation.llm.utils.provider_error import format_provider_exception
 from openjiuwen.core.foundation.llm.utils.provider_utils import (
     merge_openai_request_headers,
@@ -172,6 +172,16 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
             raise build_error(
                 StatusCode.MODEL_SERVICE_CONFIG_ERROR,
                 error_msg=f"{type(self).__name__} needs api_mode='responses', not '{api_mode}'.",
+            )
+        glm_responses_base = glm_responses_base_for(self.model_client_config.api_base)
+        if glm_responses_base:
+            raise build_error(
+                StatusCode.MODEL_SERVICE_CONFIG_ERROR,
+                error_msg=(
+                    f"api_base '{self.model_client_config.api_base}' is GLM's Chat Completions address, which "
+                    f"has no Responses API. Use '{glm_responses_base}' as api_base in Responses mode, or leave "
+                    "api_mode unset to use Chat Completions."
+                ),
             )
 
     def _use_shared_client(self) -> bool:
