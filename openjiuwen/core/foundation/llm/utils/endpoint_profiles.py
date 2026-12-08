@@ -18,6 +18,23 @@ from openjiuwen.core.foundation.llm.schema.config import (
 from openjiuwen.core.foundation.llm.utils.openai_urls import is_openai_api_host
 
 
+class ImageLimits(BaseModel):
+    """What one kind of endpoint takes in a tool image; None means no limit.
+
+    Images over a limit are shrunk, or converted to PNG when their format isn't in ``formats``
+    (see ``image_fit``).
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    max_bytes: int | None = None
+    max_data_url_chars: int | None = None
+    max_side: int | None = None
+    min_side: int | None = None
+    max_aspect_ratio: float | None = None
+    formats: tuple[str, ...] = ("image/png", "image/jpeg")
+
+
 class ResponsesEndpointRules(BaseModel):
     """One row of the Responses rules table: what one kind of Responses endpoint accepts.
 
@@ -29,11 +46,29 @@ class ResponsesEndpointRules(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     name: str = "default"
+    # Whether a tool's images go inside its function_call_output, rather than in a user message after it.
+    tool_result_images: bool = False
+    # Limits tool images are fitted to; None sends them as they are.
+    image_limits: ImageLimits | None = None
+
+
+# Image limits per endpoint, from the providers' docs; a row that covers several hosts takes the strictest.
+_OPENAI_IMAGE_LIMITS = ImageLimits(max_data_url_chars=20_971_520)
+_OPENROUTER_IMAGE_LIMITS = ImageLimits(max_bytes=5_000_000, max_side=6000, min_side=11, max_aspect_ratio=200)
+_DEEPSEEK_IMAGE_LIMITS = ImageLimits(max_data_url_chars=32 * 1_048_576, max_side=8192)
+_MOONSHOT_IMAGE_LIMITS = ImageLimits(max_side=4096)
+_ZHIPU_IMAGE_LIMITS = ImageLimits(max_bytes=5_000_000, max_side=6000)
+_DASHSCOPE_IMAGE_LIMITS = ImageLimits(
+    max_data_url_chars=50 * 1_048_576, max_side=7680, min_side=11, max_aspect_ratio=200
+)
+_MINIMAX_IMAGE_LIMITS = ImageLimits(max_bytes=10 * 1_048_576, max_aspect_ratio=200)
 
 
 DEFAULT_RESPONSES_RULES = ResponsesEndpointRules()
 # The ChatGPT-login backend has no endpoint profile of its own.
-CHATGPT_RESPONSES_RULES = ResponsesEndpointRules(name="chatgpt")
+CHATGPT_RESPONSES_RULES = ResponsesEndpointRules(
+    name="chatgpt", tool_result_images=True, image_limits=_OPENAI_IMAGE_LIMITS
+)
 
 
 class EndpointProfile(BaseModel):
@@ -68,18 +103,52 @@ MESSAGE_TRANSFORMS: dict[str, Callable[[list[dict]], list[dict]]] = {
 
 
 ENDPOINT_PROFILES: dict[str, EndpointProfile] = {
-    "openai": EndpointProfile(name="openai", responses_rules=ResponsesEndpointRules(name="openai")),
+    "openai": EndpointProfile(
+        name="openai",
+        responses_rules=ResponsesEndpointRules(
+            name="openai", tool_result_images=True, image_limits=_OPENAI_IMAGE_LIMITS
+        ),
+    ),
     "openai_compatible": EndpointProfile(name="openai_compatible"),
-    "deepseek": EndpointProfile(name="deepseek", responses_rules=ResponsesEndpointRules(name="deepseek")),
-    "openrouter": EndpointProfile(name="openrouter", responses_rules=ResponsesEndpointRules(name="openrouter")),
+    "deepseek": EndpointProfile(
+        name="deepseek",
+        responses_rules=ResponsesEndpointRules(
+            name="deepseek", tool_result_images=True, image_limits=_DEEPSEEK_IMAGE_LIMITS
+        ),
+    ),
+    "openrouter": EndpointProfile(
+        name="openrouter",
+        responses_rules=ResponsesEndpointRules(
+            name="openrouter", tool_result_images=True, image_limits=_OPENROUTER_IMAGE_LIMITS
+        ),
+    ),
     "siliconflow": EndpointProfile(name="siliconflow"),
-    "dashscope": EndpointProfile(name="dashscope", responses_rules=ResponsesEndpointRules(name="dashscope")),
-    "moonshot": EndpointProfile(name="moonshot", responses_rules=ResponsesEndpointRules(name="moonshot")),
-    "minimax": EndpointProfile(name="minimax"),
+    "dashscope": EndpointProfile(
+        name="dashscope",
+        responses_rules=ResponsesEndpointRules(
+            name="dashscope", tool_result_images=True, image_limits=_DASHSCOPE_IMAGE_LIMITS
+        ),
+    ),
+    "moonshot": EndpointProfile(
+        name="moonshot",
+        responses_rules=ResponsesEndpointRules(
+            name="moonshot", tool_result_images=True, image_limits=_MOONSHOT_IMAGE_LIMITS
+        ),
+    ),
+    "minimax": EndpointProfile(
+        name="minimax",
+        responses_rules=ResponsesEndpointRules(
+            name="minimax", tool_result_images=True, image_limits=_MINIMAX_IMAGE_LIMITS
+        ),
+    ),
     "modelarts": EndpointProfile(name="modelarts"),
     "qianfan": EndpointProfile(name="qianfan"),
     "volcengine": EndpointProfile(name="volcengine"),
-    "zhipu": EndpointProfile(name="zhipu", responses_rules=ResponsesEndpointRules(name="zhipu")),
+    # Zhipu documents a text-only function_call_output, so its tool images stay in a separate message.
+    "zhipu": EndpointProfile(
+        name="zhipu",
+        responses_rules=ResponsesEndpointRules(name="zhipu", image_limits=_ZHIPU_IMAGE_LIMITS),
+    ),
     "mimo": EndpointProfile(name="mimo"),
     # Self-hosted vLLM/SGLang-style OpenAI-compatible gateways. These honor
     # enable_thinking / chat_template_kwargs instead of the official vendor

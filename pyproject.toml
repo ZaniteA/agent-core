@@ -66,6 +66,8 @@ dependencies = [
     "xlrd>=2.0.1",
     "markdownify>=1.2.0",
     "pyxlsb>=1.0.10",
+    # Images: tool images are checked and fitted to provider limits
+    "pillow>=13.0.0",
     # Utilities
     "numpy!=2.4.0",
     "cacheout>=0.16.0",
