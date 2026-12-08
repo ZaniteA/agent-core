@@ -281,3 +281,25 @@ def test_the_chatgpt_login_asks_for_a_summary_with_an_explicit_effort_too():
         assert default["reasoning"] == {"effort": "medium", "summary": "auto"}
         assert explicit["include"] == default["include"] == _INCLUDE
 
+
+@pytest.mark.asyncio
+async def test_trace_frames_record_the_request_body_without_sealed_copies(fake_model_server):
+    traced: list[dict] = []
+
+    async def record(**data: Any) -> None:
+        traced.append(data)
+
+    history = [_reply(_sealed("Plan.", sealed="gAAAA-sealed"), _call(), origin=_SAVED_ON_OPENAI),
+               ToolMessage(content="Sunny.", tool_call_id="call_1")]
+    model = Model(_config(_OPENAI), ModelRequestConfig(model=_MODEL))
+
+    await model._client.invoke([UserMessage(content="Weather?"), *history], tracer_record_data=record)
+
+    sent = fake_model_server.requests[0].body["input"]
+    recorded = next(data["llm_params"] for data in traced if "llm_params" in data)["input"]
+    assert [item.get("encrypted_content") for item in sent if item.get("type") == "reasoning"] == ["gAAAA-sealed"]
+    assert [item.get("encrypted_content") for item in recorded if item.get("type") == "reasoning"] == [
+        "<12 characters left out>"
+    ]
+    assert history[0].metadata["responses_items"]["items"][0]["encrypted_content"] == "gAAAA-sealed"
+
