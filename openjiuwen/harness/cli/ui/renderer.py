@@ -2,7 +2,7 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Stream renderer — maps OutputSchema chunks to terminal output.
 
-Supports eight chunk types:
+Supports nine chunk types:
 
 - ``llm_output``      — LLM generated text (accumulated into result)
 - ``llm_reasoning``   — reasoning / thinking (hidden by default)
@@ -12,6 +12,7 @@ Supports eight chunk types:
 - ``tool_call``       — tool execution start (● ToolName)
 - ``tool_result``     — tool execution result (⎿ summary)
 - ``todo.updated``    — todo list change (checkbox rendering)
+- ``llm_stream_restart`` — the model answer restarts (one dim line; partial text dropped)
 """
 
 from __future__ import annotations
@@ -74,6 +75,19 @@ CHUNK_TOOL_CALL = "tool_call"
 CHUNK_TOOL_RESULT = "tool_result"
 CHUNK_TODO_UPDATED = "todo.updated"
 CHUNK_CONTROLLER_OUTPUT = "controller_output"
+CHUNK_LLM_STREAM_RESTART = "llm_stream_restart"
+# Chunks of one model answer, its restarts included; any other chunk ends the answer.
+_MODEL_ANSWER_CHUNKS = frozenset(
+    {CHUNK_LLM_OUTPUT, CHUNK_LLM_REASONING, CHUNK_LLM_STREAM_RESTART, "llm_stream_event"}
+)
+
+
+def _restart_line(payload: Any) -> str:
+    """The one line shown when a model answer restarts."""
+    reason = payload.get("reason") if isinstance(payload, dict) else None
+    if reason == "connection_lost":
+        return "connection lost, retrying"
+    return "answer interrupted, retrying"
 
 
 @dataclass
@@ -292,12 +306,16 @@ async def render_stream(
     todo_items: Optional[list[dict[str, Any]]] = None
     visible_chunk_seen = False
     seen_chunk_types: set[str] = set()
+    # Where the text of the model answer now streaming starts in result_parts.
+    answer_start = 0
 
     async for chunk in stream:
         chunk_count += 1
         chunk_type = getattr(chunk, "type", "")
         if chunk_type:
             seen_chunk_types.add(chunk_type)
+        if chunk_type not in _MODEL_ANSWER_CHUNKS:
+            answer_start = len(result_parts)
 
         if chunk_type != CHUNK_LLM_OUTPUT and in_llm_output:
             _write_terminal("\n")
@@ -315,6 +333,13 @@ async def render_stream(
                 result_parts.append(text)
                 _write_terminal(text)
                 visible_chunk_seen = True
+
+        elif chunk_type == CHUNK_LLM_STREAM_RESTART:
+            # The answer shown so far is dropped; the next attempt streams it again.
+            del result_parts[answer_start:]
+            has_llm_output = bool(result_parts)
+            console.print(f"[dim]  \u26a0 {_restart_line(chunk.payload)}[/dim]")
+            visible_chunk_seen = True
 
         elif chunk_type == CHUNK_ANSWER:
             # The answer chunk duplicates llm_output content.
