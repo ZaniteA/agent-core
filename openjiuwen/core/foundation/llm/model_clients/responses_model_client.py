@@ -21,13 +21,11 @@ from openjiuwen.core.foundation.llm.reasoning import (
     REASONING_CONFIG_IGNORED,
     UNSET_REASONING,
     apply_reasoning_plan,
-    provider_key,
     resolve_reasoning_plan,
 )
-from openjiuwen.core.foundation.llm.schema.config import LLMApiMode, ModelClientConfig, ModelRequestConfig, ProviderType
+from openjiuwen.core.foundation.llm.schema.config import LLMApiMode, ModelClientConfig, ModelRequestConfig
 from openjiuwen.core.foundation.llm.schema.message import AssistantMessage, BaseMessage
 from openjiuwen.core.foundation.llm.schema.message_chunk import AssistantMessageChunk
-from openjiuwen.core.foundation.llm.utils.endpoint_profiles import CHATGPT_RESPONSES_RULES, resolve_responses_rules
 from openjiuwen.core.foundation.llm.utils.openai_urls import is_openai_api_host
 from openjiuwen.core.foundation.llm.utils.provider_error import format_provider_exception
 from openjiuwen.core.foundation.llm.utils.provider_utils import (
@@ -36,8 +34,12 @@ from openjiuwen.core.foundation.llm.utils.provider_utils import (
     should_omit_authorization,
 )
 from openjiuwen.core.foundation.llm.utils.request_parameter_fallback import RequestParameterFallback
-from openjiuwen.core.foundation.llm.utils.responses_items import reply_origin, without_reply_items
-from openjiuwen.core.foundation.llm.utils.responses_plan import resolve_request_plan
+from openjiuwen.core.foundation.llm.utils.responses_items import without_reply_items
+from openjiuwen.core.foundation.llm.utils.responses_plan import (
+    ResponsesRequestPlan,
+    request_origin,
+    resolve_request_plan,
+)
 from openjiuwen.core.foundation.llm.utils.responses_settings import (
     TRIED_FIELDS,
     choose_reasoning,
@@ -276,6 +278,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         extra_body = kwargs.pop("extra_body", None)
         tool_choice = kwargs.pop("tool_choice", "auto")
         parallel_tool_calls = kwargs.pop("parallel_tool_calls", True)
+        include_reasoning_set = "include_reasoning_encrypted_content" in kwargs
         include_reasoning = kwargs.pop(
             "include_reasoning_encrypted_content", defaults.include_reasoning_encrypted_content
         )
@@ -340,6 +343,15 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         ):
             # Neither the call nor the model config sets reasoning: send this backend's default.
             reasoning = dict(defaults.reasoning)
+        plan = resolve_request_plan(self.model_client_config, model=final_model)
+        if _asks_for_reasoning_items(plan, reasoning):
+            # Ask for what later turns send back (design 5.4). A setting the caller made wins.
+            reasoning = dict(reasoning)
+            reasoning.setdefault("summary", "auto")
+            if final_model.lower().startswith(plan.rules.all_turns_models):
+                reasoning.setdefault("context", "all_turns")
+            if not include_reasoning_set:
+                include_reasoning = True
         # Body fields from the reasoning plan first; the model config and then the call override them.
         resolved_extra_body = dict(reasoning_params.get("extra_body") or {})
         resolved_extra_body.update(request_extra)
@@ -358,7 +370,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
             tool_choice=tool_choice,
             parallel_tool_calls=parallel_tool_calls,
             extra_body=resolved_extra_body or None,
-            plan=resolve_request_plan(self.model_client_config, model=final_model),
+            plan=plan,
         )
 
     def _make_responses_transport(self, *, timeout: Optional[float]) -> OpenAIAccountResponsesTransport:
@@ -405,18 +417,8 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         return is_openai_api_host(self.model_client_config.api_base)
 
     def _reply_origin(self, body: Mapping[str, Any]) -> dict[str, str]:
-        """Where the reply to ``body`` comes from, saved with its items (see ``responses_items``).
-
-        The provider is named as the rules row is picked, so the ChatGPT login is
-        ``openaiaccount`` whether it is set by provider or by auth mode.
-        """
-        config = self.model_client_config
-        chatgpt_login = resolve_responses_rules(config) is CHATGPT_RESPONSES_RULES
-        return reply_origin(
-            provider=ProviderType.OpenAIAccount.value.lower() if chatgpt_login else provider_key(config),
-            api_base=config.api_base,
-            model=str(body.get("model") or ""),
-        )
+        """Where the reply to ``body`` comes from, saved with its items (see ``request_origin``)."""
+        return request_origin(self.model_client_config, model=str(body.get("model") or ""))
 
     @staticmethod
     def _logger():
@@ -714,3 +716,14 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
             is_stream=is_stream,
             exception=format_provider_exception(error),
         )
+
+
+def _asks_for_reasoning_items(plan: ResponsesRequestPlan, reasoning: Any) -> bool:
+    """Whether a request asks for the reasoning items later turns send back.
+
+    Only a reasoning request does: thinking off (``effort: "none"``) and no reasoning setting
+    don't count. The endpoint's row must take the asks, and ``reasoning_replay`` must be on.
+    """
+    if plan.options.reasoning_replay == "off" or not plan.rules.request_reasoning_items:
+        return False
+    return isinstance(reasoning, Mapping) and bool(reasoning) and reasoning.get("effort") != "none"

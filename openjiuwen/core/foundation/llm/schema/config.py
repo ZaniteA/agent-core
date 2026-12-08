@@ -56,9 +56,16 @@ class ResponsesExtensionConfig(BaseModel):
     block refuses a key it doesn't know when the config is built, so a misspelt switch can't
     be ignored silently. The cost: a config that sets a switch only a newer agent-core knows
     fails the same way. An empty block (``None``) sets no switch.
+
+    Attributes:
+        reasoning_replay: ``"on"`` (the default) sends each earlier reply's reasoning back with
+            its tool calls, in the shape the endpoint takes, and asks reasoning requests for
+            what later turns send back. ``"off"`` builds the request as before either does.
     """
 
     model_config = {"extra": "forbid"}
+
+    reasoning_replay: Literal["on", "off"] = "on"
 
 
 class LLMExtensionsConfig(BaseModel):
