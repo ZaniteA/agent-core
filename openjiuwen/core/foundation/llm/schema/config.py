@@ -71,6 +71,10 @@ class ResponsesExtensionConfig(BaseModel):
     # the ChatGPT login, Kimi); "off": always send the whole tool list at the top, as before.
     announce_tools: Literal["auto", "off"] = "auto"
 
+    # Where the images of a tool result go: "inside" that call's function_call_output, in a
+    # "separate" user message after the tool results, or "auto": as the endpoint's rules row says.
+    tool_image_placement: Literal["auto", "inside", "separate"] = "auto"
+
 
 class LLMExtensionsConfig(BaseModel):
     prompt_cache: dict[str, Any] = Field(default_factory=dict)

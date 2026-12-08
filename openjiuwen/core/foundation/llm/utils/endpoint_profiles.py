@@ -18,6 +18,23 @@ from openjiuwen.core.foundation.llm.schema.config import (
 from openjiuwen.core.foundation.llm.utils.openai_urls import is_openai_api_host
 
 
+class ImageLimits(BaseModel):
+    """What one kind of endpoint takes in a tool image; None means no limit.
+
+    Images over a limit are shrunk, or converted to PNG when their format isn't in ``formats``
+    (see ``image_fit``).
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    max_bytes: int | None = None
+    max_data_url_chars: int | None = None
+    max_side: int | None = None
+    min_side: int | None = None
+    max_aspect_ratio: float | None = None
+    formats: tuple[str, ...] = ("image/png", "image/jpeg")
+
+
 class ResponsesEndpointRules(BaseModel):
     """One row of the Responses rules table: what one kind of Responses endpoint accepts.
 
@@ -54,13 +71,51 @@ class ResponsesEndpointRules(BaseModel):
     # On only where the provider documents the item: DeepSeek drops unknown items silently, and
     # vLLM moves the tools into the top-level list.
     announces_tools: bool = False
+    # Whether a tool's images go inside its function_call_output, rather than in a user message after it.
+    tool_result_images: bool = False
+    # Limits tool images are fitted to; None sends them as they are.
+    image_limits: ImageLimits | None = None
+    # Only base64 images are taken: a user-message image given by its URL becomes a note.
+    images_need_data_url: bool = False
+    # Whether PDFs go natively as input_file parts inside a tool's function_call_output.
+    tool_result_files: bool = False
+    # Whether input_file parts are taken in user messages; elsewhere a file goes as its text.
+    user_files: bool = False
+    # How an input_file carries its bytes: True, filename and a data URL; False, bare base64 and no filename.
+    file_data_url: bool = True
+    # Which models take audio and video in user messages: True for all, or model-name prefixes.
+    audio: bool | tuple[str, ...] = False
+    video: bool | tuple[str, ...] = False
+    # The audio part's shape: "nested", input_audio {data, format}; "flat", format and a data URL on the part.
+    audio_part: Literal["nested", "flat"] = "nested"
+
+
+# Image limits per endpoint, from the providers' docs; a row that covers several hosts takes the strictest.
+_OPENAI_IMAGE_LIMITS = ImageLimits(max_data_url_chars=20_971_520)
+_OPENROUTER_IMAGE_LIMITS = ImageLimits(max_bytes=5_000_000, max_side=6000, min_side=11, max_aspect_ratio=200)
+_DEEPSEEK_IMAGE_LIMITS = ImageLimits(max_data_url_chars=32 * 1_048_576, max_side=8192)
+_MOONSHOT_IMAGE_LIMITS = ImageLimits(max_side=4096)
+_ZHIPU_IMAGE_LIMITS = ImageLimits(max_bytes=5_000_000, max_side=6000)
+_DASHSCOPE_IMAGE_LIMITS = ImageLimits(
+    max_data_url_chars=50 * 1_048_576, max_side=7680, min_side=11, max_aspect_ratio=200
+)
+_MINIMAX_IMAGE_LIMITS = ImageLimits(max_bytes=10 * 1_048_576, max_aspect_ratio=200)
+# Qwen's omni models take audio and video in user messages (by URL, or base64 under 10 MB).
+_QWEN_OMNI_MODELS = ("qwen3.8-omni",)
 
 
 DEFAULT_RESPONSES_RULES = ResponsesEndpointRules()
 # The ChatGPT-login backend has no endpoint profile of its own. OpenAI's own Codex client
 # announces tools to it with ``additional_tools`` items.
 CHATGPT_RESPONSES_RULES = ResponsesEndpointRules(
-    name="chatgpt", reasoning_replay="sealed", request_reasoning_items=True, announces_tools=True
+    name="chatgpt",
+    reasoning_replay="sealed",
+    request_reasoning_items=True,
+    announces_tools=True,
+    tool_result_images=True,
+    image_limits=_OPENAI_IMAGE_LIMITS,
+    tool_result_files=True,
+    user_files=True,
 )
 
 
@@ -105,33 +160,76 @@ ENDPOINT_PROFILES: dict[str, EndpointProfile] = {
             # GPT-5.6 models default to "all_turns"; GPT-6.1 Sol supports it too.
             all_turns_models=("gpt-5.6", "gpt-6.1-sol"),
             announces_tools=True,
+            tool_result_images=True,
+            image_limits=_OPENAI_IMAGE_LIMITS,
+            tool_result_files=True,
+            user_files=True,
         ),
     ),
     "openai_compatible": EndpointProfile(name="openai_compatible"),
     "deepseek": EndpointProfile(
-        name="deepseek", responses_rules=ResponsesEndpointRules(name="deepseek", reasoning_replay="text")
+        name="deepseek",
+        responses_rules=ResponsesEndpointRules(
+            name="deepseek", reasoning_replay="text", tool_result_images=True, image_limits=_DEEPSEEK_IMAGE_LIMITS
+        ),
     ),
     "openrouter": EndpointProfile(
         name="openrouter",
         responses_rules=ResponsesEndpointRules(
-            name="openrouter", reasoning_replay="sealed", request_reasoning_items=True
+            name="openrouter",
+            reasoning_replay="sealed",
+            request_reasoning_items=True,
+            tool_result_images=True,
+            image_limits=_OPENROUTER_IMAGE_LIMITS,
+            tool_result_files=True,
+            user_files=True,
+            audio=True,
+            video=True,
         ),
     ),
     "siliconflow": EndpointProfile(name="siliconflow"),
     "dashscope": EndpointProfile(
         name="dashscope",
-        responses_rules=ResponsesEndpointRules(name="dashscope", reasoning_replay="sealed_or_text"),
+        responses_rules=ResponsesEndpointRules(
+            name="dashscope",
+            reasoning_replay="sealed_or_text",
+            tool_result_images=True,
+            image_limits=_DASHSCOPE_IMAGE_LIMITS,
+            audio=_QWEN_OMNI_MODELS,
+            video=_QWEN_OMNI_MODELS,
+            audio_part="flat",
+        ),
     ),
     "moonshot": EndpointProfile(
         name="moonshot",
-        responses_rules=ResponsesEndpointRules(name="moonshot", reasoning_replay="text", announces_tools=True),
+        responses_rules=ResponsesEndpointRules(
+            name="moonshot",
+            reasoning_replay="text",
+            announces_tools=True,
+            tool_result_images=True,
+            image_limits=_MOONSHOT_IMAGE_LIMITS,
+            images_need_data_url=True,
+        ),
     ),
-    "minimax": EndpointProfile(name="minimax"),
+    "minimax": EndpointProfile(
+        name="minimax",
+        responses_rules=ResponsesEndpointRules(
+            name="minimax", tool_result_images=True, image_limits=_MINIMAX_IMAGE_LIMITS
+        ),
+    ),
     "modelarts": EndpointProfile(name="modelarts"),
     "qianfan": EndpointProfile(name="qianfan"),
     "volcengine": EndpointProfile(name="volcengine"),
+    # Zhipu documents a text-only function_call_output, so its tool images stay in a separate message.
     "zhipu": EndpointProfile(
-        name="zhipu", responses_rules=ResponsesEndpointRules(name="zhipu", reasoning_replay="text")
+        name="zhipu",
+        responses_rules=ResponsesEndpointRules(
+            name="zhipu",
+            reasoning_replay="text",
+            image_limits=_ZHIPU_IMAGE_LIMITS,
+            user_files=True,
+            file_data_url=False,
+        ),
     ),
     "mimo": EndpointProfile(name="mimo"),
     # Self-hosted vLLM/SGLang-style OpenAI-compatible gateways. These honor

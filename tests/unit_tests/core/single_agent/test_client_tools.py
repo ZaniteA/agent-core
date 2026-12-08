@@ -8,6 +8,7 @@ handler and resume path) with a scripted model.
 
 from __future__ import annotations
 
+import base64
 import json
 from typing import Any, List
 from unittest.mock import patch
@@ -16,6 +17,7 @@ import pytest
 import pytest_asyncio
 
 from openjiuwen.core.foundation.llm import AssistantMessage
+from openjiuwen.core.foundation.llm.schema.message import OPENJIUWEN_TOOL_IMAGE_CALL_IDS_METADATA
 from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
 from openjiuwen.core.foundation.tool import (
     ClientTool,
@@ -48,6 +50,7 @@ from tests.unit_tests.fixtures.deep_agent_interrupts import (
     tool_results_seen,
 )
 from tests.unit_tests.fixtures.mock_llm import MockLLMModel, create_text_response, create_tool_call_response
+from tests.unit_tests.fixtures.tiny_pdf import tiny_pdf
 
 PNG_DATA_URL = (
     "data:image/png;base64,"
@@ -186,6 +189,28 @@ def test_client_result_coercion_and_default_output():
 
     gone = default_client_output(ClientToolResult(status="client_gone"), tool_name="render")
     assert not gone.success and gone.data["retryable"] is True and "disconnected" in gone.error
+
+
+def test_client_files_and_audio_become_attachments_not_base64_text():
+    pdf_url = "data:application/pdf;base64," + base64.b64encode(tiny_pdf("The code is K7-QX2")).decode()
+    wav = base64.b64encode(b"RIFF\x24\x00\x00\x00WAVEfmt " + bytes(20)).decode()
+
+    output = default_client_output(ClientToolResult(content=[
+        {"type": "text", "text": "Exported."},
+        {"type": "file", "file": {"filename": "q3.pdf", "file_data": pdf_url}},
+        {"type": "input_audio", "input_audio": {"data": wav, "format": "wav"}},
+        {"type": "video", "data_url": "https://example.com/demo.mp4"},
+    ]), tool_name="export")
+
+    assert output.success
+    assert output.data["content"].startswith("Exported.\n[video omitted: ")
+    assert wav not in output.data["content"] and "base64," not in output.data["content"]
+    assert [(item["type"], item["filename"], item["source_path"]) for item in output.data["multimodal"]] == [
+        ("file", "q3.pdf", "export result"),
+        ("audio", "export result.wav", "export result"),
+    ]
+    assert output.data["multimodal"][0]["data_url"] == pdf_url
+    assert output.data["multimodal"][0]["text"] == "## Page 1\nThe code is K7-QX2"
 
 
 @pytest.mark.asyncio
@@ -681,6 +706,28 @@ async def test_a_server_image_waits_for_a_permission_ask_in_the_same_batch(tmp_p
     roles = _roles(messages_seen(llm))
     assert roles[roles.index("assistant"):] == ["assistant", "tool:call_a", "tool:call_b", "user"]
     assert _image_urls(llm) == [PNG_DATA_URL]
+
+
+@pytest.mark.asyncio
+async def test_deferred_tool_images_keep_their_call(tmp_path, runner):
+    """An image held back while another call of the batch waits for approval still names its call."""
+    tools = [ShotTool(), CountingTool("doc_tool")]
+    agent = make_deep_agent(tmp_path, tools=tools, permissions=ask_permissions("doc_tool"))
+    llm = _script(AssistantMessage(content="", tool_calls=[
+        ToolCall(id="call_a", type="function", name="shot", arguments="{}"),
+        ToolCall(id="call_b", type="function", name="doc_tool", arguments="{}"),
+    ]))
+    with scripted(llm):
+        [(_, request)] = pending(await run(agent, "shoot", "img-call"))
+        await run(agent, by_interrupt_id(request, APPROVE), "img-call")
+
+    [pictures] = [
+        message for message in messages_seen(llm)
+        if OPENJIUWEN_TOOL_IMAGE_CALL_IDS_METADATA in (getattr(message, "metadata", None) or {})
+    ]
+    [(index, call_id)] = pictures.metadata[OPENJIUWEN_TOOL_IMAGE_CALL_IDS_METADATA].items()
+    assert pictures.content[int(index)]["image_url"]["url"] == PNG_DATA_URL
+    assert call_id == "call_a"
 
 
 class CompleteRecordingTool(SectionTool):

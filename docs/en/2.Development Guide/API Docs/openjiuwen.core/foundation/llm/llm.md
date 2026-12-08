@@ -293,6 +293,10 @@ whole list at the top. `extensions.responses.announce_tools` set to `"off"` keep
 model; the default is `"auto"`. If a model refuses the item, the request is sent once more with those tools at the end
 of the top-level list, and the client sends that model's later requests the same way.
 
+Images from tool results (see "Images in tool results" in the tool API docs) go inside their call's `function_call_output`, as an `[input_text, input_image]` list, on OpenAI, the ChatGPT login, OpenRouter, DeepSeek, Kimi, Qwen and MiniMax. Elsewhere (GLM, vLLM, SGLang, other servers) they stay in the user message after the tool results. `extensions.responses.tool_image_placement` overrides the choice per model. Before they are sent, tool images are fitted to the provider's documented limits: shrunk, converted to PNG, or, when the data is broken or can't be fitted, replaced by a short note. If the provider refuses the list layout, the request is sent once more with the images in a user message, and the client keeps doing that for the model. The stored history is not changed. `OpenAIAccountModelClient` does the same.
+
+PDFs, audio and video (see "Files, audio and video in tool results" in the tool API docs) go natively where the provider documents it, and nothing is dropped silently. A tool's PDF goes inside its call's `function_call_output` as an `input_file` on OpenAI, the ChatGPT login and OpenRouter; elsewhere the model reads the PDF's extracted text, and other files get a note. A tool's audio and video always get a note saying the model can't take them, since no provider takes them in tool results. In user messages, file parts (`input_file`, or Chat's `file`) are sent on OpenAI, the ChatGPT login, OpenRouter and GLM, and become the PDF's text or a note elsewhere; audio (`input_audio`, WAV or MP3) and video (`video_url` or `input_video`) are sent on OpenRouter and to Qwen's omni models, and become a note elsewhere. On Kimi, which takes only base64 images, an image given by its link becomes a note. In Chat mode, user messages are sent as they are, and a tool's files and audio reach the model as the same text or note instead of base64 text.
+
 **Parameters**:
 
 * **model_config** (ModelRequestConfig): Model request parameters.
@@ -350,6 +354,7 @@ Client configuration data class.
 * **max_retries** (int): Maximum retry count. Default value: `3`.
 * **verify_ssl** (bool): Whether to verify SSL certificate. Default value: `True`.
 * **ssl_cert** (str, optional): SSL certificate path. Required when `verify_ssl` is `True`. Default value: `None`.
+* **extensions** (LLMExtensionsConfig): Per-feature settings, such as `kv_cache`. Unknown keys are ignored, except in `extensions.responses`, the per-model switches of Responses mode, which refuses a key it doesn't know. Its switch `tool_image_placement` says where tool images go: `"auto"` (default: as the provider allows), `"inside"` the tool's `function_call_output`, or `"separate"`, in a user message after the tool results.
 
 ---
 

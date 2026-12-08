@@ -8,6 +8,7 @@ from typing import Any
 
 from openjiuwen.core.foundation.llm import UserMessage
 from openjiuwen.harness.rails.multimodal_context_summarizer_rail import (
+    ARCHIVED_ATTACHMENT_PLACEHOLDER,
     ARCHIVED_SCREEN_PLACEHOLDER,
     MultimodalContextSummarizerRail,
 )
@@ -109,3 +110,37 @@ def test_mobile_shim_subclasses_shared_rail_and_protects_skill_turns():
     assert issubclass(MobileRail, MultimodalContextSummarizerRail)
     rail = MobileRail(screenshots_to_keep=3)
     assert rail._protected_user_message_names == frozenset(USER_MESSAGES_PROTECTED_FROM_SCREENSHOT_ARCHIVE)
+
+
+def test_old_files_and_audio_stop_being_sent_like_old_screenshots():
+    from openjiuwen.core.foundation.llm import ToolMessage
+    from openjiuwen.core.foundation.llm.schema.message import OPENJIUWEN_TOOL_ATTACHMENTS_METADATA
+
+    stored_file = {"type": "file", "mime_type": "application/pdf", "data_url": "data:application/pdf;base64,JVBE"}
+    tool_turns = [
+        ToolMessage(
+            content=f"Report {index} fetched.\n\n[File q{index}.pdf (application/pdf) shown as its text: ...]",
+            tool_call_id=f"call_{index}",
+            metadata={OPENJIUWEN_TOOL_ATTACHMENTS_METADATA: [stored_file]},
+        )
+        for index in range(2)
+    ]
+    audio = {"type": "input_audio", "input_audio": {"data": "UklGRg==", "format": "wav"}}
+    old_audio = UserMessage(content=[{"type": "text", "text": "Listen."}, audio])
+    task_file = UserMessage(name="task", content=[{"type": "file", "file": {"file_data": "data:application/pdf,"}}])
+    new_audio = UserMessage(content=[{"type": "text", "text": "And this."}, audio])
+    ctx = _fake_message_context([old_audio, *tool_turns, task_file, new_audio])
+
+    rail = MultimodalContextSummarizerRail(screenshots_to_keep=1, protected_user_message_names=("task",))
+    rail._archive_old_attachments(ctx)
+
+    updated = ctx.context.get_messages()
+    assert updated[0].content == [
+        {"type": "text", "text": "Listen."},
+        {"type": "text", "text": ARCHIVED_ATTACHMENT_PLACEHOLDER},
+    ]
+    for index, message in enumerate(updated[1:3]):
+        assert OPENJIUWEN_TOOL_ATTACHMENTS_METADATA not in message.metadata
+        assert message.content.startswith(f"Report {index} fetched.\n\n[File q{index}.pdf")
+    assert updated[3].content == task_file.content
+    assert updated[4].content[1] == audio
