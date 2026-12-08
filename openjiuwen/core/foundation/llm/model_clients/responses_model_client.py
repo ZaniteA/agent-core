@@ -427,7 +427,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
                 session_id=session_id,
                 extra_headers=extra_headers,
                 reply_origin=self._reply_origin(body),
-                stream_events=stream_events,
+                **self._stream_event_kwargs(stream_events),
             )) as chunks:
                 async for chunk in chunks:
                     yield chunk
@@ -435,6 +435,15 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
             # Closes only a client the transport owns (fallback path); a
             # borrowed shared client stays open.
             await transport.aclose()
+
+    @staticmethod
+    def _stream_event_kwargs(stream_events: bool) -> dict[str, bool]:
+        """``{"stream_events": True}`` when a caller asked for typed updates, else nothing.
+
+        A ``_stream_response`` override or a custom transport written before typed updates
+        existed doesn't take the keyword, so it is passed on only when asked for.
+        """
+        return {"stream_events": True} if stream_events else {}
 
     async def _parse_responses_content(self, content: str, output_parser: BaseOutputParser) -> Any:
         try:
@@ -609,7 +618,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
                 timeout=timeout,
                 session_id=session_id if self._forward_session_headers() else None,
                 extra_headers=request_headers,
-                stream_events=stream_events,
+                **self._stream_event_kwargs(stream_events),
             )) as chunks:
                 async for chunk in chunks:
                     if chunk.carries_only_stream_events():

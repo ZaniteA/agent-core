@@ -142,12 +142,17 @@ def _captured(name: str) -> list[bytes]:
     return [(_FIXTURES / f"{name}.sse").read_bytes()]
 
 
-def _replaying_model(blocks: list[bytes], fault: Optional[StreamFault] = None) -> Model:
-    """A ``Model`` on the API-key Responses client that answers every request with ``blocks``."""
+def _replaying(blocks: list[bytes], fault: Optional[StreamFault] = None) -> httpx.MockTransport:
+    """An HTTP transport that answers every request with ``blocks``."""
 
     async def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=faulty_stream(blocks, fault))
 
+    return httpx.MockTransport(handler)
+
+
+def _replaying_model(blocks: list[bytes], fault: Optional[StreamFault] = None) -> Model:
+    """A ``Model`` on the API-key Responses client that answers every request with ``blocks``."""
     model = Model(
         ModelClientConfig(
             client_provider="OpenAI",
@@ -159,7 +164,7 @@ def _replaying_model(blocks: list[bytes], fault: Optional[StreamFault] = None) -
         ModelRequestConfig(model=_MODEL),
     )
     model._client._make_responses_transport = lambda **_: OpenAIAccountResponsesTransport(
-        transport=httpx.MockTransport(handler)
+        transport=_replaying(blocks, fault)
     )
     return model
 
@@ -322,6 +327,67 @@ async def test_stream_events_reach_no_request_body(fake_model_server, monkeypatc
     assert any(chunk.stream_events for chunk in chunks) == (setup != "chat")
     warnings = [call for call in model_logger.warning.call_args_list if "stream_events" in str(call)]
     assert len(warnings) == (1 if setup == "chat" else 0)
+
+
+class _TransportWithoutUpdates(OpenAIAccountResponsesTransport):
+    """A custom transport written before typed updates existed: its ``stream_response`` takes no ``stream_events``."""
+
+    async def stream_response(
+        self, *, body, access_token, model_name=None, session_id=None, extra_headers=None, reply_origin=None
+    ):
+        async for chunk in super().stream_response(
+            body=body,
+            access_token=access_token,
+            model_name=model_name,
+            session_id=session_id,
+            extra_headers=extra_headers,
+            reply_origin=reply_origin,
+        ):
+            yield chunk
+
+
+def _customised_model(setup: str) -> Model:
+    """A ``Model`` whose Responses client was customised before typed updates existed."""
+    blocks = _blocks(_WHOLE_ITEMS_AT_DONE)
+    if setup == "chatgpt_login_transport":
+        return Model(
+            ModelClientConfig(
+                client_provider="OpenAIAccount",
+                api_key="",
+                api_base=DEFAULT_OPENAI_ACCOUNT_BASE_URL,
+                verify_ssl=False,
+                openai_account_auth_manager=_FakeOpenAIAccountAuthManager(),
+                openai_account_transport=_TransportWithoutUpdates(transport=_replaying(blocks)),
+            ),
+            ModelRequestConfig(model=_MODEL),
+        )
+    model = _replaying_model(blocks)
+    client = model._client
+    if setup == "custom_transport":
+        client._make_responses_transport = lambda **_: _TransportWithoutUpdates(transport=_replaying(blocks))
+        return model
+    stream_response = client._stream_response
+
+    async def stream_response_override(*, body, timeout, session_id, extra_headers):
+        async for chunk in stream_response(
+            body=body, timeout=timeout, session_id=session_id, extra_headers=extra_headers
+        ):
+            yield chunk
+
+    client._stream_response = stream_response_override
+    return model
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setup", ["stream_response_override", "custom_transport", "chatgpt_login_transport"])
+async def test_clients_customised_before_updates_existed_still_stream(setup):
+    model = _customised_model(setup)
+
+    chunks = [chunk async for chunk in model.stream("Hello.")]
+
+    # The option is off, so these overrides never get the keyword they don't take.
+    merged = sum(chunks[1:], chunks[0])
+    assert (merged.content, [call.id for call in merged.tool_calls]) == ("Sunny in Paris.", ["call_1"])
 
 
 @pytest.mark.asyncio
