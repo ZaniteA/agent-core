@@ -31,7 +31,7 @@ Stores keep the items whole. A Chat request and the logs leave them out
 from __future__ import annotations
 
 import copy
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Optional
 from urllib.parse import urlparse
 
 from openjiuwen.core.foundation.llm.schema.message import BaseMessage
@@ -101,6 +101,50 @@ def reply_items_summary(metadata: Any) -> Any:
     else:
         summary = {"version": version, "count": count}
     return {**metadata, RESPONSES_ITEMS_KEY: summary}
+
+
+def saved_items_value(metadata: Any) -> Optional[Mapping[str, Any]]:
+    """The saved reply items in ``metadata`` when agent-core can read them (version 1 with an
+    ``items`` list), else None."""
+    if not isinstance(metadata, Mapping):
+        return None
+    saved = metadata.get(RESPONSES_ITEMS_KEY)
+    if not isinstance(saved, Mapping) or saved.get("version") != RESPONSES_ITEMS_VERSION:
+        return None
+    return saved if isinstance(saved.get("items"), list) else None
+
+
+def reasoning_texts(item: Mapping[str, Any]) -> list[str]:
+    """Readable reasoning of a reasoning item, one entry per non-empty part.
+
+    Some providers (DeepSeek and GLM, for example) send it as ``content[]`` ``reasoning_text``
+    parts, others as ``summary`` parts. An item with both usually holds the same reasoning twice,
+    or a summary of the raw text, so ``content`` is used when it has text, else ``summary``.
+    """
+    texts: list[str] = []
+    content = item.get("content")
+    if isinstance(content, list):
+        for part in content:
+            if isinstance(part, Mapping) and part.get("type") == "reasoning_text" and part.get("text"):
+                texts.append(str(part.get("text")))
+
+    summary = item.get("summary")
+    if not texts and isinstance(summary, list):
+        for part in summary:
+            if isinstance(part, str) and part:
+                texts.append(part)
+            elif isinstance(part, Mapping) and part.get("text"):
+                texts.append(str(part.get("text")))
+
+    text = item.get("text")
+    if text:
+        texts.append(str(text))
+    return texts
+
+
+def is_sealed_reasoning(item: Mapping[str, Any]) -> bool:
+    """Whether a reasoning item holds a sealed copy, readable only by the model that wrote it."""
+    return bool(item.get("encrypted_content") or item.get("signature"))
 
 
 def _without_items(message: Any) -> Any:
