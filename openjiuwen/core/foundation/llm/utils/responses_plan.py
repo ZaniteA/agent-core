@@ -28,14 +28,20 @@ class ResponsesRequestPlan:
     arrives with the feature that reads it.
 
     ``origin`` is where the reply to this request will come from, in the shape saved with
-    each reply (see ``responses_items``). A sealed reasoning copy goes back only to the
-    origin that wrote it; a plan without one sends none.
+    each reply (see :func:`request_origin`). A sealed reasoning copy goes back only to the
+    origin that wrote it, and a saved tool layout counts only for that origin; a plan
+    without one sends no reasoning copy and matches no saved reply.
     """
 
     model: str
     rules: ResponsesEndpointRules
     options: ResponsesExtensionConfig
     origin: Optional[Mapping[str, str]] = None
+
+    @property
+    def announces_tools(self) -> bool:
+        """Whether a tool added mid-task is announced in place: the rules row allows it and the option isn't off."""
+        return self.rules.announces_tools and self.options.announce_tools != "off"
 
 
 def resolve_request_plan(config: ModelClientConfig, *, model: str) -> ResponsesRequestPlan:

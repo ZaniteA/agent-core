@@ -133,6 +133,7 @@ class OpenAIAccountModelClient(ResponsesModelClient):
             retry_without_fields=TRIED_FIELDS,
             retry_without_disabled_reasoning=True,
             retry_without_reasoning_summary=True,
+            retry_without_tool_announcements=True,
         )
         # The transports ResponsesModelClient builds read the fallback under this name.
         self._responses_request_fallback = self._request_fallback
@@ -260,6 +261,7 @@ class OpenAIAccountModelClient(ResponsesModelClient):
                 session_id=session_id,
                 extra_headers=extra_headers,
                 reply_origin=self._reply_origin(body),
+                reply_tool_layout=self._reply_tool_layout(body),
             )
         except OpenAIAccountResponsesError as exc:
             if exc.status_code not in _AUTH_RETRY_STATUS_CODES:
@@ -273,6 +275,7 @@ class OpenAIAccountModelClient(ResponsesModelClient):
                     session_id=session_id,
                     extra_headers=extra_headers,
                     reply_origin=self._reply_origin(body),
+                    reply_tool_layout=self._reply_tool_layout(body),
                 )
             except OpenAIAccountResponsesError as retry_exc:
                 if retry_exc.status_code in _AUTH_RETRY_STATUS_CODES:
@@ -302,6 +305,7 @@ class OpenAIAccountModelClient(ResponsesModelClient):
                 session_id=session_id,
                 extra_headers=extra_headers,
                 reply_origin=self._reply_origin(body),
+                reply_tool_layout=self._reply_tool_layout(body),
             )) as chunks:
                 async for chunk in chunks:
                     yield chunk
@@ -317,6 +321,7 @@ class OpenAIAccountModelClient(ResponsesModelClient):
                     session_id=session_id,
                     extra_headers=extra_headers,
                     reply_origin=self._reply_origin(body),
+                    reply_tool_layout=self._reply_tool_layout(body),
                 )) as chunks:
                     async for chunk in chunks:
                         yield chunk

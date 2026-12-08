@@ -67,6 +67,10 @@ class ResponsesExtensionConfig(BaseModel):
 
     reasoning_replay: Literal["on", "off"] = "on"
 
+    # "auto": announce a tool added mid-task in place where the provider documents it (OpenAI,
+    # the ChatGPT login, Kimi); "off": always send the whole tool list at the top, as before.
+    announce_tools: Literal["auto", "off"] = "auto"
+
 
 class LLMExtensionsConfig(BaseModel):
     prompt_cache: dict[str, Any] = Field(default_factory=dict)

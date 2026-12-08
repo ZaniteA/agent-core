@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from openjiuwen.core.foundation.llm import ModelClientConfig, ModelRequestConfig
+from openjiuwen.core.foundation.llm import AssistantMessage, ModelClientConfig, ModelRequestConfig, UserMessage
 from openjiuwen.core.foundation.llm.model_clients.responses_model_client import ResponsesModelClient
 from openjiuwen.core.foundation.llm.schema.config import ResponsesExtensionConfig
 from openjiuwen.core.foundation.llm.utils import responses_utils
@@ -17,6 +17,9 @@ from openjiuwen.core.foundation.llm.utils.endpoint_profiles import (
     normalize_model_client_config,
     resolve_responses_rules,
 )
+from openjiuwen.core.foundation.llm.utils.responses_items import saved_reply_items
+from openjiuwen.core.foundation.llm.utils.responses_plan import resolve_request_plan
+from openjiuwen.core.foundation.llm.utils.responses_tool_layout import tool_layout_note
 
 
 def _config(
@@ -77,9 +80,9 @@ def test_each_request_passes_its_plan_to_convert_messages(monkeypatch):
     plans = []
     convert_messages = responses_utils.convert_messages
 
-    def spy(messages, *, plan=None):
+    def spy(messages, *, plan=None, **kwargs):
         plans.append(plan)
-        return convert_messages(messages, plan=plan)
+        return convert_messages(messages, plan=plan, **kwargs)
 
     monkeypatch.setattr(responses_utils, "convert_messages", spy)
     client = ResponsesModelClient(ModelRequestConfig(model="gpt-5.6-luna"), _config())
@@ -91,3 +94,36 @@ def test_each_request_passes_its_plan_to_convert_messages(monkeypatch):
     assert [(plan.model, plan.rules.name) for plan in plans] == [("gpt-5.6-luna", "openai"), ("gpt-5.6-mini", "openai")]
     assert plans[0].options == client.model_client_config.extensions.responses
     assert plans[0].options is not client.model_client_config.extensions.responses
+
+
+_LOOKUP = {"type": "function", "name": "lookup_code", "description": "Stock code.", "parameters": {"type": "object"}}
+_PRICE = {"type": "function", "name": "get_price", "description": "Latest price.", "parameters": {"type": "object"}}
+
+
+@pytest.mark.parametrize(("fields", "announces"), [
+    pytest.param({}, True, id="openai"),
+    pytest.param({"client_provider": "OpenAIAccount", "api_base": "https://chatgpt.com/backend-api/codex"}, True,
+                 id="chatgpt_login"),
+    pytest.param({"client_provider": "Moonshot", "api_base": "https://api.moonshot.ai/v1"}, True, id="kimi"),
+    # DeepSeek drops an item it doesn't know without a word, so the tool would be lost.
+    pytest.param({"client_provider": "DeepSeek", "api_base": "https://api.deepseek.com"}, False, id="deepseek"),
+    pytest.param({"endpoint_profile": "vllm", "api_base": "http://localhost:8000/v1"}, False, id="vllm"),
+    pytest.param({"api_base": "https://openrouter.ai/api/v1"}, False, id="openrouter"),
+    pytest.param({"api_base": "http://localhost:8000/v1"}, False, id="default_row"),
+    pytest.param({"extensions": {"responses": {"announce_tools": "off"}}}, False, id="openai_turned_off"),
+])
+def test_request_body_announces_only_where_the_rules_allow(fields, announces):
+    """Round 2 adds a tool to a reply that noted round 1's layout: an item where the rules allow, else today's list."""
+    plan = resolve_request_plan(_config(**fields), model="gpt-5.6-luna")
+    first = responses_utils.build_request_body(model=plan.model, messages="Go.", tools=[_LOOKUP], plan=plan)
+    saved = saved_reply_items([], origin=plan.origin, reasoning_tokens=0, tool_layout=tool_layout_note(first))
+    history = [UserMessage(content="Go."), AssistantMessage(content="Done.", metadata={"responses_items": saved})]
+
+    second = responses_utils.build_request_body(model=plan.model, messages=history, tools=[_LOOKUP, _PRICE], plan=plan)
+
+    if announces:
+        assert second["tools"] == [_LOOKUP]
+        assert second["input"][-1] == {"type": "additional_tools", "role": "developer", "tools": [_PRICE]}
+    else:
+        assert second["tools"] == [_LOOKUP, _PRICE]
+        assert all(item.get("type") != "additional_tools" for item in second["input"])

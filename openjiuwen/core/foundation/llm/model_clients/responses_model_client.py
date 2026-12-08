@@ -45,6 +45,7 @@ from openjiuwen.core.foundation.llm.utils.responses_settings import (
     choose_reasoning,
     take_chat_only_settings,
 )
+from openjiuwen.core.foundation.llm.utils.responses_tool_layout import tool_layout_note
 from openjiuwen.core.foundation.llm.utils.responses_transport import (
     OpenAIAccountResponsesTransport,
     SharedResponsesClients,
@@ -123,6 +124,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
             retry_without_fields=TRIED_FIELDS,
             retry_without_disabled_reasoning=True,
             retry_without_reasoning_summary=True,
+            retry_without_tool_announcements=True,
         )
         # Set once this client has warned that KV-cache affinity is off.
         self._affinity_warning_logged = False
@@ -429,6 +431,15 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         """Where the reply to ``body`` comes from, saved with its items (see ``request_origin``)."""
         return request_origin(self.model_client_config, model=str(body.get("model") or ""))
 
+    def _reply_tool_layout(self, body: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+        """The note on how ``body`` sent its tools, saved with the reply's items where tools are announced.
+
+        None where the rules row or the ``announce_tools`` option keeps the whole list at the top,
+        and for a request without tools (see ``responses_tool_layout``).
+        """
+        plan = resolve_request_plan(self.model_client_config, model=str(body.get("model") or ""))
+        return tool_layout_note(body) if plan.announces_tools else None
+
     @staticmethod
     def _logger():
         """The logger for this client's call logs: ``llm_logger``, looked up in the client's own module."""
@@ -460,6 +471,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
                 session_id=session_id,
                 extra_headers=extra_headers,
                 reply_origin=self._reply_origin(body),
+                reply_tool_layout=self._reply_tool_layout(body),
             )
         finally:
             # Closes only a client the transport owns (fallback path); a
@@ -484,6 +496,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
                 session_id=session_id,
                 extra_headers=extra_headers,
                 reply_origin=self._reply_origin(body),
+                reply_tool_layout=self._reply_tool_layout(body),
             )) as chunks:
                 async for chunk in chunks:
                     yield chunk

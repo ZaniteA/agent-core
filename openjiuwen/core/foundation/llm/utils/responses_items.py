@@ -23,6 +23,9 @@ and ``phase``: its text is the message's ``content``. A function-call item keeps
 ``call_id``, ``name`` and ``status``: its arguments and item id are on the message's
 ``ToolCall``. The value is plain JSON, so it survives every message store.
 
+Where a request may announce tools added mid-task, the value also holds ``tool_layout``: a short
+note on how that request sent its tools (see :mod:`responses_tool_layout`).
+
 Stores keep the items whole. A Chat request and the logs leave them out
 (:func:`without_reply_items`); exported traces show their count and types
 (:func:`reply_items_summary`), and recorded request bodies leave out each sealed
@@ -52,14 +55,21 @@ def saved_reply_items(
     *,
     origin: Mapping[str, str],
     reasoning_tokens: int,
+    tool_layout: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
-    """The ``responses_items`` value for a reply's output items (anything but a dict is skipped)."""
-    return {
+    """The ``responses_items`` value for a reply's output items (anything but a dict is skipped).
+
+    ``tool_layout`` is the note on how the request sent its tools; None leaves the key out.
+    """
+    saved = {
         "version": RESPONSES_ITEMS_VERSION,
         "origin": dict(origin),
         "reasoning_tokens": reasoning_tokens,
         "items": [_saved_item(item) for item in items if isinstance(item, dict)],
     }
+    if tool_layout is not None:
+        saved["tool_layout"] = copy.deepcopy(dict(tool_layout))
+    return saved
 
 
 def reply_origin(*, provider: str, api_base: str, model: str) -> dict[str, str]:
