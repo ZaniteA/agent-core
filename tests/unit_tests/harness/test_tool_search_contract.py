@@ -4,7 +4,10 @@
 
 The model sees a stable top-level tool surface consisting of direct tools plus
 the fixed ``tool_search`` and ``tool_call`` wrappers. Search returns complete
-JSON Schemas, but result tools are never dynamically added to that surface.
+JSON Schemas. In relay mode (the default) result tools are never dynamically
+added to that surface. In direct mode a session's found tools join it, in the
+order found, and run by their own name after the same checks as ``tool_call``;
+``activate_tools`` lets code add tools to one session in any mode.
 """
 
 from __future__ import annotations
@@ -14,9 +17,11 @@ from typing import Any
 
 import pytest
 
+from openjiuwen.core.common.exception.errors import BaseError
+from openjiuwen.core.foundation.llm import ModelClientConfig
 from openjiuwen.core.foundation.llm.schema.message import ToolMessage
 from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
-from openjiuwen.core.foundation.tool import ToolCard, ToolExposure, ToolInfo
+from openjiuwen.core.foundation.tool import Tool, ToolCard, ToolExposure, ToolInfo
 from openjiuwen.core.single_agent.interrupt.exception import ToolInterruptException
 from openjiuwen.core.single_agent.interrupt.response import InterruptRequest
 from openjiuwen.core.single_agent.rail.base import (
@@ -24,9 +29,13 @@ from openjiuwen.core.single_agent.rail.base import (
     ModelCallInputs,
     ToolCallInputs,
 )
+from openjiuwen.harness.manifest.harness_elements import _build_progressive_tool_rail
 from openjiuwen.harness.prompts.builder import PromptSection, SystemPromptBuilder
+from openjiuwen.harness.prompts.sections.progressive_tool_rail import build_progressive_tool_rules_prompt
+from openjiuwen.harness.prompts.tools.tool_search import tool_search_description
 from openjiuwen.harness.rails.progressive_tool_rail import ProgressiveToolRail
 from openjiuwen.harness.schema.config import DeepAgentConfig
+from openjiuwen.harness.schema.deep_agent_spec import ProgressiveToolSpec
 from openjiuwen.harness.tools.base_tool import ToolOutput
 from openjiuwen.harness.tools.tool_discovery.tool_call import ToolCallTool
 from openjiuwen.harness.tools.tool_discovery.tool_search import ToolSearchTool
@@ -49,8 +58,9 @@ FULL_SCHEMA = {
 
 
 class _FakeSession:
-    def __init__(self, state: dict[str, Any] | None = None):
+    def __init__(self, state: dict[str, Any] | None = None, session_id: str | None = None):
         self._state = dict(state or {})
+        self.session_id = session_id
 
     def get_state(self, key):
         return self._state.get(key)
@@ -143,9 +153,13 @@ def _agent(ability_manager):
     )
 
 
-def _rail_and_agent(manager=None):
+def _rail_and_agent(manager=None, exposure="relay"):
     rail = _TestableProgressiveToolRail(
-        DeepAgentConfig(progressive_tool_enabled=True, language="cn")
+        DeepAgentConfig(
+            progressive_tool_enabled=True,
+            language="cn",
+            progressive_tool_discovered_exposure=exposure,
+        )
     )
     manager = manager or _CapturingAbilityManager()
     agent = _agent(manager)
@@ -540,3 +554,293 @@ async def test_tool_call_relays_target_rendering_without_touching_structured_res
     assert call_tool.render_for_llm(output) == "rendered error\na.py:1:x"
     assert "rendered error" not in str(output)
     assert "rendered error" not in str(output.model_dump())
+
+
+
+# --- Direct mode -------------------------------------------------------------
+
+_SLACK_INFO = ToolInfo(
+    name="slack_send_message",
+    description="Send a Slack message",
+    parameters={"type": "object", "properties": {"text": {"type": "string"}}},
+)
+_CRON_INFO = ToolInfo(name="cron_create_job", description="Create a calendar reminder", parameters=FULL_SCHEMA)
+_HIDDEN_INFO = ToolInfo(name="hidden_tool", description="Not found yet")
+
+
+def _model_call_ctx(agent, session):
+    """A model call offering every registered tool, as the ReAct loop lists them."""
+    agent.system_prompt_builder = SystemPromptBuilder(language="cn")
+    return AgentCallbackContext(
+        agent=agent,
+        inputs=ModelCallInputs(
+            tools=[
+                ToolInfo(name="tool_search", description="Search the tool registry"),
+                ToolInfo(name="tool_call", description="Execute a search result"),
+                _CRON_INFO,
+                _SLACK_INFO,
+                _HIDDEN_INFO,
+            ]
+        ),
+        session=session,
+    )
+
+
+def _direct_call_ctx(agent, session, tool_name):
+    return AgentCallbackContext(
+        agent=agent,
+        inputs=ToolCallInputs(
+            tool_call=SimpleNamespace(id=f"{tool_name}-call"),
+            tool_name=tool_name,
+            tool_args={},
+        ),
+        session=session,
+    )
+
+
+def _names(ctx):
+    return [tool.name for tool in ctx.inputs.tools]
+
+
+@pytest.mark.asyncio
+async def test_direct_mode_offers_found_tools_in_the_order_found():
+    """Found tools join the list at the end, first found first; tool_search says so."""
+
+    rail, agent, manager = _rail_and_agent(exposure="direct")
+    rail.seed_cached_tools(all_tool_infos=[_CRON_INFO, _SLACK_INFO, _HIDDEN_INFO])
+    session = _FakeSession()
+    search_tool = manager.registered["tool_search"][1]
+    await search_tool.invoke({"query": "slack", "limit": 1}, session=session)
+    await search_tool.invoke({"query": "calendar", "limit": 1}, session=session)
+    ctx = _model_call_ctx(agent, session)
+
+    await rail.before_model_call(ctx)
+
+    assert _names(ctx) == ["tool_search", "tool_call", "slack_send_message", "cron_create_job"]
+    assert ctx.inputs.tools[0].description == tool_search_description("cn", "direct")
+    assert "按它自己的名称直接调用" in agent.system_prompt_builder.build()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["changed", "removed"])
+async def test_direct_mode_drops_a_found_tool_that_changed_or_left(change):
+    rail, agent, manager = _rail_and_agent(exposure="direct")
+    rail.seed_cached_tools(all_tool_infos=[_CRON_INFO, _SLACK_INFO, _HIDDEN_INFO])
+    session = _FakeSession()
+    await manager.registered["tool_search"][1].invoke({"query": "calendar", "limit": 1}, session=session)
+    card = manager.get("cron_create_job")
+    if change == "changed":
+        card.description = "Create a calendar reminder with a colour"
+    else:
+        manager.cards.remove(card)
+    ctx = _model_call_ctx(agent, session)
+
+    await rail.before_model_call(ctx)
+
+    assert _names(ctx) == ["tool_search", "tool_call"]
+
+
+@pytest.mark.asyncio
+async def test_direct_call_by_own_name_runs_after_the_tool_call_checks():
+    rail, agent, manager = _rail_and_agent(exposure="direct")
+    rail.seed_cached_tools(all_tool_infos=[_CRON_INFO, _SLACK_INFO])
+    session = _FakeSession()
+    await manager.registered["tool_search"][1].invoke({"query": "calendar", "limit": 1}, session=session)
+
+    found = _direct_call_ctx(agent, session, "cron_create_job")
+    await rail.before_tool_call(found)
+    assert found.extra.get("_skip_tool") is None
+
+    not_searched = _direct_call_ctx(agent, session, "slack_send_message")
+    await rail.before_tool_call(not_searched)
+    assert not_searched.extra.get("_skip_tool") is True
+    assert "must be found with tool_search" in not_searched.inputs.tool_msg.content
+
+    manager.get("cron_create_job").description = "Create a calendar reminder with a colour"
+    changed = _direct_call_ctx(agent, session, "cron_create_job")
+    await rail.before_tool_call(changed)
+    assert changed.extra.get("_skip_tool") is True
+    assert "has changed" in changed.inputs.tool_msg.content
+
+
+def _openai(**fields):
+    defaults = {
+        "client_provider": "OpenAI", "api_key": "mock-api-key", "api_base": "https://api.openai.com/v1",
+        "api_mode": "responses",
+    }
+    return ModelClientConfig(**{**defaults, **fields})
+
+
+@pytest.mark.parametrize(("config", "exposure"), [
+    pytest.param(_openai(), "direct", id="openai"),
+    pytest.param(_openai(client_provider="OpenAIAccount", api_base="https://chatgpt.com/backend-api/codex"),
+                 "direct", id="chatgpt_login"),
+    pytest.param(_openai(extensions={"responses": {"announce_tools": "off"}}), "relay", id="announce_tools_off"),
+    pytest.param(_openai(client_provider="DeepSeek", api_base="https://api.deepseek.com"), "relay", id="deepseek"),
+    pytest.param(_openai(api_base="https://openrouter.ai/api/v1"), "relay", id="openrouter"),
+    pytest.param(_openai(api_mode=None), "relay", id="chat_mode"),
+])
+def test_auto_mode_is_direct_where_new_tools_are_announced_and_decided_once(config, exposure):
+    """Auto follows the model's announcement rules once; the session keeps it when the model changes."""
+
+    rail, _agent_instance, _manager = _rail_and_agent(exposure="auto")
+    session = _FakeSession()
+
+    def agent_with(model_config):
+        return SimpleNamespace(get_llm=lambda: SimpleNamespace(model_client_config=model_config))
+
+    assert rail._discovered_exposure(session, agent_with(config)) == exposure
+    switched = _openai(api_mode=None) if exposure == "direct" else _openai()
+    assert rail._discovered_exposure(session, agent_with(switched)) == exposure
+
+
+@pytest.mark.parametrize(("language", "direct_text", "relay_text"), [
+    ("cn", "可以按它自己的名称直接调用", "不要直接调用搜索结果工具名称"),
+    ("en", "so you can call them by their own name", "Do not call the result tool by its own name."),
+])
+def test_direct_mode_rules_tell_the_model_to_call_found_tools_by_name(language, direct_text, relay_text):
+    direct = build_progressive_tool_rules_prompt(language, {"cron_create_job": "Create"}, exposure="direct")
+    relay = build_progressive_tool_rules_prompt(language, {"cron_create_job": "Create"})
+
+    assert direct_text in direct
+    assert relay_text not in direct
+    assert relay_text in relay
+    assert direct_text not in relay
+    assert direct.endswith("- **cron_create_job**: Create")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("exposure", "note"), [
+    ("direct", "From your next step these tools are in your tool list: call them by their own name."),
+    ("relay", None),
+])
+async def test_search_result_says_found_tools_join_the_list_in_direct_mode(exposure, note):
+    async def search_tools(query, limit, session):
+        return [{"name": "cron_create_job", "description": "Create", "parameters": {}}]
+
+    search_tool = ToolSearchTool(search_tools=search_tools, language="en", exposure_for=lambda session: exposure)
+    output = await search_tool.invoke({"query": "calendar"}, session=_FakeSession())
+    text = search_tool.render_for_llm(output)
+
+    if note is None:
+        assert "exposure" not in output.data
+        assert text.endswith('Parameters: {}')
+    else:
+        assert output.data["exposure"] == "direct"
+        assert text.endswith(note)
+
+
+def test_discovered_exposure_setting_is_checked_and_passed_through():
+    with pytest.raises(ValueError, match="relay, direct or auto"):
+        DeepAgentConfig(progressive_tool_discovered_exposure="sometimes")
+
+    context = SimpleNamespace(extras={}, workspace=None, language="en")
+    rail = _build_progressive_tool_rail({"discovered_exposure": "direct"}, context)
+    assert rail._config.progressive_tool_discovered_exposure == "direct"
+    assert _build_progressive_tool_rail({}, context)._config.progressive_tool_discovered_exposure == "relay"
+    with pytest.raises(ValueError, match="discovered_exposure"):
+        _build_progressive_tool_rail({"discovered_exposure": "sometimes"}, context)
+
+    spec = ProgressiveToolSpec(discovered_exposure="auto")
+    assert spec.discovered_exposure == "auto"
+    assert ProgressiveToolSpec().discovered_exposure == "relay"
+
+
+# --- activate_tools ------------------------------------------------------------
+
+
+class _PriceTool(Tool):
+    def __init__(self, description="Latest price of a stock code."):
+        super().__init__(ToolCard(id="get_price", name="get_price", description=description, input_params={}))
+
+    async def invoke(self, inputs, **kwargs):
+        return "12.5"
+
+    async def stream(self, inputs, **kwargs):
+        yield await self.invoke(inputs, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_activate_tools_offers_a_hidden_tool_to_one_session_only():
+    """In relay mode too, an activated tool is in that session's list and runs by its own name."""
+
+    rail, agent, _manager = _rail_and_agent()
+    rail.seed_cached_tools(all_tool_infos=[_CRON_INFO, _SLACK_INFO])
+    session_a, session_b = _FakeSession(session_id="a"), _FakeSession(session_id="b")
+
+    assert rail.activate_tools(session_a, ["cron_create_job"]) == ["cron_create_job"]
+
+    ctx_a, ctx_b = _model_call_ctx(agent, session_a), _model_call_ctx(agent, session_b)
+    await rail.before_model_call(ctx_a)
+    await rail.before_model_call(ctx_b)
+    assert _names(ctx_a) == ["tool_search", "tool_call", "cron_create_job"]
+    assert _names(ctx_b) == ["tool_search", "tool_call"]
+
+    call_a = _direct_call_ctx(agent, session_a, "cron_create_job")
+    call_b = _direct_call_ctx(agent, session_b, "cron_create_job")
+    await rail.before_tool_call(call_a)
+    await rail.before_tool_call(call_b)
+    assert call_a.extra.get("_skip_tool") is None
+    assert call_b.extra.get("_skip_tool") is True
+
+
+@pytest.mark.asyncio
+async def test_activate_tools_registers_a_new_tool_hidden_for_its_session():
+    """A brand-new tool is registered hidden; other sessions can't see, find, call or activate it by name."""
+
+    rail, agent, manager = _rail_and_agent()
+    rail.seed_cached_tools(all_tool_infos=[_CRON_INFO])
+    session_a, session_b = _FakeSession(session_id="a"), _FakeSession(session_id="b")
+    price_tool = _PriceTool()
+
+    assert rail.activate_tools(session_a, [price_tool]) == ["get_price"]
+
+    card = manager.registered["get_price"][0]
+    assert card.exposure is ToolExposure.DEFERRED
+    assert "get_price" not in rail._collect_deferred_tool_descriptions(agent)
+    found = await manager.registered["tool_search"][1].invoke({"query": "price"}, session=session_b)
+    assert found.data["results"] == []
+    call_b = _direct_call_ctx(agent, session_b, "get_price")
+    await rail.before_tool_call(call_b)
+    assert call_b.inputs.tool_msg.content == "Unknown tool 'get_price'."
+    with pytest.raises(BaseError, match="no hidden tool named 'get_price'"):
+        rail.activate_tools(session_b, ["get_price"])
+
+    call_a = _direct_call_ctx(agent, session_a, "get_price")
+    await rail.before_tool_call(call_a)
+    assert call_a.extra.get("_skip_tool") is None
+
+    # The same tool object may join another session too.
+    assert rail.activate_tools(session_b, [price_tool]) == ["get_price"]
+    assert "get_price" in rail._offered_tool_names(session_b, "relay")
+
+    rail.uninit(agent)
+    assert "get_price" not in manager.registered
+
+
+@pytest.mark.parametrize(("entries", "message"), [
+    pytest.param(["missing_tool"], "no hidden tool named 'missing_tool'", id="unknown"),
+    pytest.param(["lookup_code"], "already visible to every session", id="visible"),
+    pytest.param(["tool_search"], "helper", id="helper"),
+    pytest.param(["cron_create_job", "missing_tool"], "missing_tool", id="one_bad_entry"),
+])
+def test_activate_tools_refuses_before_changing_anything(entries, message):
+    rail, _agent_instance, manager = _rail_and_agent()
+    rail.seed_cached_tools(all_tool_infos=[_CRON_INFO])
+    manager.cards.append(ToolCard(id="lookup_code", name="lookup_code", exposure=ToolExposure.DIRECT))
+    session = _FakeSession(session_id="a")
+
+    with pytest.raises(BaseError, match=message):
+        rail.activate_tools(session, entries)
+
+    assert rail._get_discovered_tools(session) == []
+    assert rail._get_activated_tools(session) == []
+
+
+def test_activate_tools_refuses_a_new_tool_whose_name_is_taken():
+    rail, _agent_instance, manager = _rail_and_agent()
+    rail.seed_cached_tools(all_tool_infos=[ToolInfo(name="get_price", description="Another price tool")])
+
+    with pytest.raises(BaseError, match="another tool with this name is registered"):
+        rail.activate_tools(_FakeSession(session_id="a"), [_PriceTool()])
+    assert "get_price" not in manager.registered
