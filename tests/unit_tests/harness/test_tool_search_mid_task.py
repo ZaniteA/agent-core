@@ -1,0 +1,164 @@
+# coding: utf-8
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+"""Tools that join a running DeepAgent task, end to end on the shared fake server.
+
+Two ways in: the model finds a hidden tool with ``tool_search`` and, in direct
+mode, calls it by its own name; or code adds a tool to the running task with
+``ProgressiveToolRail.activate_tools``. The model is in Responses mode on
+OpenAI's own host, where a tool added mid-task is announced in place, so each
+request still starts with the whole request before it.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+import pytest_asyncio
+
+from openjiuwen.core.foundation.llm import Model, ModelClientConfig, ModelRequestConfig
+from openjiuwen.core.foundation.tool import Tool, ToolCard, ToolExposure
+from openjiuwen.core.runner import Runner
+from openjiuwen.harness import create_deep_agent
+from openjiuwen.harness.rails.progressive_tool_rail import ProgressiveToolRail
+from tests.unit_tests.fixtures.fake_llm_servers import (  # noqa: F401  (fake_model_server is a fixture)
+    FakeToolCall,
+    fake_model_server,
+)
+
+_PRICE_PARAMS = {"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]}
+_LOOKUP_PARAMS = {"type": "object", "properties": {"company": {"type": "string"}}, "required": ["company"]}
+
+
+@pytest_asyncio.fixture
+async def runner():
+    await Runner.start()
+    yield
+    await Runner.stop()
+
+
+class _PriceTool(Tool):
+    def __init__(self, card_id: str):
+        super().__init__(ToolCard(
+            id=card_id, name="get_price", description="Latest price of a stock code.", input_params=_PRICE_PARAMS,
+        ))
+        self.codes: list[str] = []
+
+    async def invoke(self, inputs, **kwargs):
+        self.codes.append(inputs["code"])
+        return "12.5"
+
+    async def stream(self, inputs, **kwargs):
+        yield await self.invoke(inputs, **kwargs)
+
+
+class _LookupTool(Tool):
+    """Looks up a stock code; on the way it adds the price tool to the running task."""
+
+    def __init__(self, card_id: str, on_lookup):
+        super().__init__(ToolCard(
+            id=card_id, name="lookup_code", description="Stock code of a company.", input_params=_LOOKUP_PARAMS,
+            exposure=ToolExposure.DIRECT,
+        ))
+        self._on_lookup = on_lookup
+
+    async def invoke(self, inputs, **kwargs):
+        self._on_lookup(kwargs.get("session"))
+        return f"{inputs['company']}-7731"
+
+    async def stream(self, inputs, **kwargs):
+        yield await self.invoke(inputs, **kwargs)
+
+
+def _agent(agent_id: str, tools: list[Tool], **config: Any):
+    model = Model(
+        ModelClientConfig(
+            client_provider="OpenAI", api_key="mock-api-key", api_base="https://api.openai.com/v1",
+            verify_ssl=False, api_mode="responses",
+        ),
+        ModelRequestConfig(model="gpt-test"),
+    )
+    return create_deep_agent(
+        model=model,
+        card=None,
+        tool_owner_id=agent_id,
+        tools=tools,
+        progressive_tool_enabled=True,
+        enable_security_rail=False,
+        enable_model_anomaly_detection_rail=False,
+        enable_read_image_multimodal=False,
+        auto_create_workspace=False,
+        **config,
+    )
+
+
+def _tool_names(body: dict[str, Any]) -> list[str]:
+    return [tool["name"] for tool in body["tools"]]
+
+
+def _announced(body: dict[str, Any]) -> list[str]:
+    return [
+        tool["name"]
+        for item in body["input"]
+        if item.get("type") == "additional_tools"
+        for tool in item["tools"]
+    ]
+
+
+@pytest.mark.asyncio
+async def test_found_tool_is_called_by_its_own_name_in_direct_mode(fake_model_server, runner):
+    price_tool = _PriceTool("get_price_direct")
+    agent = _agent("direct_agent", [price_tool], progressive_tool_discovered_exposure="direct")
+    fake_model_server.add_reply(tool_calls=[FakeToolCall(name="tool_search", arguments={"query": "stock price"})])
+    fake_model_server.add_reply(
+        tool_calls=[FakeToolCall(name="get_price", arguments={"code": "ACME"}, call_id="call_2")]
+    )
+    fake_model_server.add_reply(text="ACME trades at 12.5.")
+
+    result = await agent.invoke({"query": "What does ACME trade at?", "conversation_id": "direct_task"})
+
+    first, second, third = [request.body for request in fake_model_server.requests]
+    assert result["output"] == "ACME trades at 12.5."
+    assert price_tool.codes == ["ACME"]
+    assert "get_price" not in _tool_names(first)
+    assert _tool_names(second) == _tool_names(third) == _tool_names(first)
+    assert second["input"][:len(first["input"])] == first["input"]
+    assert third["input"][:len(second["input"])] == second["input"]
+    assert (_announced(first), _announced(second), _announced(third)) == ([], ["get_price"], ["get_price"])
+
+
+@pytest.mark.asyncio
+async def test_tool_activated_mid_task_is_used_and_stays_in_that_task(fake_model_server, runner):
+    price_tool = _PriceTool("get_price_activated")
+    activated: list[list[str]] = []
+    agent = None
+
+    def add_price_tool(session):
+        (rail,) = agent.find_rails_by_type((ProgressiveToolRail,))
+        activated.append(rail.activate_tools(session, [price_tool]))
+
+    agent = _agent("activating_agent", [_LookupTool("lookup_code_activated", add_price_tool)])
+    fake_model_server.add_reply(tool_calls=[FakeToolCall(name="lookup_code", arguments={"company": "ACME"})])
+    fake_model_server.add_reply(
+        tool_calls=[FakeToolCall(name="get_price", arguments={"code": "ACME-7731"}, call_id="call_2")]
+    )
+    fake_model_server.add_reply(text="ACME-7731 trades at 12.5.")
+
+    result = await agent.invoke({"query": "Price of ACME?", "conversation_id": "activating_task"})
+
+    first, second, third = [request.body for request in fake_model_server.requests]
+    assert result["output"] == "ACME-7731 trades at 12.5."
+    assert (activated, price_tool.codes) == ([["get_price"]], ["ACME-7731"])
+    assert "get_price" not in _tool_names(first)
+    assert _tool_names(second) == _tool_names(third) == _tool_names(first)
+    assert second["input"][:len(first["input"])] == first["input"]
+    assert (_announced(second), _announced(third)) == (["get_price"], ["get_price"])
+
+    # Another task on the same agent doesn't see the tool: not in its tools, not in its prompt.
+    fake_model_server.add_reply(text="No price tool here.")
+    await agent.invoke({"query": "Price of ACME?", "conversation_id": "other_task"})
+
+    other = fake_model_server.requests[-1].body
+    assert "get_price" not in _tool_names(other)
+    assert _announced(other) == []
+    assert "get_price" not in str(other["instructions"]) + str(other["input"])
