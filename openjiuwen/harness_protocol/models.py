@@ -116,6 +116,9 @@ class HostCapability(str, Enum):
     # The host consumes ``ModelRequestEvent`` observations; providers open
     # their vendor-side observation channels only when it is declared.
     MODEL_REQUEST_OBSERVATION = "model_request_observation"
+    # The host consumes live model stream updates: an item event sequence per
+    # output item the model writes. Without it a host sees no such items.
+    MODEL_STREAM_OBSERVATION = "model_stream_observation"
 
 
 class DeliveryMode(str, Enum):
