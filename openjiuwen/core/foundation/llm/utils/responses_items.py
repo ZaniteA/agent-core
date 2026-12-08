@@ -25,7 +25,8 @@ and ``phase``: its text is the message's ``content``. A function-call item keeps
 
 Stores keep the items whole. A Chat request and the logs leave them out
 (:func:`without_reply_items`); exported traces show their count and types
-(:func:`reply_items_summary`).
+(:func:`reply_items_summary`), and recorded request bodies leave out each sealed
+copy (:func:`body_without_sealed_reasoning`).
 """
 
 from __future__ import annotations
@@ -145,6 +146,27 @@ def reasoning_texts(item: Mapping[str, Any]) -> list[str]:
 def is_sealed_reasoning(item: Mapping[str, Any]) -> bool:
     """Whether a reasoning item holds a sealed copy, readable only by the model that wrote it."""
     return bool(item.get("encrypted_content") or item.get("signature"))
+
+
+def body_without_sealed_reasoning(body: Any) -> Any:
+    """A Responses request body for traces: each input item's sealed copy cut down to its length.
+
+    ``encrypted_content`` becomes ``"<N characters left out>"``. A body without one comes back
+    as it is; otherwise it is copied, so the body that is sent never changes.
+    """
+    if not isinstance(body, Mapping) or not isinstance(body.get("input"), list):
+        return body
+    items = body["input"]
+    kept = [_without_sealed_copy(item) for item in items]
+    if all(new is old for new, old in zip(kept, items)):
+        return body
+    return {**body, "input": kept}
+
+
+def _without_sealed_copy(item: Any) -> Any:
+    if not isinstance(item, Mapping) or not isinstance(item.get("encrypted_content"), str):
+        return item
+    return {**item, "encrypted_content": f"<{len(item['encrypted_content'])} characters left out>"}
 
 
 def _without_items(message: Any) -> Any:
