@@ -276,6 +276,8 @@ A stream that breaks before `response.completed` (cut off, dropped or garbled) f
 
 Each reply keeps the output items the model returned in `metadata["responses_items"]`: on the message `invoke` returns, and in `stream` on the chunk of the closing event (`response.completed` or `response.incomplete`). The value holds `version`, `origin` (provider key, API host and requested model), `reasoning_tokens` and `items`. Reasoning items, encrypted content included, and other item types are kept whole; a message item keeps only `role`, `status` and `phase`, and a function-call item only `call_id`, `name` and `status`, since the text and arguments are on the message. Chat Completions requests never carry the value, the model logs leave it out, and traces show only the items' count and types. `OpenAIAccountModelClient` does the same.
 
+Images from tool results (see "Images in tool results" in the tool API docs) go inside their call's `function_call_output`, as an `[input_text, input_image]` list, on OpenAI, the ChatGPT login, OpenRouter, DeepSeek, Kimi, Qwen and MiniMax. Elsewhere (GLM, vLLM, SGLang, other servers) they stay in the user message after the tool results. `extensions.responses.tool_image_placement` overrides the choice per model. Before they are sent, tool images are fitted to the provider's documented limits: shrunk, converted to PNG, or, when the data is broken or can't be fitted, replaced by a short note. If the provider refuses the list layout, the request is sent once more with the images in a user message, and the client keeps doing that for the model. The stored history is not changed. `OpenAIAccountModelClient` does the same.
+
 **Parameters**:
 
 * **model_config** (ModelRequestConfig): Model request parameters.
@@ -333,6 +335,7 @@ Client configuration data class.
 * **max_retries** (int): Maximum retry count. Default value: `3`.
 * **verify_ssl** (bool): Whether to verify SSL certificate. Default value: `True`.
 * **ssl_cert** (str, optional): SSL certificate path. Required when `verify_ssl` is `True`. Default value: `None`.
+* **extensions** (LLMExtensionsConfig): Per-feature settings, such as `kv_cache`. Unknown keys are ignored, except in `extensions.responses`, the per-model switches of Responses mode, which refuses a key it doesn't know. Its switch `tool_image_placement` says where tool images go: `"auto"` (default: as the provider allows), `"inside"` the tool's `function_call_output`, or `"separate"`, in a user message after the tool results.
 
 ---
 

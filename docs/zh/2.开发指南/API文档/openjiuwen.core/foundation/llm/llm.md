@@ -280,6 +280,8 @@ class openjiuwen.core.foundation.llm.model_clients.responses_model_client.Respon
 
 每次回复都会在 `metadata["responses_items"]` 中保存模型返回的输出项：`invoke` 返回的消息带有该键；`stream` 则在结束事件（`response.completed` 或 `response.incomplete`）对应的块上带有该键。该值包含 `version`、`origin`（provider 键、API 主机与请求的模型）、`reasoning_tokens` 与 `items`。推理项（包括加密内容）及其他类型的输出项完整保存；消息项只保留 `role`、`status` 与 `phase`，函数调用项只保留 `call_id`、`name` 与 `status`，因为文本与参数已在消息中。Chat Completions 请求从不携带该值，模型日志不记录它，轨迹与调测信息只显示输出项的数量与类型。`OpenAIAccountModelClient` 同样如此。
 
+工具结果中的图片（见工具 API 文档“工具结果中的图片”）在 OpenAI、ChatGPT 登录、OpenRouter、DeepSeek、Kimi、Qwen 与 MiniMax 上放入对应调用的 `function_call_output`，形如 `[input_text, input_image]` 列表；其他服务（GLM、vLLM、SGLang 及其他服务器）仍放在工具结果之后的用户消息中。`extensions.responses.tool_image_placement` 可按模型覆盖这一选择。发送前，工具图片按服务商文档中的限制调整：缩小、转为 PNG，数据损坏或无法调整时替换为一条简短说明。若服务商拒绝列表形式，请求会改为把图片放在用户消息中重发一次，此后该客户端对该模型都这样发送。保存的历史不变。`OpenAIAccountModelClient` 同样如此。
+
 **参数**：
 
 * **model_config**(ModelRequestConfig)：模型请求参数。
@@ -337,6 +339,7 @@ class openjiuwen.core.foundation.llm.model_clients.openai_account_model_client.O
 * **max_retries**(int)：最大重试次数。默认值：`3`。
 * **verify_ssl**(bool)：是否验证 SSL 证书。默认值：`True`。
 * **ssl_cert**(str，可选)：SSL 证书路径。当 `verify_ssl` 为 `True` 时必填。默认值：`None`。
+* **extensions**(LLMExtensionsConfig)：按功能分组的设置，例如 `kv_cache`。未知键会被忽略，但 `extensions.responses`（Responses 模式下按模型设置的开关）会拒绝未知键。其开关 `tool_image_placement` 决定工具图片的位置：`"auto"`（默认，按服务商支持情况）、`"inside"`（放入工具的 `function_call_output`）或 `"separate"`（放在工具结果之后的用户消息中）。
 
 ---
 
