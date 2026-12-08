@@ -266,7 +266,7 @@ Saved request copies (from phase 1's Chat safety net):
   - A live broken stream or timeout, a steer stop through DeepAgent, and reasoning items for outside apps.
   - api.openai.com and the native Kimi and GLM endpoints (no keys), and DeepSeek's own endpoint, for the new abilities.
   - Linux and macOS.
-- Phase 4's scope is met on each change's own branch, as far as these checks reach. Wide runs, and the four changes run together, are out of scope for this phase.
+- Phase 4's scope is met on each change's own branch, as far as these checks reach.
 
 ### Docs sync
 
