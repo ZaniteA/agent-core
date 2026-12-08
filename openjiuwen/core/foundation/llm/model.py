@@ -236,8 +236,8 @@ class Model:
             :param timeout:
             :param stream_events: When True, chunks also carry typed updates
                 (``AssistantMessageChunk.stream_events``), and chunks with only updates come
-                too. OpenAI Responses API mode only; other clients ignore it with a warning.
-                Never sent to the provider.
+                too. OpenAI Responses API mode only; for any other client it is dropped here,
+                with one warning per model. Never sent to the provider.
             **kwargs: Other parameters
 
         Yields:
