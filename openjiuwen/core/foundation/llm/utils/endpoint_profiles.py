@@ -73,6 +73,17 @@ class ResponsesEndpointRules(BaseModel):
         tool_result_images: A tool's images go inside its ``function_call_output``, rather than in a
             user message after it.
         image_limits: The limits tool images are fitted to; None sends them as they are.
+        images_need_data_url: Only base64 images are taken: a user-message image given by its URL
+            becomes a note.
+        tool_result_files: A tool's PDFs go natively, as ``input_file`` parts inside its
+            ``function_call_output``, rather than as their text.
+        user_files: ``input_file`` parts are taken in user messages; elsewhere a file goes as its text.
+        file_data_url: How an ``input_file`` carries its bytes: True, a filename and a data URL;
+            False, bare base64 and no filename (GLM).
+        audio: Which models take audio in user messages: True for all, or model-name prefixes.
+        video: Which models take video in user messages, in the same form.
+        audio_part: The audio part's shape: ``"nested"``, ``input_audio`` holding ``data`` and
+            ``format``; ``"flat"``, ``format`` and a data URL on the part itself (Qwen).
     """
 
     model_config = ConfigDict(frozen=True)
@@ -85,6 +96,13 @@ class ResponsesEndpointRules(BaseModel):
     model_variants: bool = False
     tool_result_images: bool = False
     image_limits: ImageLimits | None = None
+    images_need_data_url: bool = False
+    tool_result_files: bool = False
+    user_files: bool = False
+    file_data_url: bool = True
+    audio: bool | tuple[str, ...] = False
+    video: bool | tuple[str, ...] = False
+    audio_part: Literal["nested", "flat"] = "nested"
 
 
 # Image limits per endpoint, from the providers' docs; a row that covers several hosts takes the strictest.
@@ -97,6 +115,8 @@ _DASHSCOPE_IMAGE_LIMITS = ImageLimits(
     max_data_url_chars=50 * 1_048_576, max_side=7680, min_side=11, max_aspect_ratio=200
 )
 _MINIMAX_IMAGE_LIMITS = ImageLimits(max_bytes=10_000_000, max_aspect_ratio=200)
+# Qwen's omni models take audio and video in user messages (by URL, or base64 under 10 MB).
+_QWEN_OMNI_MODELS = ("qwen3.8-omni",)
 
 
 DEFAULT_RESPONSES_RULES = ResponsesEndpointRules()
@@ -107,6 +127,8 @@ CHATGPT_RESPONSES_RULES = ResponsesEndpointRules(
     request_reasoning_items=True,
     tool_result_images=True,
     image_limits=_OPENAI_IMAGE_LIMITS,
+    tool_result_files=True,
+    user_files=True,
 )
 
 
@@ -152,6 +174,8 @@ ENDPOINT_PROFILES: dict[str, EndpointProfile] = {
             all_turns_models=("gpt-5.6", "gpt-6.1-sol"),
             tool_result_images=True,
             image_limits=_OPENAI_IMAGE_LIMITS,
+            tool_result_files=True,
+            user_files=True,
         ),
     ),
     "openai_compatible": EndpointProfile(name="openai_compatible"),
@@ -171,6 +195,10 @@ ENDPOINT_PROFILES: dict[str, EndpointProfile] = {
             model_variants=True,
             tool_result_images=True,
             image_limits=_OPENROUTER_IMAGE_LIMITS,
+            tool_result_files=True,
+            user_files=True,
+            audio=True,
+            video=True,
         ),
     ),
     "siliconflow": EndpointProfile(name="siliconflow"),
@@ -181,12 +209,19 @@ ENDPOINT_PROFILES: dict[str, EndpointProfile] = {
             reasoning_replay="sealed_or_text",
             tool_result_images=True,
             image_limits=_DASHSCOPE_IMAGE_LIMITS,
+            audio=_QWEN_OMNI_MODELS,
+            video=_QWEN_OMNI_MODELS,
+            audio_part="flat",
         ),
     ),
     "moonshot": EndpointProfile(
         name="moonshot",
         responses_rules=ResponsesEndpointRules(
-            name="moonshot", reasoning_replay="text", tool_result_images=True, image_limits=_MOONSHOT_IMAGE_LIMITS
+            name="moonshot",
+            reasoning_replay="text",
+            tool_result_images=True,
+            image_limits=_MOONSHOT_IMAGE_LIMITS,
+            images_need_data_url=True,
         ),
     ),
     "minimax": EndpointProfile(
@@ -201,7 +236,10 @@ ENDPOINT_PROFILES: dict[str, EndpointProfile] = {
     # Zhipu documents a text-only function_call_output, so its tool images stay in a separate message.
     "zhipu": EndpointProfile(
         name="zhipu",
-        responses_rules=ResponsesEndpointRules(name="zhipu", reasoning_replay="text", image_limits=_ZHIPU_IMAGE_LIMITS),
+        responses_rules=ResponsesEndpointRules(
+            name="zhipu", reasoning_replay="text", image_limits=_ZHIPU_IMAGE_LIMITS, user_files=True,
+            file_data_url=False,
+        ),
     ),
     "mimo": EndpointProfile(name="mimo"),
     # Self-hosted vLLM/SGLang-style OpenAI-compatible gateways. These honor
