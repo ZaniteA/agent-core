@@ -29,11 +29,17 @@ class ResponsesEndpointRules(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     name: str = "default"
+    # A tool added mid-task can be announced with an ``additional_tools`` input item at the point
+    # it appeared, so the top-level tool list and the cached start of the request stay the same.
+    # On only where the provider documents the item: DeepSeek drops unknown items silently, and
+    # vLLM moves the tools into the top-level list.
+    announces_tools: bool = False
 
 
 DEFAULT_RESPONSES_RULES = ResponsesEndpointRules()
-# The ChatGPT-login backend has no endpoint profile of its own.
-CHATGPT_RESPONSES_RULES = ResponsesEndpointRules(name="chatgpt")
+# The ChatGPT-login backend has no endpoint profile of its own. OpenAI's own Codex client
+# announces tools to it with ``additional_tools`` items.
+CHATGPT_RESPONSES_RULES = ResponsesEndpointRules(name="chatgpt", announces_tools=True)
 
 
 class EndpointProfile(BaseModel):
@@ -68,13 +74,17 @@ MESSAGE_TRANSFORMS: dict[str, Callable[[list[dict]], list[dict]]] = {
 
 
 ENDPOINT_PROFILES: dict[str, EndpointProfile] = {
-    "openai": EndpointProfile(name="openai", responses_rules=ResponsesEndpointRules(name="openai")),
+    "openai": EndpointProfile(
+        name="openai", responses_rules=ResponsesEndpointRules(name="openai", announces_tools=True)
+    ),
     "openai_compatible": EndpointProfile(name="openai_compatible"),
     "deepseek": EndpointProfile(name="deepseek", responses_rules=ResponsesEndpointRules(name="deepseek")),
     "openrouter": EndpointProfile(name="openrouter", responses_rules=ResponsesEndpointRules(name="openrouter")),
     "siliconflow": EndpointProfile(name="siliconflow"),
     "dashscope": EndpointProfile(name="dashscope", responses_rules=ResponsesEndpointRules(name="dashscope")),
-    "moonshot": EndpointProfile(name="moonshot", responses_rules=ResponsesEndpointRules(name="moonshot")),
+    "moonshot": EndpointProfile(
+        name="moonshot", responses_rules=ResponsesEndpointRules(name="moonshot", announces_tools=True)
+    ),
     "minimax": EndpointProfile(name="minimax"),
     "modelarts": EndpointProfile(name="modelarts"),
     "qianfan": EndpointProfile(name="qianfan"),

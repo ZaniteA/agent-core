@@ -20,13 +20,11 @@ from openjiuwen.core.foundation.llm.output_parsers.output_parser import BaseOutp
 from openjiuwen.core.foundation.llm.reasoning import (
     UNSET_REASONING,
     apply_reasoning_plan,
-    provider_key,
     resolve_reasoning_plan,
 )
-from openjiuwen.core.foundation.llm.schema.config import LLMApiMode, ModelClientConfig, ModelRequestConfig, ProviderType
+from openjiuwen.core.foundation.llm.schema.config import LLMApiMode, ModelClientConfig, ModelRequestConfig
 from openjiuwen.core.foundation.llm.schema.message import AssistantMessage, BaseMessage
 from openjiuwen.core.foundation.llm.schema.message_chunk import AssistantMessageChunk
-from openjiuwen.core.foundation.llm.utils.endpoint_profiles import CHATGPT_RESPONSES_RULES, resolve_responses_rules
 from openjiuwen.core.foundation.llm.utils.openai_urls import is_openai_api_host
 from openjiuwen.core.foundation.llm.utils.provider_error import format_provider_exception
 from openjiuwen.core.foundation.llm.utils.provider_utils import (
@@ -35,8 +33,9 @@ from openjiuwen.core.foundation.llm.utils.provider_utils import (
     should_omit_authorization,
 )
 from openjiuwen.core.foundation.llm.utils.request_parameter_fallback import RequestParameterFallback
-from openjiuwen.core.foundation.llm.utils.responses_items import reply_origin, without_reply_items
-from openjiuwen.core.foundation.llm.utils.responses_plan import resolve_request_plan
+from openjiuwen.core.foundation.llm.utils.responses_items import without_reply_items
+from openjiuwen.core.foundation.llm.utils.responses_plan import request_origin, resolve_request_plan
+from openjiuwen.core.foundation.llm.utils.responses_tool_layout import tool_layout_note
 from openjiuwen.core.foundation.llm.utils.responses_transport import (
     OpenAIAccountResponsesTransport,
     SharedResponsesClients,
@@ -354,18 +353,17 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         return is_openai_api_host(self.model_client_config.api_base)
 
     def _reply_origin(self, body: Mapping[str, Any]) -> dict[str, str]:
-        """Where the reply to ``body`` comes from, saved with its items (see ``responses_items``).
+        """Where the reply to ``body`` comes from, saved with its items (see ``request_origin``)."""
+        return request_origin(self.model_client_config, model=str(body.get("model") or ""))
 
-        The provider is named as the rules row is picked, so the ChatGPT login is
-        ``openaiaccount`` whether it is set by provider or by auth mode.
+    def _reply_tool_layout(self, body: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+        """The note on how ``body`` sent its tools, saved with the reply's items where tools are announced.
+
+        None where the rules row or the ``announce_tools`` option keeps the whole list at the top,
+        and for a request without tools (see ``responses_tool_layout``).
         """
-        config = self.model_client_config
-        chatgpt_login = resolve_responses_rules(config) is CHATGPT_RESPONSES_RULES
-        return reply_origin(
-            provider=ProviderType.OpenAIAccount.value.lower() if chatgpt_login else provider_key(config),
-            api_base=config.api_base,
-            model=str(body.get("model") or ""),
-        )
+        plan = resolve_request_plan(self.model_client_config, model=str(body.get("model") or ""))
+        return tool_layout_note(body) if plan.announces_tools else None
 
     @staticmethod
     def _logger():
@@ -398,6 +396,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
                 session_id=session_id,
                 extra_headers=extra_headers,
                 reply_origin=self._reply_origin(body),
+                reply_tool_layout=self._reply_tool_layout(body),
             )
         finally:
             # Closes only a client the transport owns (fallback path); a
@@ -422,6 +421,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
                 session_id=session_id,
                 extra_headers=extra_headers,
                 reply_origin=self._reply_origin(body),
+                reply_tool_layout=self._reply_tool_layout(body),
             )) as chunks:
                 async for chunk in chunks:
                     yield chunk

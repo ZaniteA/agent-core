@@ -26,6 +26,11 @@ from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
 from openjiuwen.core.foundation.llm.utils.provider_error import summarize_provider_error_text
 from openjiuwen.core.foundation.llm.utils.request_sanitizer import clean_unicode
 from openjiuwen.core.foundation.llm.utils.responses_items import RESPONSES_ITEMS_KEY, saved_reply_items
+from openjiuwen.core.foundation.llm.utils.responses_tool_layout import (
+    ToolLayout,
+    announcement_item,
+    plan_tool_layout,
+)
 from openjiuwen.core.foundation.tool import ToolInfo
 
 if TYPE_CHECKING:
@@ -120,11 +125,27 @@ def build_request_body(
 
     ``plan`` is the request plan, worked out once per request (see ``responses_plan``); it
     goes on to :func:`convert_messages`. Without one, the body is built as before.
+
+    Where the plan announces tools (``plan.announces_tools``), a tool added since the earlier
+    requests is announced with an ``additional_tools`` item at the end of the input, and the
+    top-level list stays as it was (see ``responses_tool_layout``).
     """
     if not model:
         raise OpenAIAccountResponsesError("OpenAI account Responses request requires a model.")
 
-    instructions, input_items = convert_messages(messages, plan=plan)
+    response_tools = convert_tools(tools)
+    layout = (
+        plan_tool_layout(messages, response_tools, origin=plan.origin)
+        if plan is not None and plan.announces_tools and response_tools
+        else None
+    )
+    instructions, input_items = convert_messages(
+        messages, plan=plan, tool_announcements=layout.earlier if layout is not None else None
+    )
+    if layout is not None:
+        _log_tool_layout(layout)
+        if layout.added:
+            input_items.append(announcement_item(layout.added))
     body: dict[str, Any] = {
         "model": model,
         "instructions": instructions,
@@ -143,9 +164,8 @@ def build_request_body(
         if value is not None:
             body[key] = value
 
-    response_tools = convert_tools(tools)
     if response_tools:
-        body["tools"] = response_tools
+        body["tools"] = layout.tools if layout is not None else response_tools
         body["parallel_tool_calls"] = parallel_tool_calls
         if tool_choice is not None:
             body["tool_choice"] = tool_choice
@@ -159,6 +179,14 @@ def build_request_body(
         body["tool_choice"] = _responses_tool_choice(body["tool_choice"])
     _move_response_format_to_text(body)
     return clean_unicode(body)
+
+
+def _log_tool_layout(layout: ToolLayout) -> None:
+    if layout.reset_reason:
+        logger.info("Responses request sends the whole tool list at the top again: %s.", layout.reset_reason)
+    if layout.added:
+        names = ", ".join(str(tool.get("name") or tool.get("type")) for tool in layout.added)
+        logger.info("Responses request announces tools added mid-task: %s", names)
 
 
 def expand_nested_extra_body(extra_body: Optional[dict[str, Any]]) -> dict[str, Any]:
@@ -247,16 +275,21 @@ def convert_messages(
     messages: Union[str, list[BaseMessage], list[dict]],
     *,
     plan: Optional[ResponsesRequestPlan] = None,
+    tool_announcements: Optional[Mapping[int, dict[str, Any]]] = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Map OpenJiuwen messages to Responses ``instructions`` and ``input``.
 
     ``plan`` is the request plan (see ``responses_plan``). Without one, the input is built as before.
+    ``tool_announcements`` maps the position of a message in ``messages`` to an ``additional_tools``
+    item, which goes just before that message's first item.
     """
     instructions: list[str] = []
     inputs: list[dict[str, Any]] = []
     fallback_tool_call_index = 0
 
-    for message in _message_dicts(messages):
+    for position, message in enumerate(_message_dicts(messages)):
+        if tool_announcements and position in tool_announcements:
+            inputs.append(tool_announcements[position])
         item = _ready_made_item(message)
         if item is not None:
             # Already a Responses item (reasoning, function_call, a Responses message, ...): send it as is.
@@ -354,7 +387,8 @@ class ResponsesStreamParser:
     and ``response.cancelled`` raise :class:`OpenAIAccountResponsesError`.
 
     The chunk of the closing event carries the reply's output items, tagged with
-    ``origin``, in ``metadata["responses_items"]`` (see :mod:`responses_items`):
+    ``origin`` (and with ``tool_layout`` when given), in ``metadata["responses_items"]``
+    (see :mod:`responses_items`):
     the closing event's ``response.output`` when it lists items, else the items
     that ``response.output_item.done`` events closed. A backend may send some items
     only in the closing event. They are read into the reply when item ids tell them
@@ -367,9 +401,17 @@ class ResponsesStreamParser:
     One parser instance serves exactly one response stream.
     """
 
-    def __init__(self, *, model_name: str = "", origin: Optional[Mapping[str, str]] = None) -> None:
+    def __init__(
+        self,
+        *,
+        model_name: str = "",
+        origin: Optional[Mapping[str, str]] = None,
+        tool_layout: Optional[Mapping[str, Any]] = None,
+    ) -> None:
         self._model_name = model_name
         self._origin = dict(origin) if origin is not None else {"provider": "", "host": "", "model": model_name}
+        # The note on how the request sent its tools, saved with the items (see responses_tool_layout).
+        self._tool_layout = dict(tool_layout) if tool_layout is not None else None
         # Items closed by output_item.done events, as (output index, item), in the order they closed.
         self._closed_output: list[tuple[Any, dict[str, Any]]] = []
         # Item ids of the messages, reasoning items and tool calls the stream delivered, and whether one had none.
@@ -591,6 +633,7 @@ class ResponsesStreamParser:
             final_output if final_output is not None else self._closed_output_items(),
             origin=self._origin,
             reasoning_tokens=usage.reasoning_tokens if usage is not None else 0,
+            tool_layout=self._tool_layout,
         )
         update: dict[str, Any] = {"metadata": {RESPONSES_ITEMS_KEY: saved}}
         if undelivered:

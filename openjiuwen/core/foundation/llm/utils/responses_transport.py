@@ -165,11 +165,13 @@ class OpenAIAccountResponsesTransport:
         session_id: Optional[str] = None,
         extra_headers: Optional[dict[str, str]] = None,
         reply_origin: Optional[Mapping[str, str]] = None,
+        reply_tool_layout: Optional[Mapping[str, Any]] = None,
     ) -> AssistantMessage:
         """Send a request and accumulate the streamed chunks into a single message.
 
         ``access_token=None`` sends no ``Authorization`` header (see :func:`build_headers`).
-        ``reply_origin`` is saved with the reply's items (see :class:`ResponsesStreamParser`).
+        ``reply_origin`` and ``reply_tool_layout`` are saved with the reply's items (see
+        :class:`ResponsesStreamParser`).
         """
         final_chunk: Optional[AssistantMessageChunk] = None
         async for chunk in self.stream_response(
@@ -179,6 +181,7 @@ class OpenAIAccountResponsesTransport:
             session_id=session_id,
             extra_headers=extra_headers,
             reply_origin=reply_origin,
+            reply_tool_layout=reply_tool_layout,
         ):
             final_chunk = final_chunk + chunk if final_chunk else chunk
         return message_from_stream_chunk(final_chunk)
@@ -192,11 +195,13 @@ class OpenAIAccountResponsesTransport:
         session_id: Optional[str] = None,
         extra_headers: Optional[dict[str, str]] = None,
         reply_origin: Optional[Mapping[str, str]] = None,
+        reply_tool_layout: Optional[Mapping[str, Any]] = None,
     ) -> AsyncIterator[AssistantMessageChunk]:
         """Stream response chunks from the Responses API.
 
         ``access_token=None`` sends no ``Authorization`` header (see :func:`build_headers`).
-        ``reply_origin`` is saved with the reply's items (see :class:`ResponsesStreamParser`).
+        ``reply_origin`` and ``reply_tool_layout`` are saved with the reply's items (see
+        :class:`ResponsesStreamParser`).
 
         Raises:
             ResponsesStreamInterruptedError: When the stream breaks before its closing
@@ -238,7 +243,9 @@ class OpenAIAccountResponsesTransport:
                 model_name=effective_model,
                 retry_count=None,
             )
-            parser = ResponsesStreamParser(model_name=effective_model, origin=reply_origin)
+            parser = ResponsesStreamParser(
+                model_name=effective_model, origin=reply_origin, tool_layout=reply_tool_layout
+            )
             reader = _SSEBlockReader()
             read_error: Optional[httpx.HTTPError] = None
             try:

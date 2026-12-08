@@ -5,10 +5,17 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Mapping
 
-from openjiuwen.core.foundation.llm.schema.config import ModelClientConfig, ResponsesExtensionConfig
-from openjiuwen.core.foundation.llm.utils.endpoint_profiles import ResponsesEndpointRules, resolve_responses_rules
+from openjiuwen.core.foundation.llm.reasoning import provider_key
+from openjiuwen.core.foundation.llm.schema.config import ModelClientConfig, ProviderType, ResponsesExtensionConfig
+from openjiuwen.core.foundation.llm.utils.endpoint_profiles import (
+    CHATGPT_RESPONSES_RULES,
+    ResponsesEndpointRules,
+    resolve_responses_rules,
+)
+from openjiuwen.core.foundation.llm.utils.responses_items import reply_origin
 
 
 @dataclass(frozen=True)
@@ -19,11 +26,34 @@ class ResponsesRequestPlan:
     ``extensions.responses`` options and the target model. ``convert_messages`` and
     ``build_request_body`` take it; without one they build the request as before. A field
     arrives with the feature that reads it.
+
+    ``origin`` is where the reply will come from, as its saved items name it (see
+    :func:`request_origin`). A plan without one matches no saved reply.
     """
 
     model: str
     rules: ResponsesEndpointRules
     options: ResponsesExtensionConfig
+    origin: Mapping[str, str] = field(default_factory=dict)
+
+    @property
+    def announces_tools(self) -> bool:
+        """Whether a tool added mid-task is announced in place: the rules row allows it and the option isn't off."""
+        return self.rules.announces_tools and self.options.announce_tools != "off"
+
+
+def request_origin(config: ModelClientConfig, *, model: str) -> dict[str, str]:
+    """Where a reply to ``model`` with ``config`` comes from, saved with its items (see ``responses_items``).
+
+    The provider is named as the rules row is picked, so the ChatGPT login is
+    ``openaiaccount`` whether it is set by provider or by auth mode.
+    """
+    chatgpt_login = resolve_responses_rules(config) is CHATGPT_RESPONSES_RULES
+    return reply_origin(
+        provider=ProviderType.OpenAIAccount.value.lower() if chatgpt_login else provider_key(config),
+        api_base=config.api_base,
+        model=model,
+    )
 
 
 def resolve_request_plan(config: ModelClientConfig, *, model: str) -> ResponsesRequestPlan:
@@ -35,4 +65,5 @@ def resolve_request_plan(config: ModelClientConfig, *, model: str) -> ResponsesR
         model=model,
         rules=resolve_responses_rules(config),
         options=config.extensions.responses.model_copy(deep=True),
+        origin=request_origin(config, model=model),
     )
