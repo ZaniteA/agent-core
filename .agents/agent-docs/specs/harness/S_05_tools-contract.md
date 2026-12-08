@@ -18,7 +18,7 @@ author_email: yangzequ1@huawei.com
 |---|---|
 | 类型 | spec |
 | 关联模块 | `openjiuwen/harness/tools/`（130 文件）、`openjiuwen/harness/schema/task.py`、`openjiuwen/core/foundation/tool/base.py`（`Tool.render_for_llm`） |
-| 最近一次修订日期 | 2026-11-12 |
+| 最近一次修订日期 | 2026-12-08 |
 | 关联 feature | `F_04_tool-result-llm-rendering.md`、`F_05_browser-task-integrity.md`、F_12_browser-jev-shared-observation、F_13_browser-local-decision-loop、F_21_cua-desktop-subagent、F_23_progressive-tool-discovery-metadata、F_20261104_1720_tool-execution-environment |
 
 ## 范围 / 边界
@@ -66,6 +66,17 @@ i18n、工具生命周期。`tools/` 是 harness 最大的子模块（130 文件
    调用 schema 或单工具授权指纹。
    索引版本必须包含这些发现元数据，原地修改别名也会触发重建。未声明或格式错误时保持
    原名称、描述和参数的旧检索行为。
+   `DeepAgentConfig.progressive_tool_discovered_exposure` 决定找到的工具如何交给模型：
+   `relay`（默认）只经 `tool_call`；`direct` 把本会话找到的工具按找到顺序追加到工具列表，
+   模型按自身名称调用；`auto` 在会话首次模型调用时判定一次并存入会话状态——Responses 模式
+   且请求计划会原位宣告任务中途新增的工具时取 direct，否则取 relay。直调与 `tool_call`
+   做同样的校验：仍已注册、仍为 deferred、单工具指纹未变；任一不满足即不再提供，直调被拒。
+   `tool_call` 在 direct 模式下保留作兜底。
+   `ProgressiveToolRail.activate_tools(session, names)` 供 rail 或外部应用把工具加入单个
+   运行中的任务（任何模式下都生效）：拒绝未知工具、已对所有会话可见的工具和
+   `tool_search` / `tool_call` 本身，任一条目被拒时整批不生效；对本 agent 新的 `Tool`
+   以 deferred 注册并只归属该会话，不进入目录、BM25 索引和目录指纹，其他会话直调按未知
+   工具拒绝；rail `uninit` 时撤销这些注册（校验 card 身份）。
 4. **工具分组簇**：
    - web：`create_web_tools()`（fetch / free_search / paid_search）+ `WebFreeSearchTool` /
      `WebFetchWebpageTool`；`is_free_search_enabled()` / `is_paid_search_enabled()` 门控。
