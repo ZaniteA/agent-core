@@ -276,6 +276,17 @@ A stream that breaks before `response.completed` (cut off, dropped or garbled) f
 
 Each reply keeps the output items the model returned in `metadata["responses_items"]`: on the message `invoke` returns, and in `stream` on the chunk of the closing event (`response.completed` or `response.incomplete`). The value holds `version`, `origin` (provider key, API host and requested model), `reasoning_tokens` and `items`. Reasoning items, encrypted content included, and other item types are kept whole; a message item keeps only `role`, `status` and `phase`, and a function-call item only `call_id`, `name` and `status`, since the text and arguments are on the message. Chat Completions requests never carry the value, the model logs leave it out, and traces show only the items' count and types. `OpenAIAccountModelClient` does the same.
 
+Tools added mid-task: on OpenAI's own API hosts, with the ChatGPT login (`OpenAIAccountModelClient`) and with Kimi
+(Moonshot), a tool that wasn't in the conversation's previous request is announced with an `additional_tools` input item
+at the end of the input. The top-level `tools` list and everything sent before stay the same, so the provider can reuse
+its prompt cache. For this, each reply also saves `tool_layout` in `responses_items`, a short note on how its request
+sent its tools, and the next request builds on it. A removed or changed tool, a last reply from another provider, host
+or model, or a history that lost a note sends the whole list at the top again, with an info log line. Every other
+provider (DeepSeek, which drops unknown items, GLM, Qwen, OpenRouter, vLLM, SGLang and other servers) always gets the
+whole list at the top. `extensions.responses.announce_tools` set to `"off"` keeps the whole list at the top for that
+model; the default is `"auto"`. If a model refuses the item, the request is sent once more with those tools at the end
+of the top-level list, and the client sends that model's later requests the same way.
+
 **Parameters**:
 
 * **model_config** (ModelRequestConfig): Model request parameters.
