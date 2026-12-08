@@ -597,7 +597,7 @@ class ResponsesStreamParser:
             # Joined here, not added as chunks: adding would renumber the tool calls.
             tool_calls = [call for chunk in undelivered for call in chunk.tool_calls or ()]
             update.update(
-                content="".join(chunk.content for chunk in undelivered),
+                content="".join(chunk.content for chunk in undelivered if isinstance(chunk.content, str)),
                 reasoning_content="".join(chunk.reasoning_content or "" for chunk in undelivered) or None,
                 tool_calls=tool_calls or None,
             )
