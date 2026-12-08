@@ -303,3 +303,20 @@ async def test_trace_frames_record_the_request_body_without_sealed_copies(fake_m
     ]
     assert history[0].metadata["responses_items"]["items"][0]["encrypted_content"] == "gAAAA-sealed"
 
+
+@pytest.mark.asyncio
+async def test_a_refused_summary_is_retried_without_it_and_left_out_for_that_model_after(fake_model_server):
+    """OpenAI refuses summaries until the organisation is verified; the answer must still come."""
+    fake_model_server.add_error(400, "Your organization must be verified to generate reasoning summaries.")
+    fake_model_server.add_reply(text="First.")
+    fake_model_server.add_reply(text="Second.")
+    model = Model(_config(_OPENAI), ModelRequestConfig(model=_MODEL, reasoning=_HIGH))
+
+    answers = [(await model.invoke("hello")).content, (await model.invoke("hello")).content]
+
+    assert answers == ["First.", "Second."]
+    assert [request.body["reasoning"] for request in fake_model_server.requests] == [
+        {"effort": "high", "summary": "auto", "context": "all_turns"},
+        {"effort": "high", "context": "all_turns"},
+        {"effort": "high", "context": "all_turns"},
+    ]
