@@ -70,6 +70,7 @@ generated: true
 | [harness/tools/shell/bash](#module-harness-tools-shell-bash) |
 | [harness/tools/subagent](#module-harness-tools-subagent) |
 | [harness/tools/worktree](#module-harness-tools-worktree) |
+| [harness_protocol](#module-harness_protocol) |
 | [harness_providers](#module-harness_providers) |
 | [rsi/harness_rsi/evaluator](#module-rsi-harness_rsi-evaluator) |
 | [symphony](#module-symphony) |
@@ -492,6 +493,7 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
+| [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) | D | Native Responses API support in agent-core (issue 2898) | AlbertYulius | — |
 | [B_20261103_1050_grandocean-review-feedback](bugfix/core_runtime/B_20261103_1050_grandocean-review-feedback.md) | B | grandocean 七项检视意见的兼容性修复 | alan_cheng | 无独立 D：用户明确要求按已有七条检视意见直接开发并补测试，无独立设计文档。 |
 | [B_20261104_2030_cancellation-cause-lifecycle](bugfix/core_runtime/B_20261104_2030_cancellation-cause-lifecycle.md) | B | 压缩取消一律误报 failed 及标记生命周期残留窗口缺陷 | CharlesWang2030 | 无独立 D：c4e52b7c 引入 cancellation cause 注册表属于常规缺陷修复，未归档独立设计；本次为对该提交检视发现的标记生命周期缺陷的后续修复，沿用注册表现有契约（TTL、非消费式 resolve、前缀继承）。 |
 | [B_20261111_2314_clear-messages-window-truncation](bugfix/core_runtime/B_20261111_2314_clear-messages-window-truncation.md) | B | clear_messages 因窗口截断无法清空底层缓冲导致旧消息重回模型上下文 | CharlesWang2030 | 无独立 D：契约违背的常规缺陷修复，未归档独立设计；清空语义以 context_engine/base.py 抽象方法 docstring 为唯一契约依据，修复方向为使实现回归既有契约，无新增契约或方案取舍。 |
@@ -513,9 +515,10 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [D-20261112-1120-goal-assessment-isolation](designs/active/D-20261112-1120-goal-assessment-isolation/design.md) | D | Goal 独立评估的轨迹与执行上下文隔离 | alan_cheng | — |
+| [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) | D | Native Responses API support in agent-core (issue 2898) | AlbertYulius | — |
 | [F_20261103_0928_model-group-routed-model](features/F_20261103_0928_model-group-routed-model.md) | F | 模型组路由模型的全程命名与可观测 | hh0205 | 无独立 D：issue |
 | [F_20261112_1120_goal-assessment-isolation](features/F_20261112_1120_goal-assessment-isolation.md) | F | Goal 评估调用的观测隔离实施 | alan_cheng | [D-20261112-1120-goal-assessment-isolation](designs/active/D-20261112-1120-goal-assessment-isolation/design.md) |
-| [F_20261202_2259_responses-separate-connector](features/F_20261202_2259_responses-separate-connector.md) | F | Responses phase 1: a separate ResponsesModelClient | AlbertYulius | D-20261127-1102-responses-native-support（非本仓或待定位） |
+| [F_20261202_2259_responses-separate-connector](features/F_20261202_2259_responses-separate-connector.md) | F | Responses phase 1: a separate ResponsesModelClient | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 | [B_20261105_1628_llm-usage-model-name-response-first](bugfix/core_runtime/B_20261105_1628_llm-usage-model-name-response-first.md) | B | LLM usage.model_name 改为响应体 model 优先 | yidaaichixia | 无独立 D：语义纠错类修复；依据 GenAI 语义约定对 gen_ai.response.model 的定义（生成响应的模型名）与同文件 response_model 既有响应体优先取法，无独立方案取舍需要设计文档。 |
 | [B_20261110_2112_anthropic-disabled-thinking-fallback](bugfix/core_runtime/B_20261110_2112_anthropic-disabled-thinking-fallback.md) | B | Anthropic Messages 支持图谱关闭思考失败后的回退 | lin-xiaoyu | 无独立 D：补齐已有请求级关闭思考回退在 Anthropic 非流式调用中的接入。 |
 | [B_20261116_1636_glm53-flash-reasoning-levels](bugfix/core_runtime/B_20261116_1636_glm53-flash-reasoning-levels.md) | B | GLM-5.3-Flash 推理强度与禁用编码修复 | lizhiyuan | 无独立 D：用户已确认继续采用端点/模型族静态能力表；本次仅补齐既有 Zhipu 配置的一个模型族，无独立设计。 |
@@ -574,6 +577,7 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
+| [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) | D | Native Responses API support in agent-core (issue 2898) | AlbertYulius | — |
 | [F_20261124_1707_checkpoint-step-resume-develop](features/F_20261124_1707_checkpoint-step-resume-develop.md) | F | 单 Agent 按 Step 断点续跑移植到 develop | n993577028 | 无独立 D：core 侧正式落地的方案先在 dev-stable 实现并评审（agent-core |
 | [B_20261103_1050_grandocean-review-feedback](bugfix/core_runtime/B_20261103_1050_grandocean-review-feedback.md) | B | grandocean 七项检视意见的兼容性修复 | alan_cheng | 无独立 D：用户明确要求按已有七条检视意见直接开发并补测试，无独立设计文档。 |
 | [S_01_runtime-data-compatibility](specs/core_runtime/S_01_runtime-data-compatibility.md) | S | 运行时身份、持久化与流式结束兼容规约 | alan_cheng | — |
@@ -604,7 +608,8 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
-| [F_20261202_2259_responses-separate-connector](features/F_20261202_2259_responses-separate-connector.md) | F | Responses phase 1: a separate ResponsesModelClient | AlbertYulius | D-20261127-1102-responses-native-support（非本仓或待定位） |
+| [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) | D | Native Responses API support in agent-core (issue 2898) | AlbertYulius | — |
+| [F_20261202_2259_responses-separate-connector](features/F_20261202_2259_responses-separate-connector.md) | F | Responses phase 1: a separate ResponsesModelClient | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 | [F_20261204_1150_tool-call-timeout](features/F_20261204_1150_tool-call-timeout.md) | F | 显式工具超时与父子 agent 配置继承 | lizhiyuan | 无独立 D：依据用户桌面 design.md 第二部分与本会话确认的增量要求实施；未新建仓内设计文档。 |
 | [B_20261117_1727_anthropic-output-limit-errors](bugfix/openjiuwen/core/B_20261117_1727_anthropic-output-limit-errors.md) | B | 模型输出上限截断可见错误修复 | lizhiyuan | 无独立 D：用户在本轮会话确认的 Anthropic 输出上限错误处理范围，未形成独立设计文档。 |
 | [B_20261127_1146_browser-screenshots-reach-model](bugfix/harness/B_20261127_1146_browser-screenshots-reach-model.md) | B | Browser screenshots never reached vision models | AlbertYulius | 无独立 D：No design covers this fix. The bug was found while planning the Responses API work (issue |
@@ -698,6 +703,7 @@ generated: true
 |---|---|---|---|---|
 | [D-20261110-1903-team-goal-mode](designs/active/D-20261110-1903-team-goal-mode/design.md) | D | Team Leader 与成员 Goal 模式设计方案 | alan_cheng | — |
 | [D-20261112-1120-goal-assessment-isolation](designs/active/D-20261112-1120-goal-assessment-isolation/design.md) | D | Goal 独立评估的轨迹与执行上下文隔离 | alan_cheng | — |
+| [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) | D | Native Responses API support in agent-core (issue 2898) | AlbertYulius | — |
 | [SDD-0006](designs/archive/SDD-0006-native-harness-async-tool-control-and-spill/design.md) | D | 原生 Harness 异步工具管控框架与磁盘溢写 | @alan_cheng | — |
 | [SDD-0022](designs/proposals/SDD-0022-trajectory-observability-framework/design.md) | D | 轨迹观测框架：基于 OTel GenAI 语义约定的 Harness 与 Team 轨迹采集和处理 | @alan_cheng | — |
 | [SDD-0024](designs/proposals/SDD-0024-trajectory-projection-evolution-rl/design.md) | D | 轨迹投影：把 OTel 标准轨迹投影为自演进与在线 AgentRL 输入 | @alan_cheng | — |
@@ -930,6 +936,14 @@ generated: true
 |---|---|---|---|---|
 | [B_20261203_0012_windows-test-env-platform-gating](bugfix/core_runtime/B_20261203_0012_windows-test-env-platform-gating.md) | B | Windows 上四组单测误报：环境变量槽位、子进程探针环境、POSIX-only 特性缺 gating、git 路径分隔符 | linghb | 无独立 D：平台特定测试修复与一处返回值归一，不改变公开契约，无需独立设计。 |
 
+<a id="module-harness_protocol"></a>
+
+## harness_protocol
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) | D | Native Responses API support in agent-core (issue 2898) | AlbertYulius | — |
+
 <a id="module-harness_providers"></a>
 
 ## harness_providers
@@ -937,6 +951,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [D-20261110-1839-leader-external-harness](designs/active/D-20261110-1839-leader-external-harness/design.md) | D | Leader 三方 Harness 插拔设计方案 | alan_cheng | — |
+| [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) | D | Native Responses API support in agent-core (issue 2898) | AlbertYulius | — |
 | [F_20261104_1638_drop-llm-span-cost-attrs](features/F_20261104_1638_drop-llm-span-cost-attrs.md) | F | LLM span 去掉 usage cost 属性（openjiuwen.gen_ai.usage.*_cost） | weixin_39960157 | 无独立 D：纯删减类变更（去掉一处已定属性的发射），无方案级取舍需要独立设计；键的引入背景与命名迁移见 |
 | [B_20261203_2052_claude-split-assistant-duplicate-output](bugfix/harness/B_20261203_2052_claude-split-assistant-duplicate-output.md) | B | Claude Code 把一条消息拆成多条 AssistantMessage 时整段文本重复输出 | alan_cheng | 无独立 D：映射层的标识修正，协议与 IO adapter 契约不变，无需独立设计。 |
 | [B_20261203_2125_external-leader-reply-never-committed](bugfix/agent_teams/B_20261203_2125_external-leader-reply-never-committed.md) | B | 外部 Leader 的回复没有收尾 answer，宿主不提交最后一段回复 | alan_cheng | 无独立 D：补齐外部 Leader 与原生 Leader 相同的回合收尾输出，协议不变，无需独立设计。 |

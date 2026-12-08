@@ -19,9 +19,13 @@ generated: true
 | [agent_teams](#module-agent_teams) |
 | [agent_teams/extensions](#module-agent_teams-extensions) |
 | [agent_teams/workflow](#module-agent_teams-workflow) |
+| [core/context_engine](#module-core-context_engine) |
 | [core/foundation/llm](#module-core-foundation-llm) |
+| [core/session](#module-core-session) |
+| [core/single_agent](#module-core-single_agent) |
 | [extensions/observability](#module-extensions-observability) |
 | [harness](#module-harness) |
+| [harness_protocol](#module-harness_protocol) |
 | [harness_providers](#module-harness_providers) |
 | [未分类](#module-unclassified) |
 
@@ -116,15 +120,51 @@ generated: true
 | [SDD-0018](archive/SDD-0018-swarmflow-team-runtime-binding/design.md) | Swarmflow 启停与 Team 生命周期联动（小飞机控灯 / 恢复裁决 / 冷启动续跑） | shipped | @chenchunzhou | core | 2026-09-18 |
 | [SDD-0027](archive/SDD-0027-swarmflow-per-run-journal-wal-split/design.md) | Swarmflow Journal/WAL 按 run 拆分与 WAL 日志化治理 | shipped | @xiajing | core | 2026-09-16 |
 
+<a id="module-core-context_engine"></a>
+
+## core/context_engine
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261127-1102-responses-native-support](proposals/D-20261127-1102-responses-native-support/design.md) | Native Responses API support in agent-core (issue 2898) | draft | AlbertYulius | core | 2026-12-04 |
+
 <a id="module-core-foundation-llm"></a>
 
 ## core/foundation/llm
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261127-1102-responses-native-support](proposals/D-20261127-1102-responses-native-support/design.md) | Native Responses API support in agent-core (issue 2898) | draft | AlbertYulius | core | 2026-12-04 |
 
 ### 开发中 (active)
 
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [D-20261112-1120-goal-assessment-isolation](active/D-20261112-1120-goal-assessment-isolation/design.md) | Goal 独立评估的轨迹与执行上下文隔离 | in-development | alan_cheng | observability | 2026-11-12 |
+
+<a id="module-core-session"></a>
+
+## core/session
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261127-1102-responses-native-support](proposals/D-20261127-1102-responses-native-support/design.md) | Native Responses API support in agent-core (issue 2898) | draft | AlbertYulius | core | 2026-12-04 |
+
+<a id="module-core-single_agent"></a>
+
+## core/single_agent
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261127-1102-responses-native-support](proposals/D-20261127-1102-responses-native-support/design.md) | Native Responses API support in agent-core (issue 2898) | draft | AlbertYulius | core | 2026-12-04 |
 
 <a id="module-extensions-observability"></a>
 
@@ -151,6 +191,7 @@ generated: true
 
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
+| [D-20261127-1102-responses-native-support](proposals/D-20261127-1102-responses-native-support/design.md) | Native Responses API support in agent-core (issue 2898) | draft | AlbertYulius | core | 2026-12-04 |
 | [SDD-0022](proposals/SDD-0022-trajectory-observability-framework/design.md) | 轨迹观测框架：基于 OTel GenAI 语义约定的 Harness 与 Team 轨迹采集和处理 | draft | @alan_cheng | observability | 2026-09-15 |
 | [SDD-0024](proposals/SDD-0024-trajectory-projection-evolution-rl/design.md) | 轨迹投影：把 OTel 标准轨迹投影为自演进与在线 AgentRL 输入 | draft | @alan_cheng | observability | 2026-09-15 |
 
@@ -167,9 +208,25 @@ generated: true
 |---|---|---|---|---|---|
 | [SDD-0006](archive/SDD-0006-native-harness-async-tool-control-and-spill/design.md) | 原生 Harness 异步工具管控框架与磁盘溢写 | shipped | @alan_cheng | harness | 2026-06-24 |
 
+<a id="module-harness_protocol"></a>
+
+## harness_protocol
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261127-1102-responses-native-support](proposals/D-20261127-1102-responses-native-support/design.md) | Native Responses API support in agent-core (issue 2898) | draft | AlbertYulius | core | 2026-12-04 |
+
 <a id="module-harness_providers"></a>
 
 ## harness_providers
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261127-1102-responses-native-support](proposals/D-20261127-1102-responses-native-support/design.md) | Native Responses API support in agent-core (issue 2898) | draft | AlbertYulius | core | 2026-12-04 |
 
 ### 开发中 (active)
 
