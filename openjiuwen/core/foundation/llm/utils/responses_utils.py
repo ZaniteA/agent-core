@@ -26,6 +26,7 @@ from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
 from openjiuwen.core.foundation.llm.utils.provider_error import summarize_provider_error_text
 from openjiuwen.core.foundation.llm.utils.request_sanitizer import clean_unicode
 from openjiuwen.core.foundation.llm.utils.responses_items import RESPONSES_ITEMS_KEY, saved_reply_items
+from openjiuwen.core.foundation.llm.utils.responses_tool_images import tool_image_content
 from openjiuwen.core.foundation.tool import ToolInfo
 
 if TYPE_CHECKING:
@@ -290,10 +291,17 @@ def convert_messages(
                 fallback_tool_call_index += 1
             continue
 
+        content = message.get("content")
+        if plan is not None:
+            # Tool images go with their calls and fit the provider's limits (see responses_tool_images).
+            content = tool_image_content(message, inputs, plan)
+            if content is None:
+                continue
+            content_text = _content_as_text(content)
         inputs.append(
             {
                 "role": "user",
-                "content": _user_content_parts(message.get("content"), content_text),
+                "content": _user_content_parts(content, content_text),
             }
         )
 
