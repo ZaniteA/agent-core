@@ -38,10 +38,12 @@ from openjiuwen.core.foundation.llm import (
     OpenAIModelClient,
 )
 from openjiuwen.core.foundation.llm.model_clients.openai_account_model_client import DEFAULT_OPENAI_ACCOUNT_BASE_URL
+from openjiuwen.core.foundation.llm.utils.responses_items import RESPONSES_ITEMS_KEY
 from openjiuwen.core.foundation.llm.utils.responses_transport import OpenAIAccountResponsesTransport
 from openjiuwen.core.kv_cache.kv_cache_model_hook import KVCacheModelHook
 from openjiuwen.core.runner import Runner
 from openjiuwen.core.runner.callback.events import LLMCallEvents
+from tests.unit_tests.core.foundation.llm.test_responses_stream_reading import _ITEM_END_CASES, _TOOL_CALL_ID_CASES
 from tests.unit_tests.fixtures.fake_llm_servers import (  # noqa: F401  (fake_model_server is a pytest fixture)
     StreamFault,
     fake_model_server,
@@ -198,6 +200,47 @@ def _joined(updates: list, kind: ModelStreamEventKind) -> str:
     return "".join(update.delta for update in updates if update.kind == kind)
 
 
+# The item type each kind of delta belongs to.
+_DELTA_ITEM_TYPES = {
+    ModelStreamEventKind.TEXT_DELTA: "message",
+    ModelStreamEventKind.REASONING_DELTA: "reasoning",
+    ModelStreamEventKind.ARGUMENTS_DELTA: "function_call",
+}
+
+
+def _assert_updates_follow_the_chunks(chunks: list) -> int:
+    """Check that each update names the item its chunk's output went to; return how many items started.
+
+    A chunk's deltas say exactly what the chunk adds, an arguments delta under the call id and
+    position of the chunk's tool call. A delta belongs to an open item of its own type. An item
+    is done before another one with the same type, item id and output index starts.
+    """
+    open_items, started = set(), 0
+    for chunk in chunks:
+        updates = chunk.stream_events
+        assert _joined(updates, ModelStreamEventKind.TEXT_DELTA) == (chunk.content or ""), updates
+        assert _joined(updates, ModelStreamEventKind.REASONING_DELTA) == (chunk.reasoning_content or ""), updates
+        arguments = [
+            (update.call_id, update.tool_call_index, update.delta)
+            for update in updates
+            if update.kind == ModelStreamEventKind.ARGUMENTS_DELTA
+        ]
+        assert arguments == [(call.id, call.index, call.arguments) for call in chunk.tool_calls or () if call.arguments]
+        for update in updates:
+            item = (update.item_type, update.item_id, update.output_index)
+            if update.kind == ModelStreamEventKind.ITEM_STARTED:
+                assert item not in open_items, update
+                open_items.add(item)
+                started += 1
+            elif update.kind == ModelStreamEventKind.ITEM_DONE:
+                assert item in open_items, update
+                open_items.remove(item)
+            elif update.kind in _DELTA_ITEM_TYPES:
+                assert (update.item_type, item in open_items) == (_DELTA_ITEM_TYPES[update.kind], True), update
+    assert not open_items, "every started item is done"
+    return started
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "blocks, provider_event_types",
@@ -240,6 +283,93 @@ async def test_each_stream_style_gives_ordered_updates(blocks, provider_event_ty
     assert arguments == {call.id: call.arguments for call in merged.tool_calls or ()}
     # Events the reader doesn't interpret come as they are; known framing (parts, .done events) gives nothing.
     assert {update.event_type for update in updates if update.event_type} == provider_event_types
+
+
+def _at_0(event_type: str, **fields) -> dict:
+    """An event at output index 0, where some gateways put every item."""
+    return {"type": event_type, "output_index": 0, **fields}
+
+
+_THINKING = {
+    "type": "reasoning",
+    "id": "rs_1",
+    "status": "completed",
+    "summary": [],
+    "content": [{"type": "reasoning_text", "text": "Think."}],
+}
+_SECOND_CALL = {**_CALL, "id": "fc_2", "call_id": "call_2", "name": "get_time", "arguments": '{"zone": "CET"}'}
+# The stream reader's own gateway cases (reused or missing item ids and output indexes,
+# repeated done events), then gateways that put several open items at one output index.
+_GATEWAY_CASES = [
+    *(pytest.param(events, id=f"reader-{case_id}") for case_id, events, _, _ in _ITEM_END_CASES),
+    *(pytest.param(events, id=f"reader-calls-{case_id}") for case_id, events, _ in _TOOL_CALL_ID_CASES),
+    pytest.param(
+        [
+            _at_0("response.output_item.added", item={**_THINKING, "content": []}),
+            _at_0("response.reasoning_text.delta", item_id="rs_1", delta="Think."),
+            _at_0("response.output_item.added", item={**_ANSWER, "content": []}),
+            _at_0("response.output_text.delta", item_id="msg_1", delta="Sunny in Paris."),
+            _at_0("response.output_item.done", item=_ANSWER),
+            _at_0("response.output_item.done", item=_THINKING),
+        ],
+        id="reasoning-and-message-at-index-0",
+    ),
+    pytest.param(
+        [
+            _at_0("response.output_item.added", item={**_CALL, "arguments": ""}),
+            _at_0("response.output_item.added", item={**_SECOND_CALL, "arguments": ""}),
+            _at_0("response.function_call_arguments.delta", item_id="fc_1", delta='{"city": '),
+            _at_0("response.function_call_arguments.delta", item_id="fc_2", delta='{"zone": "CET"}'),
+            _at_0("response.function_call_arguments.delta", item_id="fc_1", delta='"Paris"}'),
+            _at_0("response.output_item.done", item=_SECOND_CALL),
+            _at_0("response.output_item.done", item=_CALL),
+        ],
+        id="parallel-calls-at-index-0",
+    ),
+    pytest.param(
+        [
+            {"type": "response.reasoning_text.delta", "delta": "Think."},
+            {"type": "response.output_text.delta", "delta": "Sunny in Paris."},
+            {"type": "response.output_item.done", "output_index": 0, "item": _THINKING},
+            {"type": "response.output_item.done", "output_index": 1, "item": _ANSWER},
+        ],
+        id="reasoning-and-text-deltas-without-ids",
+    ),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("events", _GATEWAY_CASES)
+async def test_updates_pair_with_items_as_the_chunks_do(events):
+    model = _replaying_model(_blocks([_CREATED, *events, _COMPLETED]))
+
+    chunks = [chunk async for chunk in model.stream("Hello.", stream_events=True)]
+
+    # One item per output item of the reply: a delta never opens a second item, or lands in another item.
+    saved = sum(chunks[1:], chunks[0]).metadata[RESPONSES_ITEMS_KEY]["items"]
+    assert _assert_updates_follow_the_chunks(chunks) == len(saved)
+
+
+@pytest.mark.asyncio
+async def test_a_call_named_only_at_its_done_event_gives_each_call_its_own_arguments():
+    added = {key: value for key, value in _CALL.items() if key != "call_id"}
+    events = [
+        _CREATED,
+        {"type": "response.output_item.added", "output_index": 0, "item": {**added, "arguments": ""}},
+        {"type": "response.function_call_arguments.delta", "item_id": "fc_1", "output_index": 0, "delta": '{"city": '},
+        {"type": "response.function_call_arguments.delta", "item_id": "fc_1", "output_index": 0, "delta": '"Paris"}'},
+        {"type": "response.output_item.done", "output_index": 0, "item": _CALL},
+        _COMPLETED,
+    ]
+    model = _replaying_model(_blocks(events))
+
+    chunks = [chunk async for chunk in model.stream("Hello.", stream_events=True)]
+
+    # The reader calls the call fc_1 until the done event names it call_1, a new call id, so the
+    # chunks give two calls (an older rule of the reader). The updates follow the chunks: one
+    # item per call, and each call's arguments once, under its own call id.
+    merged = sum(chunks[1:], chunks[0])
+    assert _assert_updates_follow_the_chunks(chunks) == len(merged.tool_calls)
 
 
 @pytest.mark.asyncio
