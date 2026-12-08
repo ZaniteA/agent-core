@@ -337,10 +337,16 @@ class DeepAgentConfig:
     # construction retains its original argument order.
     subagent_registration_mode: Literal["legacy", "event"] = "legacy"
     event_subagent_configs: Optional[List["SubAgentConfig"]] = None
+    # How tools found by tool_search reach the model: "relay" (only through tool_call),
+    # "direct" (added to the tool list, called by their own name) or "auto" (direct where
+    # the model announces new tools in place, relay elsewhere; decided once per session).
+    progressive_tool_discovered_exposure: Literal["relay", "direct", "auto"] = "relay"
 
     def __post_init__(self) -> None:
         if self.tool_registration_mode not in ("legacy", "event"):
             raise ValueError("tool_registration_mode must be legacy or event")
+        if self.progressive_tool_discovered_exposure not in ("relay", "direct", "auto"):
+            raise ValueError("progressive_tool_discovered_exposure must be relay, direct or auto")
         if self.subagent_registration_mode not in ("legacy", "event"):
             raise ValueError("subagent_registration_mode must be legacy or event")
         if self.on_max_iterations not in ("error", "final_answer", "return_observations"):
