@@ -297,7 +297,7 @@ class OpenAIAccountModelClient(ResponsesModelClient):
                 session_id=session_id,
                 extra_headers=extra_headers,
                 reply_origin=self._reply_origin(body),
-                stream_events=stream_events,
+                **self._stream_event_kwargs(stream_events),
             )) as chunks:
                 async for chunk in chunks:
                     yield chunk
@@ -313,7 +313,7 @@ class OpenAIAccountModelClient(ResponsesModelClient):
                     session_id=session_id,
                     extra_headers=extra_headers,
                     reply_origin=self._reply_origin(body),
-                    stream_events=stream_events,
+                    **self._stream_event_kwargs(stream_events),
                 )) as chunks:
                     async for chunk in chunks:
                         yield chunk
