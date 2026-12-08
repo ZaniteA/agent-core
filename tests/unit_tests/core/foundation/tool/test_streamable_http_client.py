@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 # coding: utf-8
 # Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
+import base64
 import sys
 import types
 import unittest
@@ -19,6 +20,7 @@ from openjiuwen.core.foundation.tool.mcp.client.streamable_http_client import (
 from openjiuwen.core.runner import Runner
 from openjiuwen.core.runner.resources_manager.resource_manager import ResourceMgr
 from openjiuwen.core.runner.resources_manager.tool_manager import ToolMgr
+from tests.unit_tests.fixtures.tiny_pdf import tiny_pdf
 
 
 class TestStreamableHttpClient(unittest.IsolatedAsyncioTestCase):
@@ -417,6 +419,39 @@ class TestMcpToolResultExtraction(unittest.TestCase):
 
         self.assertEqual(result, "[image content: image/png, 6 base64 chars]")
 
+    def test_audio_and_binary_resources_become_attachments_not_base64_text(self):
+        from mcp.types import AudioContent, BlobResourceContents, CallToolResult, EmbeddedResource, TextContent
+
+        from openjiuwen.core.foundation.tool import McpToolResult
+
+        wav = base64.b64encode(b"RIFF\x24\x00\x00\x00WAVEfmt " + bytes(20)).decode()
+        pdf = base64.b64encode(tiny_pdf("The code is K7-QX2")).decode()
+        content = [
+            TextContent(type="text", text="Fetched."),
+            AudioContent(type="audio", data=wav, mimeType="audio/wav"),
+            EmbeddedResource(
+                type="resource",
+                resource=BlobResourceContents(uri="file:///data/q3.pdf", mimeType="application/pdf", blob=pdf),
+            ),
+            EmbeddedResource(
+                type="resource",
+                resource=BlobResourceContents(uri="file:///logo.png", mimeType="image/png", blob="abc123"),
+            ),
+        ]
+
+        result = extract_mcp_tool_result_content(CallToolResult(content=content), tool_name="fetch_files")
+        failed = extract_mcp_tool_result_content(CallToolResult(content=content, isError=True), tool_name="fetch_files")
+
+        self.assertIsInstance(result, McpToolResult)
+        self.assertEqual(result.data["content"], "Fetched.\n\n[image content: image/png, 6 base64 chars]")
+        self.assertEqual(
+            [(item["type"], item["source_path"], item["filename"]) for item in result.data["multimodal"]],
+            [("audio", "fetch_files", "fetch_files.wav"), ("file", "file:///data/q3.pdf", "q3.pdf")],
+        )
+        self.assertEqual(result.data["multimodal"][1]["data_url"], f"data:application/pdf;base64,{pdf}")
+        self.assertFalse(failed.success)
+        self.assertEqual(failed.data, result.data)
+
     def test_no_content_returns_none(self):
         tool_result = SimpleNamespace(content=[])
 
@@ -435,7 +470,7 @@ class TestMcpToolResultExtraction(unittest.TestCase):
         self.assertTrue(result.error)
 
     def test_explicit_error_retains_single_non_text_payload(self):
-        from mcp.types import AudioContent, ResourceLink
+        from mcp.types import ResourceLink
 
         from openjiuwen.core.foundation.tool import McpToolResult
 
@@ -444,7 +479,6 @@ class TestMcpToolResultExtraction(unittest.TestCase):
                 return "No details available"
 
         cases = [
-            (AudioContent(type="audio", mimeType="audio/wav", data="YQ=="), "YQ=="),
             (
                 ResourceLink(type="resource_link", uri="file:///error.txt", name="Error details"),
                 {"type": "resource_link", "uri": "file:///error.txt", "name": "Error details"},
