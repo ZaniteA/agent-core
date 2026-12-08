@@ -18,7 +18,7 @@ author_email: yangzequ1@huawei.com
 |---|---|
 | 类型 | spec |
 | 关联模块 | `openjiuwen/harness/subagents/`（9 文件）、`openjiuwen/harness/tools/cua/`、`openjiuwen/harness/subagent_lifecycle.py`、`openjiuwen/harness/manifest/harness_elements.py`（subagent 构建器） |
-| 最近一次修订日期 | 2026-12-04 |
+| 最近一次修订日期 | 2026-12-08 |
 | 关联 feature | F_05_browser-task-integrity、F_07_browser-jev-policy、F_08_browser-jev-handover、F_09_browser-runtime-phase-contract、F_10_browser-runtime-simplification、F_11_browser-p0-closure、F_12_browser-jev-shared-observation、F_13_browser-local-decision-loop、F_14_browser-model-usage-summary、F_20_react-iteration-limit、F_21_cua-desktop-subagent |
 
 ## 范围 / 边界
@@ -131,7 +131,9 @@ Browser 的完整工具、Rails、运行时与宿主接入统一见
     不重置共享期限，也不因推断字段适配不完整而强迫普通信息任务重复读取。
     “地点不限”“评分若有”等局部否定/可选条件不生成硬性字段；星级与住客评分分开。
     replan_required 是执行指导，收尾时不能单独制造网页 blocker。原生读取、Card、evaluate
-    的带来源观察，以及工具结果图片实际交给模型的截图（`screenshot_observation`；只存成文件的截图不算），
+    的带来源观察，以及浏览器自身截图工具成功拍下、且至少一张图片实际交给模型的截图（`screenshot_observation`）；
+    失败截图的诊断图、其他工具的图片、没有有效图片的结果和只存成文件的截图都不算证据，
+    其中的有效图片照常交给模型。以上观察
     采用同一完成判断，保留 typed evidence 与未结构化观察的区别，不虚构字段覆盖。
     默认不输出 `unverified_fields` 检查表。确有未完成用户目标时，可在收尾一次使用
     现有 browser_progress 文本标注 partial/next_action，不要求逐轮进度或另一个验证模型。
