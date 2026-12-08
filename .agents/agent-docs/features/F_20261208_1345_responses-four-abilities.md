@@ -150,7 +150,7 @@ The browser-screenshot fix has its own record, `B_20261127_1146_browser-screensh
 
 ## What was built
 
-1. **Earlier reasoning goes back at every step (the reasoning change).**
+1. **Earlier reasoning goes back at every step.**
    - Each earlier reply's saved reasoning items go back in the request, each just before the first text or tool call that followed it in the reply. Text and tool calls still come from the message.
    - The rules row gives the shape (`reasoning_replay`):
      - `sealed` (OpenAI, ChatGPT login, OpenRouter): the saved item whole, to the same provider, host and model; otherwise its readable summary as an assistant text message that starts with `[Earlier reasoning]`;
@@ -164,14 +164,14 @@ The browser-screenshot fix has its own record, `B_20261127_1146_browser-screensh
    - Trace frames get the request body with each `encrypted_content` cut to its length.
    - All four token counters add the saved reasoning text, plus the reply's `reasoning_tokens` when an item holds only a sealed copy. Messages without saved items count as before, so Chat-mode counts don't change.
    - Off switch: `extensions.responses.reasoning_replay: "off"` (default `"on"`).
-2. **Tools added mid-task are announced in place (the tools-mid-task change).**
+2. **Tools added mid-task are announced in place.**
    - Where the rules row allows it (`announces_tools`: OpenAI's own host, the ChatGPT login, Moonshot), the top-level tool list stays as first sent. A new tool goes in an `additional_tools` input item at the end of the input. Earlier announcements are sent again in place, before the reply that followed them.
    - A planner (`llm/utils/responses_tool_layout.py`) works this out from a note saved with each reply (`responses_items["tool_layout"]`: the top-level names, the names announced, the count and a digest of every definition sent).
    - It falls back to the whole list at the top, with one INFO log line giving the reason, when: a tool has no unique name, a reply came from another origin, earlier replies have no note, a tool was removed, an earlier announcement is no longer in the history, or a definition changed.
    - A 4xx that names `additional_tools` is retried once with the tools at the top, and that model's later requests are built that way from the start.
    - Off switch: `extensions.responses.announce_tools: "off"` (default `"auto"`). DeepSeek, OpenRouter, DashScope, Zhipu, vLLM, SGLang and unknown servers keep the whole list.
-3. **Browser screenshots reach vision models (the browser-screenshot fix).** In both modes, and only real page screenshots count as task evidence. See its B record.
-4. **Tools hand images to the model (the tool-images change).**
+3. **Browser screenshots reach vision models.** In both modes, and only real page screenshots count as task evidence. See its B record.
+4. **Tools hand images to the model.**
    - `make_tool_image` and `tool_output_with_attachments` in `openjiuwen.core.foundation.tool`, and a new error code `TOOL_ATTACHMENT_INVALID` (182013). MCP and client-tool images go through `make_tool_image`.
    - ReActAgent records which call made each tool image, in the picture message's metadata, and keeps it through an approval pause.
    - At request time, where the row allows it (`tool_result_images`: OpenAI, ChatGPT login, OpenRouter, DeepSeek, Moonshot, DashScope, MiniMax), each image moves into its call's `function_call_output`, with its label. An image whose call isn't in the request stays in the user message. Option: `extensions.responses.tool_image_placement` (`"auto"`, `"inside"`, `"separate"`).
@@ -179,7 +179,7 @@ The browser-screenshot fix has its own record, `B_20261127_1146_browser-screensh
    - A refused list output is retried once with the images in a user message, and that model's later requests are built that way.
    - The image-support probe's cache key includes the mode.
    - Pillow is now a direct core dependency.
-5. **Tools hand PDFs, audio and video to the model (the files change).**
+5. **Tools hand PDFs, audio and video to the model.**
    - `make_tool_attachment` (bytes, base64 or a data URL; the type is sniffed; a PDF's text is extracted when the item is made), and a PDF text helper shared with `ReadFileTool`.
    - ReActAgent writes each attachment's fallback (a PDF's text, or a note) into the tool message, and keeps file items (not audio or video) in its metadata. MCP audio and binary resources, and client-tool file, audio and video blocks, become attachments or a short note, never base64 in the tool text.
    - Responses mode, tool results: a PDF goes as `input_file` inside its call's output on the OpenAI, ChatGPT-login and OpenRouter rows; its text goes elsewhere.
@@ -188,13 +188,13 @@ The browser-screenshot fix has its own record, `B_20261127_1146_browser-screensh
      - WAV and MP3 audio and video go on OpenRouter and Qwen's omni model, and become a note elsewhere;
      - on Moonshot an image link becomes a note.
    - The context summarizer rail also trims old files and audio.
-6. **Typed stream updates for callers that ask (the stream-updates change).**
+6. **Typed stream updates for callers that ask.**
    - `ModelStreamEvent` and `ModelStreamEventKind` (`llm/schema/stream_event.py`), exported from `openjiuwen.core.foundation.llm` and its `schema`.
    - `Model.stream(..., stream_events=True)` asks for them. They ride on chunks, in `AssistantMessageChunk.stream_events`; a chunk may carry updates only.
    - Order per stream: `response_started`; per item, `item_started`, its deltas and `item_done`; then exactly one of `response_done`, `response_failed` or `stream_interrupted`. Provider events may come anywhere in between.
    - A broken or failed stream reports the failure, yields its closing update, then raises as before.
    - The option never reaches a request body. With it off, output is unchanged.
-7. **Agent runs send their session id (the session-header fix).** In Responses mode, ReActAgent passes the session id on each model call of its loop, streamed or not. The client sends it as a header where it already sends session headers (OpenAI's hosts and the ChatGPT backend). New `uses_responses_api(config)` in `model_clients`.
+7. **Agent runs send their session id.** In Responses mode, ReActAgent passes the session id on each model call of its loop, streamed or not. The client sends it as a header where it already sends session headers (OpenAI's hosts and the ChatGPT backend). New `uses_responses_api(config)` in `model_clients`.
 
 ## Development decisions
 
