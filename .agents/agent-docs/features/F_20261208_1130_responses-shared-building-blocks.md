@@ -47,8 +47,8 @@ files:
 
 - Design: `D-20261127-1102-responses-native-support` (native Responses API support, issue #2898). The phase-2 rows of the roadmap in section 6.1 ("Shared building blocks", items 5 to 7), with:
   - section 5.7 (F5) and the 6.2 table for stream reading;
-  - section 5.2 (D-07) for the saved reply items, the rules table, the options block and the request plan;
-  - sections 5.3 (D-03, D-04) and 5.9 for provider settings.
+  - section 5.2 (D-06, D-07) for the saved reply items, the rules table, the options block and the request plan;
+  - sections 5.3 (D-03, D-04, D-05) and 5.9 for provider settings.
   It is still a proposal and is not in this repository yet.
 - Specs: none changed. No spec covers the LLM model clients.
 - Date: 2026-12-08.
@@ -56,7 +56,7 @@ files:
 
 ## Decision ownership
 
-This record continues the phase 1 record, `F_20261202_2259_responses-separate-connector`. Phase 1's decisions stay there. This record adds the decisions made while building phase 2 and the points where the work differs from the design. It closes one phase 1 leftover: affinity fields passed by hand to `invoke` or `stream` no longer reach a Responses request (change 3), and the phase 1 record now says so.
+This record continues the phase 1 record, `F_20261202_2259_responses-separate-connector`. Phase 1's decisions stay there. This record adds the decisions made while building phase 2 and the points where the work differs from the design. It closes one phase 1 leftover: affinity fields passed by hand to `invoke` or `stream` no longer reach a Responses request (change 3).
 
 ## What was built
 
@@ -75,14 +75,16 @@ This record continues the phase 1 record, `F_20261202_2259_responses-separate-co
      - chunk merging keeps both chunks' metadata keys;
      - ReActAgent stores `response_id`, `response_model`, `provider_metadata` and `provider_content`.
    - The items are kept out of Chat requests, the Responses logs and the default context compressor's prompt. Exported trajectories and trace frames show a summary.
-   - Three empty structures for the later features: the rules table (`ResponsesEndpointRules`), the options block (`ModelClientConfig.extensions.responses`) and the request plan (`ResponsesRequestPlan`), passed to `convert_messages` with each request.
+   - Three structures for the later features, with no feature fields yet: the rules table (`ResponsesEndpointRules`), the options block (`ModelClientConfig.extensions.responses`) and the request plan (`ResponsesRequestPlan`), passed to `convert_messages` with each request.
 3. **Provider settings sent correctly in Responses mode.**
    - Each setting that only Chat Completions defines gets one rule, wherever it is set (the config's `extra_body`, the config's extra fields, a call keyword or the call's `extra_body`):
      - translated: the thinking switches and `max_completion_tokens`;
      - tried and dropped after one refusal, per model: `seed`, `n`, `logit_bias` and the like;
      - never sent: `thinking_budget`, `thinking_strategy`, the affinity fields, Chat's internal KV-cache keywords.
    - Thinking off sends `reasoning: {"effort": "none"}`, or no `reasoning` for a model the capability table lists as always thinking. A refused `"none"` is retried once without `reasoning` on every call, and the model is remembered.
-   - New capability rows: GLM-5.3, GLM-5.4, MiniMax M3.1-Flash, four newer OpenAI models, qwen3.8-max through OpenRouter, and Kimi K3 through OpenRouter.
+   - Capability rows:
+     - new, all always thinking: GLM-5.3 and GLM-5.4 (on Zhipu, the GLM-5.3-Flash row widened to cover them), MiniMax M3.1-Flash and four newer OpenAI models;
+     - changed: qwen3.8-max through OpenRouter now always thinks, and Kimi K3 through OpenRouter can turn thinking off.
    - Built-in tool types pass through as given. Function tools keep extra keys such as `defer_loading`.
    - The MoA proposal step reads `max_completion_tokens` as the client sends it.
 
@@ -94,7 +96,7 @@ Stream reading:
 - **`reason` is a plain string with class constants,** not an enum, so a new reason needs no new type.
 - **A cancelled stream is not "interrupted".** It raises `OpenAIAccountResponsesError` with a new optional `details={"should_retry": False}`, the marker the retry rail already reads, so the three reasons stay the only ones.
 - **The body is still read after the closing event,** and everything in it is ignored. Reading it keeps the HTTP/1.1 connection reusable, as the OpenAI SDK does.
-- **The body is split into lines only at `\r\n`, `\n` and `\r`.** `httpx`'s line reader also split at U+2028, U+2029 and U+0085, which JSON allows inside strings.
+- **The body is split into lines only at `\r\n`, `\n` and `\r`, not by `httpx`'s line reader.** That reader also splits at U+2028, U+2029 and U+0085. JSON allows these characters inside strings, so a split there would cut one event in two, and both halves would read as garbled.
 - **The partial reply is built from lists,** not by adding chunks, so a long stream does not cost quadratic time.
 - **A done event repeats a streamed one only when its type, call id and content also match.** Ids alone are not enough: some gateways reuse them.
 
@@ -114,7 +116,7 @@ Saved reply items:
 
 Provider settings:
 
-- **One capability table for all modes.** The new rows apply to Chat and Anthropic requests too, rather than a Responses-only copy that could drift.
+- **One capability table for all modes.** The new and changed rows apply to Chat and Anthropic requests too, rather than a Responses-only copy that could drift.
 - **Rows come from vendor docs or live checks.**
   - Kimi K3 can turn thinking off only through OpenRouter, which marks its reasoning optional; Moonshot documents only low, high and max.
   - qwen3.8-max always thinks only through OpenRouter, which refused `"none"` live; DashScope documents `"none"`.
@@ -143,21 +145,23 @@ Not chosen:
 - **The retry rail.** The design left it unchanged until roadmap item 15. It got one small change: retry while no answer text was shown. Before, streamed reasoning counted as shown output, so reasoning models' broken streams were never retried. This is the behaviour sections 5.7 and 7 expect.
 - **`parse_response` changes too.** It shares the item readers with the stream, so it now reads `reasoning_text` and refusal parts.
 - **Items sent only in the closing event.** Recovering them was not in the design's plan for the saved items. The stream-reading change left it open, and the saved-items change does it, because both read the same list.
-- **New optional keyword-only arguments** on names exported from `llm.utils`, not in the design's table:
-  - `reply_origin=` on `OpenAIAccountResponsesTransport.create_response()` and `stream_response()`;
-  - `origin=` on `ResponsesStreamParser`;
-  - `plan=` on `build_request_body` and `convert_messages`.
-- **Provider settings change Chat and Anthropic requests for the models in the new rows.** One example of each:
+- **New public names not in the design's table (section 6.2),** all additive:
+  - `provider_key()` in `openjiuwen.core.foundation.llm.reasoning`, the public provider-key helper that section 5.2 asks for;
+  - `ResponsesStreamParser.finished` and `ResponsesStreamParser.partial_output()`;
+  - an optional `details` argument and attribute on `OpenAIAccountResponsesError`;
+  - optional keyword-only arguments on names exported from `llm.utils`: `reply_origin=` on `OpenAIAccountResponsesTransport.create_response()` and `stream_response()`, `origin=` on `ResponsesStreamParser`, and `plan=` on `build_request_body` and `convert_messages` (section 5.2 describes the plan, but the table does not list it).
+- **Provider settings change Chat and Anthropic requests for the models in the new and changed rows.** Checked in Chat mode, with thinking off:
   - gpt-6-astra and Zhipu glm-5.4 no longer get a thinking-off field;
   - OpenRouter Kimi K3 now gets `reasoning: {effort: "none"}`;
-  - OpenRouter qwen3.8-max no longer gets one.
+  - OpenRouter qwen3.8-max no longer gets it.
   None of PR 1's saved request copies covers these models.
 - **The wider "none" refusal matcher is shared.** It also serves Chat's retry inside `disabled_thinking_fallback_scope`, so that retry can catch refusals it missed before. Its memory, unbounded before, now keeps 128 models.
 - **Leftover Chat keys no longer override a `ReasoningConfig` in Responses mode.** `chat_template_kwargs` without `enable_thinking`, `thinking_budget` and `thinking_strategy` used to make the config ignored; now only a thinking switch overrides it. Chat mode is unchanged.
-- **Provider facts that differ from section 5.9,** found in a live check of 125 requests:
-  - Kimi K3 through OpenRouter accepts `"none"`;
-  - qwen3.8-max through OpenRouter refuses it;
-  - GLM-5.4 and four newer OpenAI models refuse it.
+- **Provider facts that differ from the design,** found in a live check of 125 requests:
+  - Kimi K3 through OpenRouter accepts `"none"`; section 5.3.4 lists it as always thinking;
+  - qwen3.8-max through OpenRouter refuses it; the capability table let it turn thinking off;
+  - GLM-5.4 refuses it too; the design does not name it.
+  The same check confirmed the four newer OpenAI models that section 5.9 names as refusing it.
 
 ## Evidence
 
@@ -170,7 +174,7 @@ Not chosen:
 | 2026-12-03, saved items, whole folders | an earlier version that differs only in the stream reader, which the targeted run covers | pytest on `core`, `harness` (same exclusions) and `agent` | core 7604 passed, 37 failures that also fail without the change, and one lock-cleanup test that passes alone (3 of 3); harness 9233 passed, 42 failed, all failing on `develop` too; agent 387 passed | as above |
 | 2026-12-03, saved items, live | same earlier version; real OpenRouter calls and a real ChatGPT login | a text prompt and a two-tool prompt through `invoke()` and `stream()`; the saved items compared with the closing event's `response.output` | OpenRouter `openai/gpt-5.6-luna`, `deepseek/deepseek-v4.1-flash`, `moonshotai/kimi-k3`: 12 of 12. ChatGPT login `gpt-6.2-sol`, `gpt-5.6-luna`, set up by provider and by auth mode: 10 of 10, all with the origin `openaiaccount` / `chatgpt.com` | one ChatGPT account |
 | 2026-12-04, provider settings: the LLM tests, the Symphony temperature-cache test and the MoA tests | the provider-settings change (this record's base); same environment | pytest on those files and folders | 1865 passed, 3 skipped. Of 131 new cases in 9 functions, 114 fail on the commit before; of the other 17, 12 fail when only the capability rows go back; 5 are guards | Windows only |
-| 2026-12-04, provider settings, whole folders | same | pytest on `symphony` (without `test_config.py`), `core`, `harness` (same exclusions) and `agent` | symphony 887 passed, 6 failed, all failing without the change too (symlinks, line endings, path style, a file encoding); core 7703 passed, 37 known failures, 23 errors from a missing optional package, one lock-cleanup test flaky on the base too; harness 9234 passed, 42 failed, all known; agent 387 passed | `symphony/test_config.py` stops pytest with an internal error on this machine, with or without the change |
+| 2026-12-04, provider settings, whole folders | same | pytest on `symphony` (without `test_config.py`), `core`, `harness` (same exclusions) and `agent` | symphony 887 passed, 6 failed, all failing without the change too (symlinks, line endings, path style, a file encoding); core 7703 passed, 15 failed and 23 errors: 14 known failures, 23 errors from a missing optional package, and one lock-cleanup test that is flaky on the base too; harness 9234 passed, 42 failed, all known; agent 387 passed | `symphony/test_config.py` stops pytest with an internal error on this machine, with or without the change |
 | 2026-12-04, provider settings, live | Windows 11, Python 3.11; real OpenRouter calls and a real ChatGPT login | 15 calls (17 requests) through `Model`, request bodies recorded | Thinking off: deepseek-v4.1-flash, qwen3.8-flash, kimi-k3 and gpt-5.6-luna got `effort: "none"` and 0 reasoning tokens. glm-5.3, gpt-5-mini and minimax-m3.1-flash got no `reasoning` and refused nothing. Two translated switches went out as `effort: "none"` without the raw key. `seed` on gpt-5.6-luna was refused once, sent again without it, and left out of the next call. qwen3.8-2.4t's refused `"none"` was retried without `reasoning` and remembered. ChatGPT login: the default `{effort: "medium", summary: "auto"}`, and `effort: "none"` when off | built-in tools not tried live |
 
 PR 1's saved request copies compare every address, header and body byte for byte:
@@ -184,10 +188,10 @@ PR 1's saved request copies compare every address, header and body byte for byte
 - Shown:
   - Responses streams read completely, and broken streams raise the new error, by unit tests and by live comparison with the provider's final answer.
   - Reply items saved, stored and kept out of Chat requests, logs, compressor prompts and traces.
-  - Provider settings translated, tried or dropped as designed, and thinking off working live on seven models.
-  - Chat requests unchanged, except the one Chat-guard copy and the new capability rows described above.
+  - Provider settings translated, tried or dropped as designed. Live, thinking off gave 0 reasoning tokens on four models, and three always-thinking models got no `reasoning` and refused nothing.
+  - Chat requests unchanged, except the one Chat-guard copy, the new and changed capability rows, and Chat's thinking-off retry, which now catches more refusals; all are described above.
 - Reviews:
-  - The stream-reading and saved-items changes went through an independent agent review at the highest effort, with every finding fixed or decided, and then through the author's own review.
+  - The stream-reading and saved-items changes went through an independent agent review at the highest effort, with every finding fixed or decided.
   - The provider-settings change has not been reviewed. Its agent review was paused before its verify pass, and reviews are skipped for the 2026-12-08 preliminary release. The review's unverified reports are listed under the leftovers.
 - Not covered:
   - Linux and macOS.
@@ -205,7 +209,7 @@ Updated: `llm.md` (en and zh) in all three changes, and the Connect to LLM guide
 | Item | Nature | Impact and handling | Follow-up |
 | --- | --- | --- | --- |
 | RSI's retry loop, Symphony's index-tree build and the browser runtime don't recognise `ResponsesStreamInterruptedError` | not done yet | a stream without its closing event now fails there without a retry; a dropped connection is retried by RSI and Symphony, because their check matches "timed out" | a follow-up change |
-| `ModelBackupRail` (opt-in) switches to its backup model on a cancelled stream, or one cut after text | known limit, documented | the caller sees the partial text, then the backup model's answer | the stream-recovery work, roadmap item 15 |
+| `ModelBackupRail` (opt-in) switches to its backup model on a cancelled stream, or one cut after text | known limit, documented | the caller sees the partial text, then the backup model's answer | the same follow-up as the other retry loops; it could go with roadmap item 15 |
 | A break after answer text was shown ends with an error, not a retry | on purpose, as designed | no half-written reply is stored and no half-written tool call is run | roadmap item 15 (retry with a restart notice) |
 | LLMAgent and the legacy ReActAgent store a reply rebuilt from a few fields | not done yet | their sessions hold no saved items, so reasoning can't be sent back from them | a follow-up change |
 | An extension that replaces the answer or the tool calls (`apply_turn_step_output`) leaves the saved items as they were | known | saved `function_call` items can name calls the message no longer has | roadmap item 8 matches saved items to tool calls by `call_id` |
@@ -215,6 +219,20 @@ Updated: `llm.md` (en and zh) in all three changes, and the Connect to LLM guide
 | Refusal memory is per client | accepted | a new client pays one refused request again | none planned |
 | Built-in tools not tried live; DeepSeek, Qwen, vLLM and SGLang ignore a tool type they don't support with no error | not checked | the docs say so | live check later |
 | No test for removing Chat's internal KV-cache keywords in Responses mode | gap | only Chat's own cache calls pass them, and Responses mode never makes those calls | none planned |
+| The `deepseek-v4-*` capability rows don't match `deepseek-v4.1-flash` | found, not fixed | that model gets the standard effort levels, not DeepSeek's; thinking off still sends `"none"`, which it accepts | none planned |
 | The MoA output-budget reader treats an explicit `max_completion_tokens=None` as "unspecified", while the client uses a weaker place's value | accepted | unusual input | none planned |
-| Unverified reports from the paused review of the provider-settings change | not checked | (1) a loose refusal match, such as `"1210"` anywhere in an error, remembers the model before the retry succeeds, so later thinking-off calls for that model send no `reasoning`; (2) a raw `reasoning` dict in the config beats a call's thinking-off switch, with no warning; (3) the new DashScope glm-5.3 and MiniMax M3.1-Flash rows list efforts that their Chat and Anthropic encoders never send | check, and fix where confirmed, before the change goes upstream |
+| Unverified reports from the paused review of the provider-settings change | not checked | ten reports, listed below this table | check, and fix where confirmed, before the change goes upstream |
 | Test runs on Windows only | not checked elsewhere | — | upstream CI |
+
+The unverified reports from the paused review of the provider-settings change:
+
+1. A loose refusal match, such as `"1210"` anywhere in an error, remembers the model before the retry succeeds, so later thinking-off calls for that model send no `reasoning`.
+2. A raw `reasoning` dict in the config beats a call's thinking-off switch, with no warning.
+3. The new DashScope glm-5.3 and MiniMax M3.1-Flash rows list efforts that their Chat and Anthropic encoders never send.
+4. A refusal of `"none"` in wording the matcher doesn't know, such as a local server's validation error, now fails with no retry. Before, thinking off sent no `reasoning` there.
+5. The image probe sends `reasoning: {enabled: false}` as given. If a gateway refuses it in wording the matcher knows, the client remembers the model, and later thinking-off calls for it send no `reasoning`.
+6. A thinking switch in the config is dropped, with no warning, when the call passes `reasoning`.
+7. The ChatGPT login's default effort overrides a call's `thinking: {type: "enabled"}`, which the design treats as the provider's default.
+8. The GPT-6 rows of the fallback table also match OpenRouter's `openai/gpt-6-*` models, so in Chat mode an effort goes out as `reasoning_effort` instead of OpenRouter's `reasoning` field.
+9. A `max_completion_tokens` in an `extra_body` nested inside the call's `extra_body` reaches the request body raw.
+10. Two cases lost their tests: a switch in the call's `extra_body` beating a config `ReasoningConfig`, and thinking off for OpenRouter's Kimi K3 in Chat and Anthropic mode.
