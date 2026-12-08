@@ -7,7 +7,6 @@ author_email: albert.yulius.ramahalim@huawei.com
 date: 2026-12-08
 designs:
   - D-20261127-1102-responses-native-support
-design_note: The design is a proposal that is not in this repository yet, so the index cannot link it.
 modules:
   - openjiuwen/core/foundation/llm
   - openjiuwen/core/single_agent
@@ -49,7 +48,6 @@ files:
   - section 5.7 (F5) and the 6.2 table for stream reading;
   - section 5.2 (D-06, D-07) for the saved reply items, the rules table, the options block and the request plan;
   - sections 5.3 (D-03, D-04, D-05) and 5.9 for provider settings.
-  It is still a proposal and is not in this repository yet.
 - Specs: none changed. No spec covers the LLM model clients.
 - Date: 2026-12-08.
 - Delivered: phase 2, in the three changes below, in the order they were built (stream reading, then the saved items, then provider settings).
