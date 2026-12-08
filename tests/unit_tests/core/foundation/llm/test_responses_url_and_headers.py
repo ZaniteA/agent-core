@@ -7,6 +7,7 @@ from __future__ import annotations
 import httpx
 import pytest
 
+from openjiuwen.core.common.exception.errors import BaseError
 from openjiuwen.core.foundation.llm import Model, ModelClientConfig, ModelRequestConfig
 from openjiuwen.core.foundation.llm.schema.config import LLMAuthMode
 from openjiuwen.core.foundation.llm.utils.openai_urls import is_openai_api_host
@@ -217,3 +218,85 @@ def test_build_headers_still_rejects_an_empty_token():
     """``None`` means "no key needed"; an empty token is still a mistake."""
     with pytest.raises(OpenAIAccountResponsesError, match="requires an access token"):
         build_headers(access_token="")
+
+
+@pytest.mark.parametrize(
+    ("provider", "api_base", "responses_base"),
+    [
+        ("OpenAI", "https://open.bigmodel.cn/api/paas/v4", "https://open.bigmodel.cn/api/v1"),
+        ("Zhipu", "https://open.bigmodel.cn/api/paas/v4/chat/completions", "https://open.bigmodel.cn/api/v1"),
+        ("OpenAI", "https://api.z.ai/api/paas/v4/", "https://api.z.ai/api/v1"),
+        ("OpenAI", "https://api.z.ai/api/coding/paas/v4", "https://api.z.ai/api/v1"),
+    ],
+)
+def test_glm_chat_base_is_refused_in_responses_mode(provider, api_base, responses_base):
+    """GLM serves Responses under ``/api/v1``, not under its Chat base: say so when the model is built."""
+    config = ModelClientConfig(client_provider=provider, api_key="sk-test", api_base=api_base, api_mode="responses")
+
+    with pytest.raises(BaseError, match="GLM's Chat Completions address") as error:
+        Model(config, ModelRequestConfig(model="glm-5.3"))
+
+    assert f"Use '{responses_base}' as api_base" in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("api_base", "api_mode"),
+    [
+        ("https://open.bigmodel.cn/api/v1", "responses"),
+        ("https://api.z.ai/api/v1", "responses"),
+        # Chat mode keeps using GLM's Chat base.
+        ("https://open.bigmodel.cn/api/paas/v4", None),
+    ],
+)
+def test_glm_responses_base_and_chat_mode_are_accepted(api_base, api_mode):
+    Model(
+        ModelClientConfig(client_provider="Zhipu", api_key="sk-test", api_base=api_base, api_mode=api_mode),
+        ModelRequestConfig(model="glm-5.3"),
+    )
+
+
+def _answer_with(model: Model, handler) -> None:
+    """Answer the model's Responses calls with ``handler`` instead of the recording one."""
+    build_transport = model._client._make_responses_transport
+
+    def make_transport(*, timeout):
+        transport = build_transport(timeout=timeout)
+        transport._transport = httpx.MockTransport(handler)
+        return transport
+
+    model._client._make_responses_transport = make_transport
+
+
+@pytest.mark.parametrize("status_code", [404, 405])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.asyncio
+async def test_not_found_from_responses_adds_an_address_hint(status_code, stream):
+    """A 404 or 405 from ``/responses`` usually means the provider has no Responses API there."""
+    model = _responses_model([], "https://gateway.example/v1")
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status_code, json={"error": {"message": "Not Found"}})
+
+    _answer_with(model, handler)
+    with pytest.raises(BaseError) as error:
+        await _call(model, stream=stream)
+
+    message = str(error.value)
+    assert f"Error code: {status_code} - Not Found" in message
+    assert "this address (https://gateway.example/v1/responses) has no Responses API" in message
+    assert "leave api_mode unset to use Chat Completions" in message
+
+
+@pytest.mark.asyncio
+async def test_other_refusals_get_no_address_hint():
+    model = _responses_model([], "https://gateway.example/v1")
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error": {"message": "Bad input"}})
+
+    _answer_with(model, handler)
+    with pytest.raises(BaseError) as error:
+        await _call(model, stream=False)
+
+    assert "Error code: 400 - Bad input" in str(error.value)
+    assert "has no Responses API" not in str(error.value)
