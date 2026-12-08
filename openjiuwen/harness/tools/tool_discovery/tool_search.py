@@ -15,6 +15,13 @@ from openjiuwen.harness.prompts.tools import build_tool_card
 from openjiuwen.harness.tools.base_tool import ToolOutput
 
 
+# Closing line of a direct-mode result: the found tools join the tool list.
+_DIRECT_RESULT_NOTE: Dict[str, str] = {
+    "cn": "从下一步起，这些工具会出现在你的工具列表中：请按它们自己的名称直接调用。",
+    "en": "From your next step these tools are in your tool list: call them by their own name.",
+}
+
+
 DEFAULT_TOOL_SEARCH_LIMIT = 5
 MAX_TOOL_SEARCH_LIMIT = 20
 
@@ -34,7 +41,12 @@ class ToolSearchInput(BaseModel):
 
 
 class ToolSearchTool(Tool):
-    """Search deferred tools and return complete schemas for ``tool_call``."""
+    """Search deferred tools and return complete schemas for ``tool_call``.
+
+    ``exposure_for(session)`` says how that session's found tools reach the model
+    (``"relay"`` or ``"direct"``); in direct mode the result says the tools join
+    the tool list. Without it, results read as relay mode.
+    """
 
     TOOL_NAME = "tool_search"
     TOOL_ID = "ToolSearchTool"
@@ -45,12 +57,15 @@ class ToolSearchTool(Tool):
         language: str = "cn",
         agent_id: Optional[str] = None,
         result_limit: int = DEFAULT_TOOL_SEARCH_LIMIT,
+        exposure_for: Optional[Callable[[Any], str]] = None,
     ):
         super().__init__(
             build_tool_card(self.TOOL_NAME, self.TOOL_ID, language, agent_id=agent_id)
         )
         self._search_tools = search_tools
         self._result_limit = _normalize_tool_search_limit(result_limit)
+        self._language = "en" if language == "en" else "cn"
+        self._exposure_for = exposure_for
 
     async def invoke(self, inputs: Dict[str, Any], **kwargs) -> ToolOutput:
         session = kwargs.get("session")
@@ -71,14 +86,14 @@ class ToolSearchTool(Tool):
                 [item.get("name", "") for item in results],
             )
 
-            return ToolOutput(
-                success=True,
-                data={
-                    "query": parsed.query,
-                    "results": results,
-                    "count": len(results),
-                },
-            )
+            data = {
+                "query": parsed.query,
+                "results": results,
+                "count": len(results),
+            }
+            if self._exposure_for is not None and self._exposure_for(session) == "direct":
+                data["exposure"] = "direct"
+            return ToolOutput(success=True, data=data)
         except Exception as exc:
             logger.warning(
                 "[ProgressiveToolRail] tool_search invoke failed | error=%s",
@@ -102,7 +117,10 @@ class ToolSearchTool(Tool):
             f"Parameters: {json.dumps(item['parameters'], ensure_ascii=False)}"
             for item in data["results"]
         ]
-        return f'{data["count"]} tool(s) matched "{data["query"]}".\n\n' + "\n\n".join(sections)
+        text = f'{data["count"]} tool(s) matched "{data["query"]}".\n\n' + "\n\n".join(sections)
+        if data.get("exposure") == "direct":
+            text += "\n\n" + _DIRECT_RESULT_NOTE[self._language]
+        return text
 
     async def stream(self, inputs: Dict[str, Any], **kwargs) -> AsyncIterator[Any]:
         if False:
