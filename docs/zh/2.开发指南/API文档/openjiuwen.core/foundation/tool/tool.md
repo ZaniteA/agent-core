@@ -170,7 +170,7 @@ def tool_output_with_attachments(content: str, attachments: Iterable[dict], *, s
 **参数**：
 
 * **content**(str)：模型读到的工具结果文本。
-* **attachments**(Iterable[dict])：由 `make_tool_image` 构建的图片项。
+* **attachments**(Iterable[dict])：由 `make_tool_image` 或 `make_tool_attachment` 构建的附件项。
 * **success**(bool)：调用是否成功。默认值：`True`。
 * **error**(str，可选)：调用失败时的错误文本。默认值：`None`。
 * **\*\*data**：放入 `data` 的其他字段，供 rail 与宿主使用，模型不读取。
@@ -188,6 +188,46 @@ async def invoke(self, inputs, **kwargs):
     png = render_chart(inputs)  # bytes
     image = make_tool_image(png, source="chart", source_path="sales.png")
     return tool_output_with_attachments("Chart drawn.", [image])
+```
+
+## 工具结果中的文件、音频与视频
+
+工具以同样的方式把 PDF 等文件、音频与视频交给模型，附件项由 `make_tool_attachment` 构建。服务商在工具结果中接收的类型以原生形式发送（Responses 模式下 OpenAI、ChatGPT 登录与 OpenRouter 上的 PDF）。其他情况及 Chat 模式下，智能体在工具文本中加入模型改为读取的内容：PDF 提取出的文本，或一条说明，告知模型无法接收该文件、音频或视频。MCP 工具把音频与二进制资源转为这类附件项，客户端执行的工具把 `file`、`audio`、`video` 与 `input_audio` 块转为附件项，因此其 base64 数据不会出现在工具文本中。
+
+### make_tool_attachment
+
+```python
+def make_tool_attachment(data: bytes | str, *, mime_type: str | None = None, filename: str | None = None, source: str = "tool", source_path: str = "", text: str | None = None) -> dict
+```
+
+为工具结果构建一个附件项：图片、文件（例如 PDF）、音频或视频。
+
+**参数**：
+
+* **data**(bytes | str)：内容的原始字节、base64 文本或 `data:...;base64,` URL。不接受 http(s) URL：内容由工具自行下载。
+* **mime_type**(str，可选)：内容类型，例如 `"application/pdf"` 或 `"audio/wav"`。未提供时，data URL 沿用自身的类型，字节与 base64 文本按开头字节识别（图片、PDF、WAV、MP3、OGG、FLAC、MP4、WebM）。
+* **filename**(str，可选)：提供给服务商的文件名。默认值：`source_path` 的最后一段，或带类型扩展名的 `attachment`。
+* **source**(str)：附件来源。默认值：`"tool"`。
+* **source_path**(str)：附件内容的说明，例如文件路径。默认值：`""`。
+* **text**(str，可选)：文件无法以原生形式发送时模型读到的内容。PDF 未提供时从文件中提取。默认值：`None`。
+
+**返回**：
+
+**dict**，附件项，包含 `type`（`"file"`、`"audio"` 或 `"video"`）、`source`、`source_path`、`mime_type`、`filename`、`data_url`，以及有文本时的 `text`。图片得到与 `make_tool_image` 相同的项。
+
+**异常**：
+
+* **BaseError**：内容或其类型无法使用时抛出 `TOOL_ATTACHMENT_INVALID`。
+
+**样例**：
+
+```python
+from openjiuwen.core.foundation.tool import make_tool_attachment, tool_output_with_attachments
+
+async def invoke(self, inputs, **kwargs):
+    pdf = export_report(inputs)  # bytes
+    report = make_tool_attachment(pdf, source="reports", source_path="q3.pdf")
+    return tool_output_with_attachments("Report exported.", [report])
 ```
 
 ## 客户端执行的工具

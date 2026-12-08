@@ -282,6 +282,8 @@ class openjiuwen.core.foundation.llm.model_clients.responses_model_client.Respon
 
 工具结果中的图片（见工具 API 文档“工具结果中的图片”）在 OpenAI、ChatGPT 登录、OpenRouter、DeepSeek、Kimi、Qwen 与 MiniMax 上放入对应调用的 `function_call_output`，形如 `[input_text, input_image]` 列表；其他服务（GLM、vLLM、SGLang 及其他服务器）仍放在工具结果之后的用户消息中。`extensions.responses.tool_image_placement` 可按模型覆盖这一选择。发送前，工具图片按服务商文档中的限制调整：缩小、转为 PNG，数据损坏或无法调整时替换为一条简短说明。若服务商拒绝列表形式，请求会改为把图片放在用户消息中重发一次，此后该客户端对该模型都这样发送。保存的历史不变。`OpenAIAccountModelClient` 同样如此。
 
+PDF、音频与视频（见工具 API 文档“工具结果中的文件、音频与视频”）在服务商文档支持的地方以原生形式发送，任何内容都不会被静默丢弃。工具返回的 PDF 在 OpenAI、ChatGPT 登录与 OpenRouter 上以 `input_file` 放入对应调用的 `function_call_output`；其他服务改为发送从 PDF 提取的文本，其他文件则替换为一条说明。工具返回的音频与视频始终替换为一条说明，告知模型无法接收，因为没有服务商在工具结果中接收它们。用户消息中的文件部分（`input_file` 或 Chat 的 `file`）在 OpenAI、ChatGPT 登录、OpenRouter 与 GLM 上发送，其他服务改为 PDF 的文本或一条说明；音频（`input_audio`，WAV 或 MP3）与视频（`video_url` 或 `input_video`）在 OpenRouter 与 Qwen 的 omni 模型上发送，其他服务替换为一条说明。Kimi 只接收 base64 图片，以链接给出的图片替换为一条说明。Chat 模式下用户消息原样发送，工具返回的文件与音频同样以文本或说明交给模型，不再以 base64 文本出现。
+
 **参数**：
 
 * **model_config**(ModelRequestConfig)：模型请求参数。

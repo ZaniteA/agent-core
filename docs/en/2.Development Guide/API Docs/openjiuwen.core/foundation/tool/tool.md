@@ -169,7 +169,7 @@ Build a tool result that carries attachments for the model.
 **Parameters**:
 
 * **content** (str): The text the model reads as the tool's result.
-* **attachments** (Iterable[dict]): Items from `make_tool_image`.
+* **attachments** (Iterable[dict]): Items from `make_tool_image` or `make_tool_attachment`.
 * **success** (bool): Whether the call succeeded. Default value: `True`.
 * **error** (str, optional): The error text of a failed call. Default value: `None`.
 * **\*\*data**: More fields for `data`, for rails and hosts; the model doesn't read them.
@@ -187,6 +187,46 @@ async def invoke(self, inputs, **kwargs):
     png = render_chart(inputs)  # bytes
     image = make_tool_image(png, source="chart", source_path="sales.png")
     return tool_output_with_attachments("Chart drawn.", [image])
+```
+
+## Files, audio and video in tool results
+
+A tool hands PDFs and other files, audio and video to the model the same way, with items from `make_tool_attachment`. Each goes natively where the provider takes it in a tool result (PDFs on OpenAI, the ChatGPT login and OpenRouter in Responses mode). Elsewhere, and in Chat mode, the agent adds to the tool's text what the model reads instead: a PDF's extracted text, or a note saying the model can't take the file, audio or video. MCP tools turn audio and binary resources into these items, and client tools turn `file`, `audio`, `video` and `input_audio` blocks into them, so their base64 data never reaches the tool text.
+
+### make_tool_attachment
+
+```python
+def make_tool_attachment(data: bytes | str, *, mime_type: str | None = None, filename: str | None = None, source: str = "tool", source_path: str = "", text: str | None = None) -> dict
+```
+
+Build one attachment item for a tool result: an image, a file (such as a PDF), audio or video.
+
+**Parameters**:
+
+* **data** (bytes | str): The content as raw bytes, base64 text, or a `data:...;base64,` URL. An http(s) URL is refused: the tool downloads the content itself.
+* **mime_type** (str, optional): The content's type, such as `"application/pdf"` or `"audio/wav"`. Without it, a data URL keeps its own type, and bytes and base64 text are recognised by their first bytes (images, PDF, WAV, MP3, OGG, FLAC, MP4, WebM).
+* **filename** (str, optional): The file name the provider is given. Default value: the last part of `source_path`, or `attachment` with the type's extension.
+* **source** (str): Who made the attachment. Default value: `"tool"`.
+* **source_path** (str): What the attachment is, such as a file path. Default value: `""`.
+* **text** (str, optional): What the model reads where the file can't go natively. For a PDF it is extracted from the file when not given. Default value: `None`.
+
+**Returns**:
+
+**dict**, the item, with `type` (`"file"`, `"audio"` or `"video"`), `source`, `source_path`, `mime_type`, `filename`, `data_url` and, when there is one, `text`. An image gives the same item as `make_tool_image`.
+
+**Exceptions**:
+
+* **BaseError**: `TOOL_ATTACHMENT_INVALID` when the content or its type can't be used.
+
+**Example**:
+
+```python
+from openjiuwen.core.foundation.tool import make_tool_attachment, tool_output_with_attachments
+
+async def invoke(self, inputs, **kwargs):
+    pdf = export_report(inputs)  # bytes
+    report = make_tool_attachment(pdf, source="reports", source_path="q3.pdf")
+    return tool_output_with_attachments("Report exported.", [report])
 ```
 
 ## Auth
