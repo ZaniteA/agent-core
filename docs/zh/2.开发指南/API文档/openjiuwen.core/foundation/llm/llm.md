@@ -280,6 +280,8 @@ class openjiuwen.core.foundation.llm.model_clients.responses_model_client.Respon
 
 每次回复都会在 `metadata["responses_items"]` 中保存模型返回的输出项：`invoke` 返回的消息带有该键；`stream` 则在结束事件（`response.completed` 或 `response.incomplete`）对应的块上带有该键。该值包含 `version`、`origin`（provider 键、API 主机与请求的模型）、`reasoning_tokens` 与 `items`。推理项（包括加密内容）及其他类型的输出项完整保存；消息项只保留 `role`、`status` 与 `phase`，函数调用项只保留 `call_id`、`name` 与 `status`，因为文本与参数已在消息中。Chat Completions 请求从不携带该值，模型日志不记录它，轨迹与调测信息只显示输出项的数量与类型。`OpenAIAccountModelClient` 同样如此。
 
+之后的每次请求都会把每条较早回复的推理发回，放在它所引出的工具调用之前（或该回复的文本之前）；`OpenAIAccountModelClient` 同样如此。密封副本（`encrypted_content`）只发给生成它的 provider、API 主机与模型，因此 OpenAI、ChatGPT 登录与 OpenRouter 在此情况下收到完整的推理项。切换到其他模型后，它们收到可读摘要，以一条以 `[Earlier reasoning]` 开头的简短 assistant 消息发送。DeepSeek、GLM、Kimi 与 vLLM 总是以推理项的形式收到可读文本；Qwen（DashScope）与 SGLang 收到它们自己的密封副本，否则收到可读文本。其他服务端不会收到新内容。若消息已不再包含某段推理对应的工具调用或文本，该推理不发送。在 OpenAI、ChatGPT 登录与 OpenRouter 上，推理请求（effort 不为 `"none"`）还会请求 `reasoning.summary: "auto"` 与 `include: ["reasoning.encrypted_content"]`；在 `api.openai.com` 上，对 GPT-5.6 系列与 GPT-6.1 Sol 还会发送 `reasoning.context: "all_turns"`；调用方自行设置的值优先。provider 拒绝摘要时，请求会去掉它重新发送一次，此后客户端对该模型不再发送它。token 计数会计入发回的推理。设置 `extensions.responses.reasoning_replay: "off"` 可关闭以上全部行为。
+
 为 Chat Completions 编写的设置会在请求发出前处理（`OpenAIAccountModelClient` 同样如此）：
 
 * **思考开关**（`thinking`、`enable_thinking`、`chat_template_kwargs.enable_thinking` 与 `reasoning_effort`）转换为 `reasoning` 设置。关闭思考时发送 `reasoning: {"effort": "none"}`；对已知总是思考的模型则不发送 `reasoning`。取值无法识别的开关（如 `enable_thinking: 1`）不发送，并记录警告。
