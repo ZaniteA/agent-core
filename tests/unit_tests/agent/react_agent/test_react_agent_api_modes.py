@@ -8,9 +8,10 @@ fake server, on the plain call path and on the streaming path. Both modes must
 make the same tool call, show the model the same conversation, give the same
 answer, and never send the other protocol's keys.
 
-The last two tests record known gaps as they are today: a browser screenshot
-reaches a Chat model only as a text placeholder, and an MCP tool's audio and
-file content reaches it as text with the base64 data inside. Both stub the MCP
+The last two tests cover MCP content: a browser screenshot reaches a Chat model
+only as a text placeholder (a known gap, recorded as it is today), and an MCP
+tool's audio and file reach the model as a note, or as the file itself where the
+provider takes files in tool results, never as base64 text. Both stub the MCP
 session through the client's private ``_session``, so no MCP server runs.
 """
 
@@ -31,6 +32,7 @@ from PIL import Image
 from openjiuwen.core.context_engine.context_engine import ContextEngine
 from openjiuwen.core.foundation.llm import AssistantMessage, Model, ModelClientConfig, ModelRequestConfig
 from openjiuwen.core.foundation.tool import LocalFunction, McpServerConfig, McpToolCard, StdioClient, ToolCard
+from openjiuwen.core.foundation.tool.base import EMPTY_SUCCESS_TEXT
 from openjiuwen.core.foundation.tool.mcp.base import MCPTool
 from openjiuwen.core.runner import Runner
 from openjiuwen.core.single_agent.agents.react_agent import ReActAgent, ReActAgentConfig
@@ -357,12 +359,29 @@ async def test_browser_screenshot_reaches_chat_as_text_today(fake_model_server, 
     assert not [item for item in _conversation(last_request) if item[1:2] == ("image",)]
 
 
+_AUDIO_NOTE = "[Audio fetch_files.wav (audio/wav) not attached: this model can't take audio here.]"
+_FILE_NOTE = (
+    "[File report.pdf (application/pdf) not attached: this model can't take files here, and it has no text to show.]"
+)
+
+
 @pytest.mark.asyncio
-async def test_mcp_audio_and_file_reach_chat_as_base64_text_today(fake_model_server, runner):
-    # Known gap, recorded as it is: an MCP tool's audio and file content
-    # becomes tool text with the base64 data inside, and no audio or file part
-    # reaches the model. A later change replaces the data with extracted text
-    # or a note and updates this test.
+@pytest.mark.parametrize(
+    ("api_mode", "api_base", "expected"),
+    [
+        pytest.param(None, None, f"{EMPTY_SUCCESS_TEXT}\n\n{_AUDIO_NOTE}\n\n{_FILE_NOTE}", id="chat"),
+        pytest.param("responses", "https://api.openai.com/v1", [
+            {"type": "input_text", "text": f"{EMPTY_SUCCESS_TEXT}\n\n{_AUDIO_NOTE}"},
+            {"type": "input_text", "text": "File loaded from mcp: file:///report.pdf"},
+            {"type": "input_file", "filename": "report.pdf", "file_data": f"data:application/pdf;base64,{_PDF_BASE64}"},
+        ], id="responses_openai"),
+    ],
+)
+async def test_mcp_audio_and_file_reach_the_model_as_a_note_or_the_file(
+    fake_model_server, runner, api_mode, api_base, expected,
+):
+    # Audio becomes a note everywhere; the PDF (too short to have text) a note, or the file itself
+    # where the provider takes files in tool results. No base64 data reaches the tool text.
     client = StdioClient(
         McpServerConfig(
             server_id="recorder", server_name="recorder", server_path="stdio://recorder", client_type="stdio",
@@ -379,27 +398,24 @@ async def test_mcp_audio_and_file_reach_chat_as_base64_text_today(fake_model_ser
     )
     client._session = SimpleNamespace(call_tool=AsyncMock(return_value=files))
     card = McpToolCard(
-        id="recorder_fetch_files_gap",
+        id=f"recorder_fetch_files_{api_mode or 'chat'}",
         name="fetch_files",
         server_name="recorder",
         description="Fetch a recording and a report.",
         input_params={"type": "object", "properties": {}},
     )
-    agent = _agent("mcp_files_gap_agent", None)
+    agent = _agent(f"mcp_files_agent_{api_mode or 'chat'}", api_mode, api_base)
     Runner.resource_mgr.add_tool(MCPTool(client, card), tag=agent.card.id)
     agent.ability_manager.add(card)
     fake_model_server.add_reply(tool_calls=[FakeToolCall(name="fetch_files")])
     fake_model_server.add_reply(text="I cannot open these.")
     try:
-        await _answer(agent, "Fetch the recording and the report.", streaming=False, conversation_id="mcp_files_gap")
+        await _answer(
+            agent, "Fetch the recording and the report.", streaming=False, conversation_id=f"mcp_files_{api_mode}"
+        )
     finally:
         Runner.resource_mgr.remove_tool(card.id)
 
     last_request = fake_model_server.requests[-1].body
-    kind, call_id, text = _conversation(last_request)[-1]
-    assert (kind, call_id) == ("tool result", "call_1")
-    assert _AUDIO_BASE64 in text and _PDF_BASE64 in text
-    keys: set[str] = set()
-    types: set[str] = set()
-    _keys_and_types(last_request, keys, types)
-    assert not types & {"input_audio", "audio", "file", "input_file"}
+    assert _conversation(last_request)[-1] == ("tool result", "call_1", expected)
+    assert _AUDIO_BASE64 not in json.dumps(last_request)

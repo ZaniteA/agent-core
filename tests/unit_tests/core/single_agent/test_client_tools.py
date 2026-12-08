@@ -8,6 +8,7 @@ handler and resume path) with a scripted model.
 
 from __future__ import annotations
 
+import base64
 import json
 from typing import Any, List
 from unittest.mock import patch
@@ -49,6 +50,7 @@ from tests.unit_tests.fixtures.deep_agent_interrupts import (
     tool_results_seen,
 )
 from tests.unit_tests.fixtures.mock_llm import MockLLMModel, create_text_response, create_tool_call_response
+from tests.unit_tests.fixtures.tiny_pdf import tiny_pdf
 
 PNG_DATA_URL = (
     "data:image/png;base64,"
@@ -187,6 +189,28 @@ def test_client_result_coercion_and_default_output():
 
     gone = default_client_output(ClientToolResult(status="client_gone"), tool_name="render")
     assert not gone.success and gone.data["retryable"] is True and "disconnected" in gone.error
+
+
+def test_client_files_and_audio_become_attachments_not_base64_text():
+    pdf_url = "data:application/pdf;base64," + base64.b64encode(tiny_pdf("The code is K7-QX2")).decode()
+    wav = base64.b64encode(b"RIFF\x24\x00\x00\x00WAVEfmt " + bytes(20)).decode()
+
+    output = default_client_output(ClientToolResult(content=[
+        {"type": "text", "text": "Exported."},
+        {"type": "file", "file": {"filename": "q3.pdf", "file_data": pdf_url}},
+        {"type": "input_audio", "input_audio": {"data": wav, "format": "wav"}},
+        {"type": "video", "data_url": "https://example.com/demo.mp4"},
+    ]), tool_name="export")
+
+    assert output.success
+    assert output.data["content"].startswith("Exported.\n[video omitted: ")
+    assert wav not in output.data["content"] and "base64," not in output.data["content"]
+    assert [(item["type"], item["filename"], item["source_path"]) for item in output.data["multimodal"]] == [
+        ("file", "q3.pdf", "export result"),
+        ("audio", "export result.wav", "export result"),
+    ]
+    assert output.data["multimodal"][0]["data_url"] == pdf_url
+    assert output.data["multimodal"][0]["text"] == "## Page 1\nThe code is K7-QX2"
 
 
 @pytest.mark.asyncio
