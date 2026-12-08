@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import List
 
 from openjiuwen.core.foundation.llm import BaseMessage
+from openjiuwen.core.foundation.llm.utils.responses_items import saved_reasoning_budget
 from openjiuwen.core.foundation.tool import ToolInfo
 
 
@@ -57,6 +58,15 @@ class TokenCounter(ABC):
             fallback_reason=self.measurement_fallback_reason,
             fallback_tokenizer_model=self.measurement_fallback_tokenizer_model,
         )
+
+    def count_saved_reasoning(self, message: BaseMessage, *, model: str = "", **kwargs) -> int:
+        """Tokens a reply's saved Responses reasoning adds when it is sent back.
+
+        Its readable text is counted; a reply whose reasoning is only sealed adds its saved
+        ``reasoning_tokens``. A message without saved reasoning adds nothing.
+        """
+        text, sealed_tokens = saved_reasoning_budget(getattr(message, "metadata", None))
+        return (self.count(text, model=model, **kwargs) if text else 0) + sealed_tokens
 
     @abstractmethod
     def count(self, text: str, *, model: str = "", **kwargs) -> int:

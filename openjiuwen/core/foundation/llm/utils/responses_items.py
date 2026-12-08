@@ -148,6 +148,29 @@ def is_sealed_reasoning(item: Mapping[str, Any]) -> bool:
     return bool(item.get("encrypted_content") or item.get("signature"))
 
 
+def saved_reasoning_budget(metadata: Any) -> tuple[str, int]:
+    """What a reply's saved reasoning adds to the context when it is sent back.
+
+    Returns the readable text of its reasoning items, and the reply's ``reasoning_tokens``
+    when one of them holds only a sealed copy (its size is known only as a token count).
+    Metadata without readable saved items gives ``("", 0)``.
+    """
+    saved = saved_items_value(metadata)
+    if saved is None:
+        return "", 0
+    texts: list[str] = []
+    sealed_only = False
+    for item in saved["items"]:
+        if not isinstance(item, Mapping) or item.get("type") != "reasoning":
+            continue
+        item_texts = reasoning_texts(item)
+        texts.extend(item_texts)
+        sealed_only = sealed_only or (not item_texts and is_sealed_reasoning(item))
+    tokens = saved.get("reasoning_tokens")
+    sealed_tokens = tokens if sealed_only and isinstance(tokens, int) and tokens > 0 else 0
+    return "\n\n".join(texts), sealed_tokens
+
+
 def body_without_sealed_reasoning(body: Any) -> Any:
     """A Responses request body for traces: each input item's sealed copy cut down to its length.
 
