@@ -485,6 +485,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         session_id = kwargs.pop("session_id", None)
         kwargs.pop("request_purpose", None)
         kwargs.pop("context_operation_id", None)
+        kwargs.pop("stream_events", None)  # Typed stream updates are for stream() only; never sent.
 
         body = self._build_responses_request_body(
             messages=messages,

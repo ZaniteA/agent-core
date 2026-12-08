@@ -353,8 +353,10 @@ async def test_stream_events_reach_no_request_body(fake_model_server, monkeypatc
     streamer = _streamer(setup)
 
     chunks = [chunk for _ in range(2) async for chunk in streamer.stream("Hello.", stream_events=True)]
+    # A caller may share its keyword arguments between stream() and invoke(); invoke() drops the option.
+    await streamer.invoke("Hello.", stream_events=True)
 
-    assert len(fake_model_server.requests) == 2
+    assert len(fake_model_server.requests) == 3
     assert all("stream_events" not in json.dumps(request.body) for request in fake_model_server.requests)
     # Responses clients give updates; Chat ignores the option and says so once per model.
     assert any(chunk.stream_events for chunk in chunks) == (setup != "chat")

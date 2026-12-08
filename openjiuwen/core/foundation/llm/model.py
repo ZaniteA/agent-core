@@ -173,6 +173,9 @@ class Model:
         )
 
         stamp_context_compression_model_kwargs(kwargs)
+        # Typed stream updates are for stream() only. A caller that shares its keyword arguments
+        # between invoke() and stream() may pass the option here too; it is never sent.
+        kwargs.pop("stream_events", None)
 
         # Identify this request for the whole callback chain (input event,
         # the client's own LLM_OUTPUT trigger, output event, error event) so
