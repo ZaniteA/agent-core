@@ -130,7 +130,7 @@ class openjiuwen.core.foundation.llm.model.Model(model_client_config: ModelClien
 * **model**(str，可选)：模型名，优先于 model_config 中的 model_name。默认值：`None`。
 * **output_parser**(BaseOutputParser，可选)：输出解析器，用于解析模型返回的内容。默认值：`None`。
 * **timeout**(float，可选)：请求超时，单位：秒。默认值：`None`。
-* **stream_events**(bool，可选)：为 `True` 时，块还会在 `AssistantMessageChunk.stream_events` 中携带类型化更新（`ModelStreamEvent`），并会出现只含更新的块。仅 OpenAI Responses API 模式支持（`ResponsesModelClient`、`OpenAIAccountModelClient`）；其他客户端忽略该参数并记录一条警告。该参数从不发送给 provider；为 `False` 时块保持不变。默认值：`False`。
+* **stream_events**(bool，可选)：为 `True` 时，块还会在 `AssistantMessageChunk.stream_events` 中携带类型化更新（`ModelStreamEvent`），并会出现只含更新的块。统计输出块或为其计时的代码（如首个 token、转发的块数）必须跳过这类块（`carries_only_stream_events()`）。仅 OpenAI Responses API 模式支持：`ResponsesModelClient`、`OpenAIAccountModelClient`，以及 `api_mode="responses"` 的 `OpenAIModelClient`（它将调用交给 `ResponsesModelClient`）。对其他客户端，`Model.stream` 会丢弃该参数，并为每个模型记录一条警告。该参数从不发送给 provider；为 `False` 时块保持不变。默认值：`False`。
 * **kwargs**：可变参数，透传给 ModelClient。
 
 **返回**：
@@ -438,7 +438,9 @@ class openjiuwen.core.foundation.llm.model_clients.openai_account_model_client.O
 
 ## class openjiuwen.core.foundation.llm.schema.stream_event.ModelStreamEvent
 
-类型化的流式更新（不可变）。`Model.stream(..., stream_events=True)` 将其放入 `AssistantMessageChunk.stream_events`，仅 OpenAI Responses API 模式支持。provider 事件的更新附在该事件对应的块上；不产生文本、推理或工具调用的事件对应一个只含更新的块。这类块不会开始或延长流式超时计时，轨迹也会跳过它们。每个块的其他字段与不开启该选项时相同。
+类型化的流式更新（不可变；`provider_event` 更新不可哈希，因为其 `data` 是 dict）。`Model.stream(..., stream_events=True)` 将其放入 `AssistantMessageChunk.stream_events`，仅 OpenAI Responses API 模式支持。provider 事件的更新附在该事件对应的块上；不产生文本、推理或工具调用的事件对应一个只含更新的块。这类块不会开始或延长流式超时计时，轨迹也会跳过它们。每个块的其他字段与不开启该选项时相同。
+
+更新携带 provider 原样返回的输出。`LLM_STREAM_OUTPUT` 变换收到的每个块都带有其更新：修改块文本的变换必须同时修改或丢弃对应的增量；基于 `model_dump()` 构建新块的变换必须把 `stream_events` 复制过去，因为导出结果不包含该字段。
 
 * **kind**(ModelStreamEventKind)：发生了什么，见下文。
 * **response_id**、**model**(str，可选)：响应的 id 与模型。
@@ -449,7 +451,7 @@ class openjiuwen.core.foundation.llm.model_clients.openai_account_model_client.O
 * **open_item_ids**(tuple[str, ...])：流失败时已开始但尚未结束的输出项。
 * **event_type**、**data**：用于 `provider_event`，即事件类型及收到的原始事件。
 
-`ModelStreamEventKind` 的取值按出现顺序为：`response_started` 一次；每个输出项依次为 `item_started`、其 `reasoning_delta`、`text_delta` 或 `arguments_delta` 更新，以及 `item_done`；最后是以下之一：`response_done`（位于 `response.completed` 或 `response.incomplete` 对应的块上）、`response_failed`（`response.failed`、`error` 或 `response.cancelled`）或 `stream_interrupted`（带有 `ResponsesStreamInterruptedError` 的 `reason`）。失败的更新单独位于一个块上，在抛出错误之前发出。仅在输出项结束时、或仅在结束事件的列表中才到达的文本、推理与参数，会在 `item_done` 之前作为一个增量发出，因此拼接各增量即得到合并后的块所含内容；推理增量保留各部分之间的换行符。`item_done` 不携带内容：完整的输出项位于结束块的 `metadata["responses_items"]` 中。`provider_event` 携带解析器不读取的事件，例如 `response.metadata` 与托管工具事件；`content_part.*`、`reasoning_summary_part.*` 以及文本、推理与参数的 `.done` 事件不产生更新。
+`ModelStreamEventKind` 的取值按出现顺序为：`response_started` 一次；每个输出项依次为 `item_started`、其 `reasoning_delta`、`text_delta` 或 `arguments_delta` 更新，以及 `item_done`；最后是以下之一：`response_done`（位于 `response.completed` 或 `response.incomplete` 对应的块上）、`response_failed`（`response.failed`、`error` 或 `response.cancelled`）或 `stream_interrupted`（带有 `ResponsesStreamInterruptedError` 的 `reason`）。失败的更新单独位于一个块上：先上报错误（`LLM_CALL_ERROR` 回调与错误日志），再发出该更新，然后抛出错误；在该更新处停止读取的调用方不会收到异常。`Model.stream` 超时或调用方提前停止读取时，流结束时没有结束更新。仅在输出项结束时、或仅在 `response.completed` 或 `response.incomplete` 的输出列表中才到达的文本、推理与参数，会在 `item_done` 之前作为一个增量发出，因此拼接各增量即得到合并后的块所含内容；推理增量保留各部分之间的换行符。`item_done` 不携带内容：完整的输出项位于结束块的 `metadata["responses_items"]` 中。`provider_event` 携带解析器不读取的事件，例如 `response.metadata` 与托管工具事件；`content_part.*`、`reasoning_summary_part.*` 以及文本、推理与参数的 `.done` 事件不产生更新。
 
 ---
 

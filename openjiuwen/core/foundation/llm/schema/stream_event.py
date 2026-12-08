@@ -16,7 +16,8 @@ class ModelStreamEventKind(str, Enum):
     A stream's updates come in this order: ``RESPONSE_STARTED``; for each output item,
     ``ITEM_STARTED``, its deltas and ``ITEM_DONE``; then one closing update:
     ``RESPONSE_DONE``, ``RESPONSE_FAILED`` or ``STREAM_INTERRUPTED``. Items written at the
-    same time may interleave. ``PROVIDER_EVENT`` can come anywhere in between.
+    same time may interleave. ``PROVIDER_EVENT`` can come anywhere in between. A
+    ``Model.stream`` timeout, or a reader that stops early, ends with no closing update.
     """
 
     RESPONSE_STARTED = "response_started"
@@ -64,9 +65,9 @@ class ModelStreamEvent(BaseModel):
       ``ResponsesStreamInterruptedError.reason``); ``message`` and ``open_item_ids`` as above.
     - ``PROVIDER_EVENT``: an event the reader does not interpret (``response.metadata``,
       hosted-tool progress, annotations, any unknown type): ``event_type`` and ``data``,
-      the event as received.
+      the event as received. ``data`` is a dict, so a provider event can't be hashed.
 
-    The two failure updates come just before the stream raises its error.
+    The two failure updates come once the error is reported, just before the stream raises it.
     """
 
     model_config = ConfigDict(frozen=True)
