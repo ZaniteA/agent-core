@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+from contextlib import aclosing
 from pathlib import Path
 from typing import Optional
 from unittest.mock import MagicMock
@@ -38,6 +39,8 @@ from openjiuwen.core.foundation.llm import (
 )
 from openjiuwen.core.foundation.llm.model_clients.openai_account_model_client import DEFAULT_OPENAI_ACCOUNT_BASE_URL
 from openjiuwen.core.foundation.llm.utils.responses_transport import OpenAIAccountResponsesTransport
+from openjiuwen.core.runner import Runner
+from openjiuwen.core.runner.callback.events import LLMCallEvents
 from tests.unit_tests.fixtures.fake_llm_servers import (  # noqa: F401  (fake_model_server is a pytest fixture)
     StreamFault,
     fake_model_server,
@@ -124,6 +127,7 @@ _FAILED = {
 }
 _ERROR = {"type": "error", "code": "rate_limit_exceeded", "message": "Too many requests."}
 _CANCELLED = {"type": "response.cancelled", "response": {"id": "resp_1", "status": "cancelled"}}
+_FAILURE_KINDS = (ModelStreamEventKind.RESPONSE_FAILED, ModelStreamEventKind.STREAM_INTERRUPTED)
 
 
 class _FakeOpenAIAccountAuthManager:
@@ -287,6 +291,35 @@ async def test_a_broken_or_failed_stream_ends_with_its_update(events, fault, kin
         ModelStreamEventKind.ITEM_STARTED,
         ModelStreamEventKind.ARGUMENTS_DELTA,
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "events, fault",
+    [
+        pytest.param(_OPEN_CALL + [_FAILED], None, id="response-failed"),
+        pytest.param(_OPEN_CALL + [_COMPLETED], StreamFault.cut(after=3), id="cut-while-arguments-are-written"),
+    ],
+)
+async def test_a_reader_that_stops_at_the_failure_update_leaves_the_failure_reported(events, fault):
+    errors = []
+
+    async def capture_error(session=None, **kwargs):  # the callback framework adds the session
+        errors.append(kwargs["error"])
+
+    framework = Runner.callback_framework
+    framework.register_sync(LLMCallEvents.LLM_CALL_ERROR, capture_error, namespace="test-stream-failure-update")
+    try:
+        async with aclosing(_replaying_model(_blocks(events), fault).stream("Hello.", stream_events=True)) as chunks:
+            async for chunk in chunks:
+                failures = [update for update in chunk.stream_events if update.kind in _FAILURE_KINDS]
+                if failures:
+                    break
+    finally:
+        framework.unregister_sync(LLMCallEvents.LLM_CALL_ERROR, capture_error)
+
+    # Reported before the update reached the reader, so stopping there loses no error.
+    assert [str(error) for error in errors] == [failures[0].message]
 
 
 def _streamer(setup: str):

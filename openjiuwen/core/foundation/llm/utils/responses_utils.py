@@ -45,6 +45,9 @@ class OpenAIAccountResponsesError(Exception):
 
     ``details`` is optional extra information for retry logic. For example,
     ``{"should_retry": False}`` tells the model-call retry rail not to retry.
+    ``stream_update`` is set when a stream fails after its first event and the caller
+    asked for typed updates: the chunk that reports the failure as one (see
+    ``ResponsesStreamParser.failure_chunk``).
     """
 
     def __init__(
@@ -60,6 +63,7 @@ class OpenAIAccountResponsesError(Exception):
         self.status_code = status_code
         self.body = body
         self.details = details
+        self.stream_update: Optional[AssistantMessageChunk] = None
 
     def __str__(self) -> str:
         return self.message
@@ -445,7 +449,7 @@ class ResponsesStreamParser:
         return chunk
 
     def failure_chunk(self, error: OpenAIAccountResponsesError) -> Optional[AssistantMessageChunk]:
-        """The chunk that reports ``error`` as a typed update, sent just before the error is raised.
+        """The chunk that reports ``error`` as a typed update; the client sends it just before raising the error.
 
         ``response failed`` for a failed or cancelled response, ``stream interrupted`` for a
         :class:`ResponsesStreamInterruptedError`. None when the caller did not ask for
