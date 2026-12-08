@@ -39,6 +39,7 @@ from openjiuwen.core.foundation.llm import (
 )
 from openjiuwen.core.foundation.llm.model_clients.openai_account_model_client import DEFAULT_OPENAI_ACCOUNT_BASE_URL
 from openjiuwen.core.foundation.llm.utils.responses_transport import OpenAIAccountResponsesTransport
+from openjiuwen.core.kv_cache.kv_cache_model_hook import KVCacheModelHook
 from openjiuwen.core.runner import Runner
 from openjiuwen.core.runner.callback.events import LLMCallEvents
 from tests.unit_tests.fixtures.fake_llm_servers import (  # noqa: F401  (fake_model_server is a pytest fixture)
@@ -362,6 +363,29 @@ async def test_stream_events_reach_no_request_body(fake_model_server, monkeypatc
     assert any(chunk.stream_events for chunk in chunks) == (setup != "chat")
     warnings = [call for call in model_logger.warning.call_args_list if "stream_events" in str(call)]
     assert len(warnings) == (1 if setup == "chat" else 0)
+
+
+@pytest.mark.asyncio
+async def test_a_failing_support_check_leaves_no_kv_cache_lease_open(monkeypatch):
+    leases = []
+
+    async def begin(model, request_kwargs, model_name):
+        leases.append(object())
+        return leases[-1]
+
+    async def end(runtime_lease, *, succeeded):
+        leases.remove(runtime_lease)
+
+    monkeypatch.setattr(KVCacheModelHook, "begin", staticmethod(begin))
+    monkeypatch.setattr(KVCacheModelHook, "end", staticmethod(end))
+    model = _replaying_model(_blocks(_WHOLE_ITEMS_AT_DONE))
+    model._client.supports_stream_events = MagicMock(side_effect=RuntimeError("support check failed"))
+
+    with pytest.raises(RuntimeError):
+        async for _ in model.stream("Hello.", stream_events=True):
+            pass
+
+    assert leases == []
 
 
 class _TransportWithoutUpdates(OpenAIAccountResponsesTransport):
