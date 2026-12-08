@@ -78,13 +78,23 @@ from openjiuwen.harness_providers.base import (
 )
 from openjiuwen.harness_providers.inputs import harness_input_text
 from openjiuwen.harness_providers.jsonsafe import to_json_object, to_json_safe
+from openjiuwen.harness_providers.native.model_stream import (
+    INTERRUPTED_STATUS,
+    ModelStreamItems,
+    stream_event_from_payload,
+)
 
 ADAPTER_VERSION = "0.1.0"
 PROVIDER_NAME = "deepagent"
 INTERACTIVE_INPUT_METADATA_KIND = "interactive_input"
+# The provider event a restarted model answer is announced with (the agent's frame name).
+STREAM_RESTART_EVENT_TYPE = "llm_stream_restart"
 _CONTEXT_PROMPT_SECTION = "harness_context"
 _TOOL_CALL_CHUNK = "tool_call"
 _TOOL_RESULT_CHUNK = "tool_result"
+_STREAM_EVENT_CHUNK = "llm_stream_event"
+# Frames of one model answer; any other frame ends it (see ``_TurnState.drop_model_answer``).
+_MODEL_ANSWER_CHUNKS = frozenset({"llm_output", "llm_reasoning", _STREAM_EVENT_CHUNK})
 
 AgentFactory = Callable[[HarnessContext], "DeepAgent | Awaitable[DeepAgent]"]
 
@@ -153,6 +163,37 @@ class _TurnState:
         self.tool_blocks: list[ContentBlock] = []
         self.tool_messages: list[TurnMessage] = []
         self.emitted_output = False
+        # Item events for model stream updates; set only when the host declared MODEL_STREAM_OBSERVATION.
+        self.model_stream: ModelStreamItems | None = None
+        # Where the latest model answer's text starts in answer_parts / reasoning_parts.
+        self.answer_open = False
+        self.answer_start = 0
+        self.reasoning_start = 0
+
+    def note_model_answer_frame(self) -> None:
+        """Record a frame of a model answer; the first after any other frame starts a new answer."""
+        if not self.answer_open:
+            self.answer_open = True
+            self.answer_start = len(self.answer_parts)
+            self.reasoning_start = len(self.reasoning_parts)
+
+    def end_model_answer(self) -> None:
+        """A frame that belongs to no model answer ends the one streaming."""
+        self.answer_open = False
+
+    def drop_model_answer(self) -> tuple[bool, bool]:
+        """Drop the latest model answer's text and reasoning; say whether each changed.
+
+        The latest answer is the last run of ``llm_output``, ``llm_reasoning`` and
+        ``llm_stream_event`` frames. Frames the agent writes after a failed attempt
+        (``context.usage``) end the run but add no text, so it is still the latest.
+        """
+        answer_dropped = len(self.answer_parts) > self.answer_start
+        reasoning_dropped = len(self.reasoning_parts) > self.reasoning_start
+        del self.answer_parts[self.answer_start:]
+        del self.reasoning_parts[self.reasoning_start:]
+        self.answer_open = False
+        return answer_dropped, reasoning_dropped
 
     def messages(self) -> tuple[TurnMessage, ...]:
         blocks: list[ContentBlock] = []
@@ -213,6 +254,16 @@ class DeepAgentHarness(SerializedTurnHarness):
     interaction handler, whatever capabilities it declared; without a
     handler the turn stays paused. Client calls are asked last, so a host
     that stops the turn never discards a client result.
+
+    When the host declares ``MODEL_STREAM_OBSERVATION`` the agent's
+    ``stream_model_events`` is switched on and each output item the model
+    writes becomes an item event sequence (see ``model_stream``); every item
+    started is completed, by its own end, the stream's closing update, a
+    restart or the end of the turn. A restarted model answer (the agent's
+    ``llm_stream_restart`` frame, sent whatever the host declared) drops the
+    failed attempt's text from the turn result and is announced as a
+    ``STREAM_RESTART_EVENT_TYPE`` provider event; with the capability the
+    output blocks it changed are restated as snapshots first.
     """
 
     card = HarnessCard(
@@ -225,6 +276,7 @@ class DeepAgentHarness(SerializedTurnHarness):
             HostCapability.USER_INPUT,
             HostCapability.TOOL_APPROVAL,
             HostCapability.DYNAMIC_TOOL_CALL,
+            HostCapability.MODEL_STREAM_OBSERVATION,
         }),
     )
 
@@ -303,6 +355,8 @@ class DeepAgentHarness(SerializedTurnHarness):
                     member_card_id=agent.card.id,
                 )
                 await agent.load_agent_template_spec(self._agent_template, context=build_context)
+            if self._host_declares(HostCapability.MODEL_STREAM_OBSERVATION):
+                enable_model_stream_events(agent)
         except Exception as exc:
             raise ProviderStartupError(
                 f"DeepAgent harness startup failed: {type(exc).__name__}",
@@ -331,6 +385,8 @@ class DeepAgentHarness(SerializedTurnHarness):
     async def _execute_turn(self, turn: PendingTurn) -> tuple[TurnEventKind, TurnResult]:
         timing = TurnTiming()
         state = _TurnState(turn.turn_id)
+        if self._host_declares(HostCapability.MODEL_STREAM_OBSERVATION):
+            state.model_stream = ModelStreamItems()
         agent = self._agent
         if agent is None:
             raise HarnessProtocolError("DeepAgent disappeared during an active cycle")
@@ -353,7 +409,18 @@ class DeepAgentHarness(SerializedTurnHarness):
                     code=type(exc).__name__,
                     category="sdk_error",
                 )
+        await self._close_model_items(turn, state, reason="aborted" if turn.abort_requested else "turn_ended")
         return self._build_result(turn, state, timing)
+
+    async def _close_model_items(self, turn: PendingTurn, state: _TurnState, *, reason: str) -> None:
+        """Complete the model items no closing update ended (a cancelled stream, a lost frame)."""
+        if state.model_stream is None:
+            return
+        try:
+            for event, item_id in state.model_stream.close_all(INTERRUPTED_STATUS, reason=reason):
+                await self._emit(event, turn=turn, item_id=item_id)
+        except Exception:
+            logger.exception("[deepagent] closing model items of turn %s failed", turn.turn_id)
 
     async def _run_round(self, agent: DeepAgent, turn: PendingTurn, state: _TurnState, query: Any) -> None:
         stream = await agent.attach_output()
@@ -372,6 +439,10 @@ class DeepAgentHarness(SerializedTurnHarness):
         if isinstance(chunk, Mapping):
             chunk_type = chunk.get("type", chunk_type)
             payload = chunk.get("payload", payload)
+        if chunk_type in _MODEL_ANSWER_CHUNKS:
+            state.note_model_answer_frame()
+        elif chunk_type != STREAM_RESTART_EVENT_TYPE:
+            state.end_model_answer()
         if chunk_type == "llm_output":
             text = _payload_text(payload)
             if text:
@@ -384,6 +455,17 @@ class DeepAgentHarness(SerializedTurnHarness):
             if text:
                 state.reasoning_parts.append(text)
                 await self._emit(_delta(turn.turn_id, OutputChannel.REASONING, text), turn=turn)
+            return
+        if chunk_type == _STREAM_EVENT_CHUNK:
+            # Updates reach a host only when it asked; otherwise they are dropped, as before they existed.
+            stream = state.model_stream
+            event = stream_event_from_payload(payload) if stream is not None else None
+            if stream is not None and event is not None:
+                for item_event, item_id in stream.update(event):
+                    await self._emit(item_event, turn=turn, item_id=item_id)
+            return
+        if chunk_type == STREAM_RESTART_EVENT_TYPE:
+            await self._restart_model_answer(turn, state, payload)
             return
         if chunk_type == _TOOL_CALL_CHUNK and isinstance(payload, Mapping):
             call_id = str(payload.get("tool_call_id") or uuid.uuid4().hex)
@@ -464,6 +546,37 @@ class DeepAgentHarness(SerializedTurnHarness):
                 event_type=str(chunk_type or "chunk"),
                 schema_version="1",
                 payload=freeze_json_object(to_json_object(payload)),
+            ),
+            turn=turn,
+        )
+
+    async def _restart_model_answer(self, turn: PendingTurn, state: _TurnState, payload: Any) -> None:
+        """The model call is asked again: drop the answer shown so far and tell the host.
+
+        Items the failed attempt left open are completed first (its closing update
+        normally did that already). With MODEL_STREAM_OBSERVATION each output block
+        whose text was dropped is restated as a snapshot of what is kept.
+        """
+        values = to_json_object(payload)
+        stream = state.model_stream
+        if stream is not None:
+            reason = values.get("reason")
+            closing = stream.close_all(INTERRUPTED_STATUS, reason=reason if isinstance(reason, str) else None)
+            for item_event, item_id in closing:
+                await self._emit(item_event, turn=turn, item_id=item_id)
+        answer_dropped, reasoning_dropped = state.drop_model_answer()
+        if stream is not None and reasoning_dropped:
+            text = "".join(state.reasoning_parts)
+            await self._emit(_snapshot(turn.turn_id, OutputChannel.REASONING, text), turn=turn)
+        if stream is not None and answer_dropped:
+            text = "".join(state.answer_parts)
+            await self._emit(_snapshot(turn.turn_id, OutputChannel.ANSWER, text), turn=turn)
+        await self._emit(
+            ProviderEvent(
+                provider=PROVIDER_NAME,
+                event_type=STREAM_RESTART_EVENT_TYPE,
+                schema_version="1",
+                payload=freeze_json_object(values),
             ),
             turn=turn,
         )
@@ -717,6 +830,31 @@ def _delta(turn_id: str, channel: OutputChannel, text: str) -> OutputEvent:
     )
 
 
+def _snapshot(turn_id: str, channel: OutputChannel, text: str) -> OutputEvent:
+    """The whole text of a turn's output block, replacing the deltas sent before it."""
+    return OutputEvent(
+        output_id=f"deepagent-output:{turn_id}:{channel.value}",
+        kind=OutputKind.TEXT,
+        content=text,
+        operation=OutputOperation.SNAPSHOT,
+        channel=channel,
+    )
+
+
+def enable_model_stream_events(agent: DeepAgent) -> None:
+    """Switch on the agent's typed model stream updates (``llm_stream_event`` frames).
+
+    Sets ``DeepAgentConfig.stream_model_events``, so a later model hot reload keeps
+    it, and the live inner ReAct agent's option, which it reads at each model call.
+    """
+    config = agent.deep_config
+    if config is not None:
+        config.stream_model_events = True
+    react_agent = agent.react_agent
+    if react_agent is not None:
+        react_agent.config.stream_model_events = True
+
+
 def _interaction_payload(payload: Any) -> tuple[str | None, Any]:
     if isinstance(payload, tuple) and len(payload) == 2:
         return (str(payload[0]) if payload[0] is not None else None), payload[1]
@@ -788,4 +926,12 @@ def _turn_query(content: HarnessInput) -> Any:
     return harness_input_text(content)
 
 
-__all__ = ["ADAPTER_VERSION", "AgentFactory", "DeepAgentHarness", "INTERACTIVE_INPUT_METADATA_KIND", "PROVIDER_NAME"]
+__all__ = [
+    "ADAPTER_VERSION",
+    "AgentFactory",
+    "DeepAgentHarness",
+    "INTERACTIVE_INPUT_METADATA_KIND",
+    "PROVIDER_NAME",
+    "STREAM_RESTART_EVENT_TYPE",
+    "enable_model_stream_events",
+]

@@ -461,7 +461,7 @@ A rail requesting another model step or user input arriving during finalization 
 
 Every result returned by `invoke`, and every terminal frame written to a stream, also carries
 `termination_reason`: one of `text_termination`, `max_iterations`, `force_finish`, `tool_interrupt`,
-`model_error`, `error`, or `cancelled`. The value set is additive and may grow, so consumers must
+`model_error`, `error`, `cancelled`, or `stream_stopped`. The value set is additive and may grow, so consumers must
 ignore unknown values and keep reading `result_type` for the result category. A cancelled run is
 delivered as `result_type="cancelled"` with `termination_reason="cancelled"`. One exception: during
 streaming, a framework error outside the model error family ends the stream without a terminal
@@ -473,3 +473,31 @@ policy cannot be reconstructed. `iterations_used` follows the existing ReAct loo
 Harness continuation invocations retain their existing budget semantics. Cancellation propagates,
 and a rail's explicit finish/interrupt result takes precedence. These options apply to ReActAgent;
 DeepAgent's outer task-loop configuration is unchanged.
+
+## Model stream updates, stops and restarts
+
+These options apply to streamed runs and are off by default. `DeepAgentConfig` has the same two fields
+and copies them to its inner ReActAgent.
+
+| Option | Behavior |
+|---|---|
+| `stream_model_events=True` | Asks the model for typed stream updates and writes each one as an `llm_stream_event` frame. `payload["event"]` is a [ModelStreamEvent](../API%20Docs/openjiuwen.core/foundation/llm/llm.md#class-openjiuwencorefoundationllmschemastream_eventmodelstreamevent) as JSON, rebuilt with `ModelStreamEvent.model_validate`. An update comes before the `llm_output` or `llm_reasoning` frame with the same text, and carries the provider's output as received. Only OpenAI Responses API mode gives updates. |
+| `interrupt_stream_on_steer=True` | A steering instruction that arrives while an answer streams stops that answer, as described below; the turn then takes the instruction. |
+
+A rail stops the answer now streaming with `ctx.request_model_stream_stop(reason)` on the model call's callback
+context. The stream closes at its next chunk. The text shown so far is kept in the conversation; the answer's tool
+calls are dropped and never run, even one whose arguments were still being written. The turn then takes a waiting
+steering instruction, honours a rail's force-finish, or ends with `termination_reason="stream_stopped"` and the text
+shown so far as `output`. A stop requested while no answer streams is dropped when the next model call starts.
+
+When updates started and the stream ends without its closing update (a broken stream, a stream timeout, a model
+error or a stop), the agent writes one `stream_interrupted` update. Its `reason` is the broken stream's reason
+(`connection_lost`, `missing_closing_event`, `garbled_event`), `timeout`, `model_error` or `stream_stopped`, and
+`open_item_ids` lists the items left unfinished.
+
+When a model call is asked again after its stream failed partway, every caller first gets an `llm_stream_restart`
+frame, with options on or off: `payload` is `{"reason": ..., "retry": n}`. Drop the answer shown so far; the next
+attempt streams it again. The partial answer never reaches the stored conversation. The CLI prints one line, such as
+"connection lost, retrying". Harness's `ModelAnomalyDetectionRail` retries a broken Responses stream up to
+`stream_interrupt_max_retries` times (default `2`), whatever it showed, with its own counter and backoff; a cancelled
+stream is not retried.
