@@ -31,6 +31,7 @@ generated: true
 | [core.extension](#module-core-extension) |
 | [core.runner.resources_manager](#module-core-runner-resources_manager) |
 | [core.session.tracer](#module-core-session-tracer) |
+| [core/application](#module-core-application) |
 | [core/common](#module-core-common) |
 | [core/common/security](#module-core-common-security) |
 | [core/context_engine](#module-core-context_engine) |
@@ -54,13 +55,17 @@ generated: true
 | [extensions/observability](#module-extensions-observability) |
 | [extensions/tracer_otel](#module-extensions-tracer_otel) |
 | [harness](#module-harness) |
+| [harness/cli](#module-harness-cli) |
+| [harness/manifest](#module-harness-manifest) |
 | [harness/moa](#module-harness-moa) |
 | [harness/observability](#module-harness-observability) |
+| [harness/prompts](#module-harness-prompts) |
 | [harness/rails](#module-harness-rails) |
 | [harness/rails/evolution](#module-harness-rails-evolution) |
 | [harness/rails/memory](#module-harness-rails-memory) |
 | [harness/rails/security](#module-harness-rails-security) |
 | [harness/rails/skills](#module-harness-rails-skills) |
+| [harness/schema](#module-harness-schema) |
 | [harness/security](#module-harness-security) |
 | [harness/subagents](#module-harness-subagents) |
 | [harness/task_loop](#module-harness-task_loop) |
@@ -380,6 +385,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F-20261118-1150-team-document-memory](features/F_20261118_1150_team-document-memory.md) | F | Team 接入 Jiuwen 文档记忆 | Wang Tao | 无独立 D：依据 D-20261113-2017-jiuwen-memory-team-upgrade 及已确认的跨仓 Team 方案。 |
+| [F_20261208_1433_responses-agent-and-settings](features/F_20261208_1433_responses-agent-and-settings.md) | F | Responses phase 4: one mode setting, agent updates, tool search and outside apps | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 | [B_20261201_1222_steer-settle-race](bugfix/agent_teams/B_20261201_1222_steer-settle-race.md) | B | steer 晚到撞上回合收尾被滞留共享队列，报数团队永久静止（#7296） | zhanglongmin | 无独立 D：方案在缺陷分析对话中与用户逐点确认（交接复用 follow-up 准入、pause 不动、PAUSING 一律排队、abort 对称丢弃），无独立 D。队列语义依据见 openjiuwen/agent_teams/harness/AGENTS.md「输入队列」段与 S_18。关联 issue：jiuwenswarm#7296（<https://gitcode.com/openJiuwen/jiuwenswarm/issues/7296>），分析归档于 D:\issues\jiiuwenswarm\7296\analysis.md。 |
 
 <a id="module-agent_teams-memory"></a>
@@ -480,6 +486,14 @@ generated: true
 |---|---|---|---|---|
 | [F_20261105_1405_otel-decorator-llm-telemetry](features/F_20261105_1405_otel-decorator-llm-telemetry.md) | F | 装饰器 llm span 遥测纯新增（弃外保内） | yidaaichixia | 无独立 D：方案在遥测重构评审讨论与 GitCode PR 线程（!3570/!3571 撤回后重做为纯新增线）中确认，无独立 D 文档。 |
 
+<a id="module-core-application"></a>
+
+## core/application
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261208_1433_responses-agent-and-settings](features/F_20261208_1433_responses-agent-and-settings.md) | F | Responses phase 4: one mode setting, agent updates, tool search and outside apps | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
+
 <a id="module-core-common"></a>
 
 ## core/common
@@ -516,6 +530,7 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
+| [F_20261208_1433_responses-agent-and-settings](features/F_20261208_1433_responses-agent-and-settings.md) | F | Responses phase 4: one mode setting, agent updates, tool search and outside apps | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 | [B_20261103_1050_grandocean-review-feedback](bugfix/core_runtime/B_20261103_1050_grandocean-review-feedback.md) | B | grandocean 七项检视意见的兼容性修复 | alan_cheng | 无独立 D：用户明确要求按已有七条检视意见直接开发并补测试，无独立设计文档。 |
 | [S_01_runtime-data-compatibility](specs/core_runtime/S_01_runtime-data-compatibility.md) | S | 运行时身份、持久化与流式结束兼容规约 | alan_cheng | — |
 
@@ -532,6 +547,7 @@ generated: true
 | [F_20261202_2259_responses-separate-connector](features/F_20261202_2259_responses-separate-connector.md) | F | Responses phase 1: a separate ResponsesModelClient | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 | [F_20261208_1130_responses-shared-building-blocks](features/F_20261208_1130_responses-shared-building-blocks.md) | F | Responses phase 2: complete streams, saved reply items and provider settings | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 | [F_20261208_1345_responses-four-abilities](features/F_20261208_1345_responses-four-abilities.md) | F | Responses phase 3: reasoning back, tools mid-task, tool images and files, stream updates | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
+| [F_20261208_1433_responses-agent-and-settings](features/F_20261208_1433_responses-agent-and-settings.md) | F | Responses phase 4: one mode setting, agent updates, tool search and outside apps | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 | [B_20261105_1628_llm-usage-model-name-response-first](bugfix/core_runtime/B_20261105_1628_llm-usage-model-name-response-first.md) | B | LLM usage.model_name 改为响应体 model 优先 | yidaaichixia | 无独立 D：语义纠错类修复；依据 GenAI 语义约定对 gen_ai.response.model 的定义（生成响应的模型名）与同文件 response_model 既有响应体优先取法，无独立方案取舍需要设计文档。 |
 | [B_20261110_2112_anthropic-disabled-thinking-fallback](bugfix/core_runtime/B_20261110_2112_anthropic-disabled-thinking-fallback.md) | B | Anthropic Messages 支持图谱关闭思考失败后的回退 | lin-xiaoyu | 无独立 D：补齐已有请求级关闭思考回退在 Anthropic 非流式调用中的接入。 |
 | [B_20261116_1636_glm53-flash-reasoning-levels](bugfix/core_runtime/B_20261116_1636_glm53-flash-reasoning-levels.md) | B | GLM-5.3-Flash 推理强度与禁用编码修复 | lizhiyuan | 无独立 D：用户已确认继续采用端点/模型族静态能力表；本次仅补齐既有 Zhipu 配置的一个模型族，无独立设计。 |
@@ -629,6 +645,7 @@ generated: true
 | [F_20261204_1150_tool-call-timeout](features/F_20261204_1150_tool-call-timeout.md) | F | 显式工具超时与父子 agent 配置继承 | lizhiyuan | 无独立 D：依据用户桌面 design.md 第二部分与本会话确认的增量要求实施；未新建仓内设计文档。 |
 | [F_20261208_1130_responses-shared-building-blocks](features/F_20261208_1130_responses-shared-building-blocks.md) | F | Responses phase 2: complete streams, saved reply items and provider settings | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 | [F_20261208_1345_responses-four-abilities](features/F_20261208_1345_responses-four-abilities.md) | F | Responses phase 3: reasoning back, tools mid-task, tool images and files, stream updates | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
+| [F_20261208_1433_responses-agent-and-settings](features/F_20261208_1433_responses-agent-and-settings.md) | F | Responses phase 4: one mode setting, agent updates, tool search and outside apps | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 | [B_20261117_1727_anthropic-output-limit-errors](bugfix/openjiuwen/core/B_20261117_1727_anthropic-output-limit-errors.md) | B | 模型输出上限截断可见错误修复 | lizhiyuan | 无独立 D：用户在本轮会话确认的 Anthropic 输出上限错误处理范围，未形成独立设计文档。 |
 | [B_20261127_1146_browser-screenshots-reach-model](bugfix/harness/B_20261127_1146_browser-screenshots-reach-model.md) | B | Browser screenshots never reached vision models | AlbertYulius | 无独立 D：No design covers this fix. The bug was found while planning the Responses API work (issue |
 | [B_20261127_1737_traced-tool-timeout](bugfix/core_runtime/B_20261127_1737_traced-tool-timeout.md) | B | 调用追踪导致 Bash 自定义超时失效 | MengHan18 | 无独立 D：修复已有工具调用预算契约，无新增 API 或独立设计。 |
@@ -764,6 +781,7 @@ generated: true
 | [F_20261126_1111_minimal-read-file](features/F_20261126_1111_minimal-read-file.md) | F | Minimal 复用 read_file 的分页与图片修复 | MengHan18 | 无独立 D：依据跨仓 docs_design/F-极简模式开发/02_方案/01_JiuwenSwarm极简模式方案.md v2，未另分配仓内 D 编号。 |
 | [F_20261204_1150_tool-call-timeout](features/F_20261204_1150_tool-call-timeout.md) | F | 显式工具超时与父子 agent 配置继承 | lizhiyuan | 无独立 D：依据用户桌面 design.md 第二部分与本会话确认的增量要求实施；未新建仓内设计文档。 |
 | [F_20261208_1345_responses-four-abilities](features/F_20261208_1345_responses-four-abilities.md) | F | Responses phase 3: reasoning back, tools mid-task, tool images and files, stream updates | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
+| [F_20261208_1433_responses-agent-and-settings](features/F_20261208_1433_responses-agent-and-settings.md) | F | Responses phase 4: one mode setting, agent updates, tool search and outside apps | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 | [F_20_react-iteration-limit](features/harness/F_20_react-iteration-limit.md) | F | F_20 ReAct 迭代耗尽后的结构化结果 | openJiuwen-bot | 待核实 |
 | [F_21_browser-decision-observation-handoff](features/harness/F_21_browser-decision-observation-handoff.md) | F | Browser decision observation and local handoff | 待确认 | 待核实 |
 | [F_21_cua-desktop-subagent](features/harness/F_21_cua-desktop-subagent.md) | F | cua_agent desktop subagent | kwangyyinc | 待核实 |
@@ -809,6 +827,22 @@ generated: true
 | [S_18_subagents-and-lifecycle](specs/harness/S_18_subagents-and-lifecycle.md) | S | S_18 SubAgent 预设与生命周期 | yangzequ | — |
 | [S_19_harness-providers](specs/harness/S_19_harness-providers.md) | S | S_19 Harness Providers（协议实现、IO Adapter 与 Manifest 工厂） | alan_cheng | — |
 
+<a id="module-harness-cli"></a>
+
+## harness/cli
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261208_1433_responses-agent-and-settings](features/F_20261208_1433_responses-agent-and-settings.md) | F | Responses phase 4: one mode setting, agent updates, tool search and outside apps | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
+
+<a id="module-harness-manifest"></a>
+
+## harness/manifest
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261208_1433_responses-agent-and-settings](features/F_20261208_1433_responses-agent-and-settings.md) | F | Responses phase 4: one mode setting, agent updates, tool search and outside apps | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
+
 <a id="module-harness-moa"></a>
 
 ## harness/moa
@@ -816,6 +850,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261208_1130_responses-shared-building-blocks](features/F_20261208_1130_responses-shared-building-blocks.md) | F | Responses phase 2: complete streams, saved reply items and provider settings | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
+| [F_20261208_1433_responses-agent-and-settings](features/F_20261208_1433_responses-agent-and-settings.md) | F | Responses phase 4: one mode setting, agent updates, tool search and outside apps | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 | [B_20261117_1727_anthropic-output-limit-errors](bugfix/openjiuwen/core/B_20261117_1727_anthropic-output-limit-errors.md) | B | 模型输出上限截断可见错误修复 | lizhiyuan | 无独立 D：用户在本轮会话确认的 Anthropic 输出上限错误处理范围，未形成独立设计文档。 |
 
 <a id="module-harness-observability"></a>
@@ -825,6 +860,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261123_1804_observability-export-gate](features/F_20261123_1804_observability-export-gate.md) | F | 采集需求与导出需求拆分：observability 导出闸门 | hh0205 | 无独立 D：落实 GitCode jiuwenswarm issue 4327 第 3 条（trajectory_ui 不能影响 observability 功能）的 Core 侧能力，无独立 D 文档。 |
+
+<a id="module-harness-prompts"></a>
+
+## harness/prompts
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261208_1433_responses-agent-and-settings](features/F_20261208_1433_responses-agent-and-settings.md) | F | Responses phase 4: one mode setting, agent updates, tool search and outside apps | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 
 <a id="module-harness-rails"></a>
 
@@ -837,6 +880,7 @@ generated: true
 | [F_20261124_1707_checkpoint-step-resume-develop](features/F_20261124_1707_checkpoint-step-resume-develop.md) | F | 单 Agent 按 Step 断点续跑移植到 develop | n993577028 | 无独立 D：core 侧正式落地的方案先在 dev-stable 实现并评审（agent-core |
 | [F_20261208_1130_responses-shared-building-blocks](features/F_20261208_1130_responses-shared-building-blocks.md) | F | Responses phase 2: complete streams, saved reply items and provider settings | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 | [F_20261208_1345_responses-four-abilities](features/F_20261208_1345_responses-four-abilities.md) | F | Responses phase 3: reasoning back, tools mid-task, tool images and files, stream updates | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
+| [F_20261208_1433_responses-agent-and-settings](features/F_20261208_1433_responses-agent-and-settings.md) | F | Responses phase 4: one mode setting, agent updates, tool search and outside apps | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 | [B_20261127_1146_browser-screenshots-reach-model](bugfix/harness/B_20261127_1146_browser-screenshots-reach-model.md) | B | Browser screenshots never reached vision models | AlbertYulius | 无独立 D：No design covers this fix. The bug was found while planning the Responses API work (issue |
 | [B_20261201_1604_progressive-tool-rejection-state](bugfix/openjiuwen/harness/rails/B_20261201_1604_progressive-tool-rejection-state.md) | B | 渐进式工具拒绝结果显式报告失败 | ToNy_St4rk | 无独立 D：依据 jiuwenswarm Issue 7320 修复既有拒绝结果契约，无独立设计。 |
 | [S_02_session-step-checkpoints](specs/core_runtime/S_02_session-step-checkpoints.md) | S | S_02 单 Agent 按 Step 断点续跑 | n993577028 | — |
@@ -874,6 +918,14 @@ generated: true
 |---|---|---|---|---|
 | [F_20261204_0218_permission-rail-shield-cutover](features/F_20261204_0218_permission-rail-shield-cutover.md) | F | core 权限判定面切换 agent_shield manager（P2 第二批） | GYHHelloworld | 无独立 D：无独立 D：方案与裁决以外部文档《shield整合-任务规划.md》第 6/8 章硬约束与《P1-shield整合设计.md》§0/§4.2（P1-4 小设计，2026-12-03 评审通过）为依据，属 P2 阶段既定方案实施。 |
 
+<a id="module-harness-schema"></a>
+
+## harness/schema
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261208_1433_responses-agent-and-settings](features/F_20261208_1433_responses-agent-and-settings.md) | F | Responses phase 4: one mode setting, agent updates, tool search and outside apps | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
+
 <a id="module-harness-security"></a>
 
 ## harness/security
@@ -893,6 +945,7 @@ generated: true
 |---|---|---|---|---|
 | [F_20261029_1852_optional-handoff-and-resume](features/F_20261029_1852_optional-handoff-and-resume.md) | F | Optional browser handoff recovery and invocation-exit lifecycle | ShowHsiang | 无独立 D：Implements the approved consolidated multiversion report section 22 using existing browser contracts. |
 | [F_20261208_1345_responses-four-abilities](features/F_20261208_1345_responses-four-abilities.md) | F | Responses phase 3: reasoning back, tools mid-task, tool images and files, stream updates | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
+| [F_20261208_1433_responses-agent-and-settings](features/F_20261208_1433_responses-agent-and-settings.md) | F | Responses phase 4: one mode setting, agent updates, tool search and outside apps | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 | [B_20261102_1733_browser-pr-contract-review](bugfix/harness/B_20261102_1733_browser-pr-contract-review.md) | B | Browser PR budget and exception contract corrections | ShowHsiang | 无独立 D：Local corrections to the existing explicit-budget and fact-retention contracts; no new architecture or feature. |
 | [B_20261127_1146_browser-screenshots-reach-model](bugfix/harness/B_20261127_1146_browser-screenshots-reach-model.md) | B | Browser screenshots never reached vision models | AlbertYulius | 无独立 D：No design covers this fix. The bug was found while planning the Responses API work (issue |
 
@@ -911,6 +964,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261208_1345_responses-four-abilities](features/F_20261208_1345_responses-four-abilities.md) | F | Responses phase 3: reasoning back, tools mid-task, tool images and files, stream updates | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
+| [F_20261208_1433_responses-agent-and-settings](features/F_20261208_1433_responses-agent-and-settings.md) | F | Responses phase 4: one mode setting, agent updates, tool search and outside apps | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 | [B_20261207_1419_windows-rg-invocation](bugfix/harness/B_20261207_1419_windows-rg-invocation.md) | B | Windows 本地 grep 的 PowerShell 调用和错误识别 | NickFuryXXX | 无独立 D：修复现有 GrepTool 本地 Windows 路径和错误呈现。 |
 
 <a id="module-harness-tools-browser_move"></a>
@@ -921,6 +975,7 @@ generated: true
 |---|---|---|---|---|
 | [F_20261029_1852_optional-handoff-and-resume](features/F_20261029_1852_optional-handoff-and-resume.md) | F | Optional browser handoff recovery and invocation-exit lifecycle | ShowHsiang | 无独立 D：Implements the approved consolidated multiversion report section 22 using existing browser contracts. |
 | [F_20261208_1345_responses-four-abilities](features/F_20261208_1345_responses-four-abilities.md) | F | Responses phase 3: reasoning back, tools mid-task, tool images and files, stream updates | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
+| [F_20261208_1433_responses-agent-and-settings](features/F_20261208_1433_responses-agent-and-settings.md) | F | Responses phase 4: one mode setting, agent updates, tool search and outside apps | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 | [B_20261127_1146_browser-screenshots-reach-model](bugfix/harness/B_20261127_1146_browser-screenshots-reach-model.md) | B | Browser screenshots never reached vision models | AlbertYulius | 无独立 D：No design covers this fix. The bug was found while planning the Responses API work (issue |
 
 <a id="module-harness-tools-browser_move-decision"></a>
@@ -970,6 +1025,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) | D | Native Responses API support in agent-core (issue 2898) | AlbertYulius | — |
+| [F_20261208_1433_responses-agent-and-settings](features/F_20261208_1433_responses-agent-and-settings.md) | F | Responses phase 4: one mode setting, agent updates, tool search and outside apps | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 
 <a id="module-harness_providers"></a>
 
@@ -980,6 +1036,7 @@ generated: true
 | [D-20261110-1839-leader-external-harness](designs/active/D-20261110-1839-leader-external-harness/design.md) | D | Leader 三方 Harness 插拔设计方案 | alan_cheng | — |
 | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) | D | Native Responses API support in agent-core (issue 2898) | AlbertYulius | — |
 | [F_20261104_1638_drop-llm-span-cost-attrs](features/F_20261104_1638_drop-llm-span-cost-attrs.md) | F | LLM span 去掉 usage cost 属性（openjiuwen.gen_ai.usage.*_cost） | weixin_39960157 | 无独立 D：纯删减类变更（去掉一处已定属性的发射），无方案级取舍需要独立设计；键的引入背景与命名迁移见 |
+| [F_20261208_1433_responses-agent-and-settings](features/F_20261208_1433_responses-agent-and-settings.md) | F | Responses phase 4: one mode setting, agent updates, tool search and outside apps | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 | [B_20261203_2052_claude-split-assistant-duplicate-output](bugfix/harness/B_20261203_2052_claude-split-assistant-duplicate-output.md) | B | Claude Code 把一条消息拆成多条 AssistantMessage 时整段文本重复输出 | alan_cheng | 无独立 D：映射层的标识修正，协议与 IO adapter 契约不变，无需独立设计。 |
 | [B_20261203_2125_external-leader-reply-never-committed](bugfix/agent_teams/B_20261203_2125_external-leader-reply-never-committed.md) | B | 外部 Leader 的回复没有收尾 answer，宿主不提交最后一段回复 | alan_cheng | 无独立 D：补齐外部 Leader 与原生 Leader 相同的回合收尾输出，协议不变，无需独立设计。 |
 
