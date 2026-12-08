@@ -218,11 +218,13 @@ class BrowserService:
         cancel_store: Optional[BaseKVStore] = None,
         instance: Optional[BrowserInstanceConfig] = None,
         allowed_tool_names: Optional[Iterable[str]] = None,
+        api_mode: Optional[str] = None,
     ) -> None:
         self.provider = provider
         self.api_key = api_key
         self.api_base = api_base
         self.model_name = model_name
+        self.api_mode = api_mode
         self.mcp_cfg = mcp_cfg
         self.guardrails = guardrails
         self._instance = instance or BrowserInstanceConfig()
@@ -897,6 +899,7 @@ class BrowserService:
             artifacts_subdir=self._artifacts_subdir,
             tool_result_observer=self._observe_worker_tool_result,
             allowed_tool_names=self._allowed_tool_names,
+            api_mode=self.api_mode,
         )
 
     def _start_heartbeat(self) -> None:

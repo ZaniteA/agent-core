@@ -878,7 +878,8 @@ def test_openai_account_responses_reasoning_effort_maps_to_reasoning_body() -> N
         stop=None,
     )
 
-    assert body["reasoning"] == {"effort": "high"}
+    # An explicit effort still asks for a readable summary, as the API-key client does.
+    assert body["reasoning"] == {"effort": "high", "summary": "auto"}
 
 
 def test_generic_openai_profile_infers_qianfan_from_api_base_for_glm() -> None:
@@ -1265,7 +1266,7 @@ def test_always_on_profile_ignores_an_invalid_disable_request() -> None:
             api_base="https://openrouter.ai/api/v1",
         ),
         ModelRequestConfig(
-            model="moonshotai/kimi-k3",
+            model="qwen/qwen3.8-max",
             reasoning=ReasoningConfig(mode="disabled"),
         ),
     )

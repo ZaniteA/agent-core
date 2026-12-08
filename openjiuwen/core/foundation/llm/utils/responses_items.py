@@ -25,13 +25,14 @@ and ``phase``: its text is the message's ``content``. A function-call item keeps
 
 Stores keep the items whole. A Chat request and the logs leave them out
 (:func:`without_reply_items`); exported traces show their count and types
-(:func:`reply_items_summary`).
+(:func:`reply_items_summary`), and recorded request bodies leave out each sealed
+copy (:func:`body_without_sealed_reasoning`).
 """
 
 from __future__ import annotations
 
 import copy
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Optional
 from urllib.parse import urlparse
 
 from openjiuwen.core.foundation.llm.schema.message import BaseMessage
@@ -101,6 +102,94 @@ def reply_items_summary(metadata: Any) -> Any:
     else:
         summary = {"version": version, "count": count}
     return {**metadata, RESPONSES_ITEMS_KEY: summary}
+
+
+def saved_items_value(metadata: Any) -> Optional[Mapping[str, Any]]:
+    """The saved reply items in ``metadata`` when agent-core can read them (version 1 with an
+    ``items`` list), else None."""
+    if not isinstance(metadata, Mapping):
+        return None
+    saved = metadata.get(RESPONSES_ITEMS_KEY)
+    if not isinstance(saved, Mapping) or saved.get("version") != RESPONSES_ITEMS_VERSION:
+        return None
+    return saved if isinstance(saved.get("items"), list) else None
+
+
+def reasoning_texts(item: Mapping[str, Any]) -> list[str]:
+    """Readable reasoning of a reasoning item, one entry per non-empty part.
+
+    Some providers (DeepSeek and GLM, for example) send it as ``content[]`` ``reasoning_text``
+    parts, others as ``summary`` parts. An item with both usually holds the same reasoning twice,
+    or a summary of the raw text, so ``content`` is used when it has text, else ``summary``.
+    """
+    texts: list[str] = []
+    content = item.get("content")
+    if isinstance(content, list):
+        for part in content:
+            if isinstance(part, Mapping) and part.get("type") == "reasoning_text" and part.get("text"):
+                texts.append(str(part.get("text")))
+
+    summary = item.get("summary")
+    if not texts and isinstance(summary, list):
+        for part in summary:
+            if isinstance(part, str) and part:
+                texts.append(part)
+            elif isinstance(part, Mapping) and part.get("text"):
+                texts.append(str(part.get("text")))
+
+    text = item.get("text")
+    if text:
+        texts.append(str(text))
+    return texts
+
+
+def is_sealed_reasoning(item: Mapping[str, Any]) -> bool:
+    """Whether a reasoning item holds a sealed copy, readable only by the model that wrote it."""
+    return bool(item.get("encrypted_content") or item.get("signature"))
+
+
+def saved_reasoning_budget(metadata: Any) -> tuple[str, int]:
+    """What a reply's saved reasoning adds to the context when it is sent back.
+
+    Returns the readable text of its reasoning items, and the reply's ``reasoning_tokens``
+    when one of them holds only a sealed copy (its size is known only as a token count).
+    Metadata without readable saved items gives ``("", 0)``.
+    """
+    saved = saved_items_value(metadata)
+    if saved is None:
+        return "", 0
+    texts: list[str] = []
+    sealed_only = False
+    for item in saved["items"]:
+        if not isinstance(item, Mapping) or item.get("type") != "reasoning":
+            continue
+        item_texts = reasoning_texts(item)
+        texts.extend(item_texts)
+        sealed_only = sealed_only or (not item_texts and is_sealed_reasoning(item))
+    tokens = saved.get("reasoning_tokens")
+    sealed_tokens = tokens if sealed_only and isinstance(tokens, int) and tokens > 0 else 0
+    return "\n\n".join(texts), sealed_tokens
+
+
+def body_without_sealed_reasoning(body: Any) -> Any:
+    """A Responses request body for traces: each input item's sealed copy cut down to its length.
+
+    ``encrypted_content`` becomes ``"<N characters left out>"``. A body without one comes back
+    as it is; otherwise it is copied, so the body that is sent never changes.
+    """
+    if not isinstance(body, Mapping) or not isinstance(body.get("input"), list):
+        return body
+    items = body["input"]
+    kept = [_without_sealed_copy(item) for item in items]
+    if all(new is old for new, old in zip(kept, items)):
+        return body
+    return {**body, "input": kept}
+
+
+def _without_sealed_copy(item: Any) -> Any:
+    if not isinstance(item, Mapping) or not isinstance(item.get("encrypted_content"), str):
+        return item
+    return {**item, "encrypted_content": f"<{len(item['encrypted_content'])} characters left out>"}
 
 
 def _without_items(message: Any) -> Any:

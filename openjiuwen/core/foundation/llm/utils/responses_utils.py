@@ -25,7 +25,13 @@ from openjiuwen.core.foundation.llm.schema.message_chunk import AssistantMessage
 from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
 from openjiuwen.core.foundation.llm.utils.provider_error import summarize_provider_error_text
 from openjiuwen.core.foundation.llm.utils.request_sanitizer import clean_unicode
-from openjiuwen.core.foundation.llm.utils.responses_items import RESPONSES_ITEMS_KEY, saved_reply_items
+from openjiuwen.core.foundation.llm.utils.responses_items import (
+    RESPONSES_ITEMS_KEY,
+    is_sealed_reasoning,
+    reasoning_texts,
+    saved_items_value,
+    saved_reply_items,
+)
 from openjiuwen.core.foundation.tool import ToolInfo
 
 if TYPE_CHECKING:
@@ -36,6 +42,10 @@ _MAX_ERROR_METADATA_CHARS = 500
 # Caps for the error raised on a stream event that is not valid JSON.
 _MAX_GARBLED_EVENT_MESSAGE_CHARS = 500
 _MAX_GARBLED_EVENT_SAMPLE_CHARS = 200
+# A function_call item id OpenAI accepts starts with "fc".
+_FUNCTION_CALL_ITEM_ID_PREFIX = "fc_"
+# Marks reasoning sent back as an assistant message, when its sealed copy can't go.
+_EARLIER_REASONING = "[Earlier reasoning]\n"
 
 
 class OpenAIAccountResponsesError(Exception):
@@ -251,10 +261,13 @@ def convert_messages(
     """Map OpenJiuwen messages to Responses ``instructions`` and ``input``.
 
     ``plan`` is the request plan (see ``responses_plan``). Without one, the input is built as before.
+    With one, each assistant reply's saved reasoning goes back in the shape the plan's rules row
+    names (see :class:`_ReasoningReplay`).
     """
     instructions: list[str] = []
     inputs: list[dict[str, Any]] = []
     fallback_tool_call_index = 0
+    replay = _ReasoningReplay.for_plan(plan)
 
     for message in _message_dicts(messages):
         item = _ready_made_item(message)
@@ -278,6 +291,16 @@ def convert_messages(
             continue
 
         if role == "assistant":
+            call_items = []
+            for tool_call in message.get("tool_calls") or []:
+                call_items.append(_response_input_tool_call(tool_call, fallback_index=fallback_tool_call_index))
+                fallback_tool_call_index += 1
+            before_text, before_call = (
+                replay.placed_reasoning(message, has_text=bool(content_text), call_items=call_items)
+                if replay is not None
+                else ([], {})
+            )
+            inputs.extend(before_text)
             if content_text:
                 inputs.append(
                     {
@@ -285,9 +308,9 @@ def convert_messages(
                         "content": [{"type": "output_text", "text": content_text}],
                     }
                 )
-            for tool_call in message.get("tool_calls") or []:
-                inputs.append(_response_input_tool_call(tool_call, fallback_index=fallback_tool_call_index))
-                fallback_tool_call_index += 1
+            for call_item in call_items:
+                inputs.extend(before_call.get(call_item["call_id"], []))
+                inputs.append(call_item)
             continue
 
         inputs.append(
@@ -909,12 +932,28 @@ def raise_for_http_error(response: httpx.Response) -> None:
             detail = summarize_provider_error_text(text, status_code=response.status_code)
     if not detail:
         detail = "Responses request failed without an error body."
+    message = f"Error code: {response.status_code} - {detail}"
+    if response.status_code in (404, 405):
+        message += _responses_address_hint(response)
     # Same shape as the OpenAI SDK's errors in Chat Completions mode, so logs and
     # text-based classifiers see the HTTP status in both API modes.
     raise OpenAIAccountResponsesError(
-        f"Error code: {response.status_code} - {detail}",
+        message,
         status_code=response.status_code,
         body=payload,
+    )
+
+
+def _responses_address_hint(response: httpx.Response) -> str:
+    """A hint for a 404 or 405: the provider may serve no Responses API at this address."""
+    try:
+        address = f" ({response.request.url})"
+    except RuntimeError:  # A response built without its request.
+        address = ""
+    return (
+        f" A 404 or 405 can also mean that this address{address} has no Responses API. Check that "
+        "api_base is the provider's Responses base (requests go to api_base + /responses), or leave "
+        "api_mode unset to use Chat Completions."
     )
 
 
@@ -1131,31 +1170,152 @@ def _tool_result_item(message: dict[str, Any], output: str) -> Optional[dict[str
 
 
 def _response_input_tool_call(tool_call: Any, *, fallback_index: int) -> dict[str, Any]:
+    """A ``function_call`` input item for a tool call of an earlier reply.
+
+    The item ``id`` is optional, and OpenAI refuses one that doesn't start with ``fc``, so it
+    goes only when the tool call holds a real ``fc_`` item id (a history from Chat mode, or built
+    by hand, has only the call id).
+    """
     if isinstance(tool_call, ToolCall):
         call_id = tool_call.id or f"call_{uuid.uuid4().hex}"
-        return {
-            "type": "function_call",
-            "id": tool_call.response_item_id or call_id,
-            "call_id": call_id,
-            "name": tool_call.name,
-            "arguments": _json_argument_string(tool_call.arguments),
-        }
+        return _function_call_item(
+            item_id=_function_call_item_id(tool_call.response_item_id, call_id),
+            call_id=call_id,
+            name=tool_call.name,
+            arguments=_json_argument_string(tool_call.arguments),
+        )
 
     if isinstance(tool_call, dict):
         function = _dict_or_empty(tool_call.get("function"))
         arguments = tool_call.get("arguments") or function.get("arguments") or "{}"
         name = tool_call.get("name") or function.get("name") or ""
         call_id = tool_call.get("call_id") or tool_call.get("id") or f"call_{fallback_index}"
-        item_id = tool_call.get("response_item_id") or tool_call.get("id") or call_id
-        return {
-            "type": "function_call",
-            "id": str(item_id),
-            "call_id": str(call_id),
-            "name": str(name),
-            "arguments": _json_argument_string(arguments),
-        }
+        return _function_call_item(
+            item_id=_function_call_item_id(tool_call.get("response_item_id"), tool_call.get("id"), call_id),
+            call_id=str(call_id),
+            name=str(name),
+            arguments=_json_argument_string(arguments),
+        )
 
     raise OpenAIAccountResponsesError(f"Unsupported tool call type: {type(tool_call).__name__}")
+
+
+def _function_call_item_id(*candidates: Any) -> Optional[str]:
+    """The first candidate that is a real ``fc_`` item id, or None."""
+    for candidate in candidates:
+        if isinstance(candidate, str) and candidate.startswith(_FUNCTION_CALL_ITEM_ID_PREFIX):
+            return candidate
+    return None
+
+
+def _function_call_item(*, item_id: Optional[str], call_id: str, name: str, arguments: str) -> dict[str, Any]:
+    item: dict[str, Any] = {"type": "function_call"}
+    if item_id is not None:
+        item["id"] = item_id
+    item.update({"call_id": call_id, "name": name, "arguments": arguments})
+    return item
+
+
+class _ReasoningReplay:
+    """Puts an earlier reply's saved reasoning back into the request (design 5.4).
+
+    Text and tool calls always come from the message. A saved reasoning item goes just before
+    the first item that followed it in the reply: before the message's text for a ``message``
+    item, before the tool call with the same ``call_id`` for a ``function_call``. Only the
+    reply's own saved items are matched, since some providers number call ids per reply. A
+    reasoning item whose text or tool call the message no longer has (compressed away, or
+    replaced by an extension) is dropped, with a debug log. So is one with nothing readable
+    that can't go sealed.
+
+    Its shape follows the rules row's ``reasoning_replay``. A sealed copy goes only to the
+    provider, host and model that wrote it; elsewhere the readable text goes instead: on a
+    ``"sealed"`` row as a short assistant message marked as earlier reasoning (the endpoint
+    takes no reasoning item without a sealed copy), on the others as a reasoning item holding
+    the text.
+    """
+
+    def __init__(self, plan: ResponsesRequestPlan) -> None:
+        self._shape = plan.rules.reasoning_replay
+        self._origin = dict(plan.origin) if plan.origin is not None else None
+
+    @classmethod
+    def for_plan(cls, plan: Optional[ResponsesRequestPlan]) -> Optional[_ReasoningReplay]:
+        if plan is None or plan.options.reasoning_replay == "off" or plan.rules.reasoning_replay == "none":
+            return None
+        return cls(plan)
+
+    def placed_reasoning(
+        self,
+        message: dict[str, Any],
+        *,
+        has_text: bool,
+        call_items: list[dict[str, Any]],
+    ) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+        """The items that go before the message's text, and before each of its tool calls by ``call_id``."""
+        before_text: list[dict[str, Any]] = []
+        before_call: dict[str, list[dict[str, Any]]] = {}
+        metadata = message.get("metadata")
+        saved = saved_items_value(metadata)
+        if saved is None:
+            if isinstance(metadata, Mapping) and RESPONSES_ITEMS_KEY in metadata:
+                logger.debug("Reasoning not sent back: saved reply items of a version agent-core doesn't read.")
+            return before_text, before_call
+
+        call_ids = {item["call_id"] for item in call_items}
+        same_origin = self._origin is not None and _origin_key(saved.get("origin")) == _origin_key(self._origin)
+        pending: list[dict[str, Any]] = []
+        for item in saved["items"]:
+            if not isinstance(item, dict):
+                continue
+            item_type = item.get("type")
+            if item_type == "reasoning":
+                pending.append(item)
+            elif item_type == "message" and pending:
+                if has_text:
+                    before_text.extend(self._replayed(pending, same_origin=same_origin))
+                else:
+                    _log_dropped_reasoning(len(pending), "the message no longer has its text")
+                pending = []
+            elif item_type == "function_call" and pending:
+                call_id = item.get("call_id")
+                if call_id in call_ids:
+                    before_call.setdefault(call_id, []).extend(self._replayed(pending, same_origin=same_origin))
+                else:
+                    _log_dropped_reasoning(len(pending), "the message no longer has its tool call")
+                pending = []
+        if pending:
+            _log_dropped_reasoning(len(pending), "it led to no text or tool call")
+        return before_text, before_call
+
+    def _replayed(self, reasoning: list[dict[str, Any]], *, same_origin: bool) -> list[dict[str, Any]]:
+        replayed: list[dict[str, Any]] = []
+        for item in reasoning:
+            if self._shape != "text" and same_origin and is_sealed_reasoning(item):
+                replayed.append(item)
+                continue
+            text = "\n\n".join(reasoning_texts(item))
+            if not text:
+                _log_dropped_reasoning(1, "it has no readable text and its sealed copy can't go to this model")
+            elif self._shape == "sealed":
+                logger.debug("Reasoning sent back as text: its sealed copy can't go to this model.")
+                replayed.append(
+                    {"role": "assistant", "content": [{"type": "output_text", "text": _EARLIER_REASONING + text}]}
+                )
+            else:
+                replayed.append(
+                    {"type": "reasoning", "summary": [], "content": [{"type": "reasoning_text", "text": text}]}
+                )
+        return replayed
+
+
+def _origin_key(origin: Any) -> Optional[tuple[str, str, str]]:
+    if not isinstance(origin, Mapping):
+        return None
+    return str(origin.get("provider") or ""), str(origin.get("host") or ""), str(origin.get("model") or "")
+
+
+def _log_dropped_reasoning(count: int, reason: str) -> None:
+    logger.debug("%s saved reasoning item(s) not sent back: %s.", count, reason)
 
 
 def _responses_tool_choice(tool_choice: Any) -> Any:
@@ -1183,27 +1343,26 @@ def _tool_definition(tool: Union[ToolInfo, dict]) -> dict[str, Any]:
     if isinstance(tool, dict):
         function = _dict_or_empty(tool.get("function"))
         if function:
-            return _with_strict(
-                {
-                    "type": "function",
-                    "name": str(function.get("name") or ""),
-                    "description": str(function.get("description") or ""),
-                    "parameters": _schema_dict(function.get("parameters") or {}),
-                },
-                function.get("strict"),
-            )
+            return _function_tool(function, other_keys={**tool, **function})
         if tool.get("type") == "function" and tool.get("name"):
-            return _with_strict(
-                {
-                    "type": "function",
-                    "name": str(tool.get("name") or ""),
-                    "description": str(tool.get("description") or ""),
-                    "parameters": _schema_dict(tool.get("parameters") or {}),
-                },
-                tool.get("strict"),
-            )
+            return _function_tool(tool, other_keys=tool)
+        if tool.get("type") and tool.get("type") != "function":
+            # Built-in and other tool types (web_search, mcp, namespace, ...) go out as given.
+            return dict(tool)
 
     raise OpenAIAccountResponsesError(f"Unsupported tool schema: {tool!r}")
+
+
+def _function_tool(function: dict[str, Any], *, other_keys: dict[str, Any]) -> dict[str, Any]:
+    """A flat Responses function tool, keeping the extra keys of ``other_keys`` (``defer_loading``, ...)."""
+    definition = {key: value for key, value in other_keys.items() if key not in {"type", "function", "strict"}}
+    definition.update(
+        type="function",
+        name=str(function.get("name") or ""),
+        description=str(function.get("description") or ""),
+        parameters=_schema_dict(function.get("parameters") or {}),
+    )
+    return _with_strict(definition, function.get("strict"))
 
 
 def _with_strict(definition: dict[str, Any], strict: Any) -> dict[str, Any]:
@@ -1265,31 +1424,8 @@ def _message_content_text(item: dict[str, Any]) -> list[str]:
 
 
 def _reasoning_text(item: dict[str, Any]) -> list[str]:
-    """Readable reasoning of a reasoning item, one entry per non-empty part.
-
-    Some providers (DeepSeek and GLM, for example) send it as ``content[]`` ``reasoning_text``
-    parts, others as ``summary`` parts. An item with both usually holds the same reasoning twice,
-    or a summary of the raw text, so ``content`` is used when it has text, else ``summary``.
-    """
-    texts: list[str] = []
-    content = item.get("content")
-    if isinstance(content, list):
-        for part in content:
-            if isinstance(part, dict) and part.get("type") == "reasoning_text" and part.get("text"):
-                texts.append(str(part.get("text")))
-
-    summary = item.get("summary")
-    if not texts and isinstance(summary, list):
-        for part in summary:
-            if isinstance(part, str) and part:
-                texts.append(part)
-            elif isinstance(part, dict) and part.get("text"):
-                texts.append(str(part.get("text")))
-
-    text = item.get("text")
-    if text:
-        texts.append(str(text))
-    return texts
+    """Readable reasoning of a reasoning item, one entry per non-empty part (see ``reasoning_texts``)."""
+    return reasoning_texts(item)
 
 
 def _tool_call_from_response_item(item: dict[str, Any], *, index: int) -> ToolCall:

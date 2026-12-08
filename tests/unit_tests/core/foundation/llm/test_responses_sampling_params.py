@@ -20,6 +20,7 @@ from openjiuwen.core.foundation.llm.model_clients.openai_model_client import Ope
 from openjiuwen.core.foundation.llm.model_clients.responses_model_client import ResponsesModelClient
 from openjiuwen.core.foundation.llm.schema.config import ProviderType, ReasoningConfig
 from openjiuwen.core.foundation.llm.utils.request_parameter_fallback import RequestParameterFallback
+from openjiuwen.core.foundation.llm.utils.responses_settings import TRIED_FIELDS
 from openjiuwen.core.foundation.llm.utils.responses_transport import OpenAIAccountResponsesTransport
 from openjiuwen.core.foundation.llm.utils.responses_utils import OpenAIAccountResponsesError, build_request_body
 
@@ -254,8 +255,25 @@ _MAX_OUTPUT_TOKENS_ERROR = {
 }
 
 
-def _refusing_model(sent_bodies: list[dict], refusals: dict[str, dict], **config: Any) -> Model:
-    """A Responses-mode Model whose endpoint answers 400 to any request that carries a field in ``refusals``."""
+class _FakeOpenAIAccountAuthManager:
+    """Stands in for the ChatGPT-login token store."""
+
+    def resolve_access_token(self, *, force_refresh: bool = False) -> str:
+        return "fake-access-token"
+
+
+def _refusing_model(
+    sent_bodies: list[dict],
+    refusals: dict[str, dict],
+    *,
+    model_name: str = "gpt-6.1-sol",
+    chatgpt_login: bool = False,
+    **config: Any,
+) -> Model:
+    """A Responses-mode Model whose endpoint answers 400 to any request that carries a field in ``refusals``.
+
+    With ``chatgpt_login`` the Model uses the ChatGPT-login client, not the API-key one.
+    """
 
     async def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content.decode())
@@ -266,7 +284,16 @@ def _refusing_model(sent_bodies: list[dict], refusals: dict[str, dict], **config
         return httpx.Response(200, content=_RESPONSES_SSE, headers={"content-type": "text/event-stream"})
 
     settings = {"temperature": 0.7, "top_p": 0.9, "max_tokens": 64, **config}
-    model = Model(_client_config(), ModelRequestConfig(model="gpt-6.1-sol", **settings))
+    client_config = _client_config()
+    if chatgpt_login:
+        client_config = ModelClientConfig(
+            client_provider=ProviderType.OpenAIAccount,
+            api_key="",
+            api_base=DEFAULT_OPENAI_ACCOUNT_BASE_URL,
+            verify_ssl=False,
+            openai_account_auth_manager=_FakeOpenAIAccountAuthManager(),
+        )
+    model = Model(client_config, ModelRequestConfig(model=model_name, **settings))
     client = model._client
     client._make_responses_transport = lambda **_: OpenAIAccountResponsesTransport(
         transport=httpx.MockTransport(handler),
@@ -380,7 +407,7 @@ async def test_temperature_and_top_p_are_each_retried_once():
 async def test_top_p_memory_is_per_reasoning_setting():
     """OpenAI accepts top_p only at reasoning effort ``none``, so a refusal at another effort is not reused there."""
     sent_bodies: list[dict] = []
-    model = _refusing_model(sent_bodies, {"top_p": _TOP_P_ERROR})
+    model = _refusing_model(sent_bodies, {"top_p": _TOP_P_ERROR}, model_name="gpt-5.6-luna")
 
     await model.invoke("hello", reasoning=ReasoningConfig(effort="high"))
     await model.invoke("hello", reasoning=ReasoningConfig(effort="high"))
@@ -480,3 +507,122 @@ async def test_refused_top_p_inside_extra_body_is_retried_without_it():
 
     assert message.content == "ok"
     assert [sent.get("extra_body") for sent in sent_bodies] == [{"top_p": 0.9, "routing": "keep"}, {"routing": "keep"}]
+
+
+def _unknown_parameter_error(field: str) -> dict[str, Any]:
+    return {
+        "error": {
+            "message": f"Unknown parameter: '{field}'.",
+            "type": "invalid_request_error",
+            "param": field,
+            "code": "unknown_parameter",
+        }
+    }
+
+
+_TRIED_VALUES = {
+    "seed": 7,
+    "n": 2,
+    "logit_bias": {"50256": -100},
+    "presence_penalty": 0.5,
+    "frequency_penalty": 0.5,
+    "prediction": {"type": "content", "content": "ok"},
+    "logprobs": True,
+    "top_logprobs": 3,
+    "return_token_ids": True,
+    "chat_template_kwargs": {"k": 1},
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", TRIED_FIELDS)
+async def test_refused_chat_only_field_is_dropped_for_that_model_only(field):
+    """A Chat-only field is sent as given; once a model refuses it, it is left out for that model only."""
+    sent_bodies: list[dict] = []
+    model = _refusing_model(sent_bodies, {field: _unknown_parameter_error(field)}, model_name="gpt-5.6-luna")
+
+    await model.invoke("hello", **{field: _TRIED_VALUES[field]})
+    await model.invoke("hello", **{field: _TRIED_VALUES[field]})
+    await model.invoke("hello", model="gpt-5.5", **{field: _TRIED_VALUES[field]})
+
+    assert [(body["model"], body.get(field)) for body in sent_bodies] == [
+        ("gpt-5.6-luna", _TRIED_VALUES[field]),
+        ("gpt-5.6-luna", None),
+        ("gpt-5.6-luna", None),
+        ("gpt-5.5", _TRIED_VALUES[field]),
+        ("gpt-5.5", None),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "refusal, retried",
+    [
+        ({"error": {"message": "Unknown parameter.", "param": "n", "code": "unknown_parameter"}}, True),
+        ({"error": {"message": "Unknown parameter: 'n'."}}, True),
+        ({"error": {"message": "Unsupported parameter value (n/a) for this model."}}, False),
+    ],
+    ids=["param", "quoted_name", "guard_unquoted_letter"],
+)
+async def test_short_field_name_needs_a_param_or_a_quoted_name(refusal, retried):
+    """A one-letter name such as ``n`` counts only when the error names it in ``param`` or in quotes."""
+    sent_bodies: list[dict] = []
+    model = _refusing_model(sent_bodies, {"n": refusal})
+
+    if retried:
+        await model.invoke("hello", n=2)
+    else:
+        with pytest.raises(BaseError):
+            await model.invoke("hello", n=2)
+
+    assert ["n" in body for body in sent_bodies] == ([True, False] if retried else [True])
+
+
+# Thinking-off refusals. Only OpenRouter's wording was seen live; the other two follow OpenAI's error shape.
+_REASONING_MANDATORY_ERROR = {"error": {"message": "Reasoning is mandatory for this endpoint and cannot be disabled."}}
+_UNSUPPORTED_EFFORT_ERROR = {
+    "error": {
+        "message": "Unsupported value: 'none' is not supported with this model. Supported values: 'low' and 'high'.",
+        "type": "invalid_request_error",
+        "param": "reasoning.effort",
+        "code": "unsupported_value",
+    }
+}
+_INVALID_EFFORT_ERROR = {
+    "error": {"message": "Invalid value for reasoning.effort: 'none'. Value must be one of 'low', 'medium', 'high'."}
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "refusal",
+    [_REASONING_MANDATORY_ERROR, _UNSUPPORTED_EFFORT_ERROR, _INVALID_EFFORT_ERROR],
+    ids=["openrouter_mandatory", "unsupported_value_param", "invalid_value_text"],
+)
+@pytest.mark.parametrize("chatgpt_login", [False, True], ids=["api_key", "chatgpt_login"])
+async def test_refused_effort_none_is_retried_once_without_reasoning(refusal, chatgpt_login):
+    """Outside ``disabled_thinking_fallback_scope``, both Responses clients retry a refused "thinking off" once.
+
+    The model is remembered, so its next call sends no reasoning; another model still asks for none.
+    """
+    sent_bodies: list[dict] = []
+    model = _refusing_model(
+        sent_bodies,
+        {"reasoning": refusal},
+        model_name="gpt-5.6-luna",
+        chatgpt_login=chatgpt_login,
+        reasoning=ReasoningConfig(mode="disabled"),
+    )
+
+    first = await model.invoke("hello")
+    await model.invoke("hello again")
+    await model.invoke("hello", model="gpt-5.5")
+
+    assert first.content == "ok"
+    assert [(body["model"], body.get("reasoning")) for body in sent_bodies] == [
+        ("gpt-5.6-luna", {"effort": "none"}),
+        ("gpt-5.6-luna", None),
+        ("gpt-5.6-luna", None),
+        ("gpt-5.5", {"effort": "none"}),
+        ("gpt-5.5", None),
+    ]

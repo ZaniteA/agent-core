@@ -148,13 +148,19 @@ def _output_budget(model: Any, kwargs: dict[str, Any]) -> _OutputBudget:
             if nested is not None and not isinstance(nested, Mapping):
                 return _OutputBudget("unresolved", reason="invalid_extra_body")
             effective = {**(nested or {}), **effective}
-            if "max_completion_tokens" in effective or "max_tokens" in effective:
+            if "max_tokens" in effective:
                 return _OutputBudget("unresolved", reason="unsupported_output_alias")
             if "max_output_tokens" in effective:
                 tokens = effective["max_output_tokens"]
                 return _OutputBudget("known", tokens) if _valid_tokens(tokens) else _OutputBudget(
                     "unresolved", reason="invalid_output_tokens"
                 )
+            # The client reads max_completion_tokens as the limit when max_tokens is not set.
+            completion_tokens = effective.get("max_completion_tokens")
+            if requested is None and completion_tokens is not None:
+                if not _valid_tokens(completion_tokens):
+                    return _OutputBudget("unresolved", reason="invalid_output_tokens")
+                requested = completion_tokens
             # The API-key client sends the limit unless told not to; the ChatGPT-login client only when told to.
             sends_limit = _implementation_provider(normalized_client) == "OpenAI"
             if bool(kwargs.get("send_max_output_tokens", sends_limit)) and requested is not None:

@@ -21,6 +21,8 @@ _DISABLED_THINKING_NON_RETRY_STATUSES = {401, 403, 408, 429}
 _UNSUPPORTED_DISABLED_THINKING_MARKERS = (
     "unsupported",
     "not support",
+    "invalid value",
+    "must be one of",
     "does not support",
     "doesn't support",
     "cannot disable",
@@ -37,6 +39,9 @@ _DISABLED_THINKING_VALUE_MARKERS = (
     "off",
     "关闭",
 )
+_QUOTED_NONE = re.compile(r"['\"`]none['\"`]")
+_DISABLED_REASONING_PARAMS = {"reasoning", "reasoning.effort"}
+_MAX_DISABLED_THINKING_CACHE_ENTRIES = 128
 _UNSUPPORTED_PARAMETER_CODES = {"unknown_parameter", "unrecognized_parameter", "unsupported_parameter"}
 _UNSUPPORTED_PARAMETER_MARKERS = (
     "unknown parameter",
@@ -57,6 +62,12 @@ _MAX_STOP_CACHE_ENTRIES = 128
 _TOP_P_FIELD = re.compile(r"(?<![a-z0-9_])top_p(?![a-z0-9_])")
 _MAX_TOP_P_CACHE_ENTRIES = 128
 _MAX_TEMPERATURE_CACHE_ENTRIES = 128
+_MAX_FIELD_CACHE_ENTRIES = 128
+# OpenAI refuses a readable summary until the organisation is verified ("...verified to generate
+# reasoning summaries"), with param "reasoning.summary".
+_REASONING_SUMMARY_PARAM = "reasoning.summary"
+_REASONING_SUMMARY_TEXT = re.compile(r"\breasoning summar(?:y|ies)\b")
+_MAX_REASONING_SUMMARY_CACHE_ENTRIES = 128
 _TEMPERATURE_FIELD = re.compile(r"\btemperature\b")
 _UNSUPPORTED_TEMPERATURE = re.compile(
     r"\b(?:unsupported|unknown|unrecognized) (?:parameter|field)[:\s]+['\"`]?temperature\b"
@@ -81,7 +92,11 @@ class RequestParameterFallback:
     (OpenAI) reject the field while others (e.g. Qwen and DeepSeek via OpenRouter)
     honour it, so it is sent as configured and dropped only after a refusal.
     ``retry_without_temperature`` and ``retry_without_top_p`` do the same for a
-    refused ``temperature`` or ``top_p``.
+    refused ``temperature`` or ``top_p``, and ``retry_without_fields`` for each
+    field it names. ``retry_without_disabled_reasoning`` runs the disabled-thinking
+    recovery on every request, not only inside the scope. ``retry_without_reasoning_summary``
+    retries a refused ``reasoning.summary`` without it, so the request still gets its answer
+    (with no readable summary).
     """
 
     def __init__(
@@ -92,16 +107,24 @@ class RequestParameterFallback:
         retry_without_stop: bool = False,
         retry_without_temperature: bool = False,
         retry_without_top_p: bool = False,
+        retry_without_fields: Iterable[str] = (),
+        retry_without_disabled_reasoning: bool = False,
+        retry_without_reasoning_summary: bool = False,
     ) -> None:
         self._provider = provider
         self._api_label = api_label
         self._retry_without_stop = retry_without_stop
         self._retry_without_temperature = retry_without_temperature
         self._retry_without_top_p = retry_without_top_p
-        self._models_rejecting_disabled_thinking: set[str] = set()
+        self._retry_fields = {name: self._field_pattern(name) for name in retry_without_fields}
+        self._retry_without_disabled_reasoning = retry_without_disabled_reasoning
+        self._retry_without_reasoning_summary = retry_without_reasoning_summary
+        self._models_rejecting_reasoning_summary: OrderedDict[str, None] = OrderedDict()
+        self._models_rejecting_disabled_thinking: OrderedDict[str, None] = OrderedDict()
         self._models_rejecting_stop: OrderedDict[str, None] = OrderedDict()
         self._rejected_temperatures: OrderedDict[tuple[str, str], None] = OrderedDict()
         self._rejected_top_p: OrderedDict[tuple[str, str], None] = OrderedDict()
+        self._rejected_fields: OrderedDict[tuple[str, str], None] = OrderedDict()
 
     def apply_cached(self, params: dict[str, Any]) -> dict[str, Any]:
         if self._retry_without_stop and "stop" in params and self._model_key(params) in self._models_rejecting_stop:
@@ -112,9 +135,18 @@ class RequestParameterFallback:
             and self._sampling_cache_key(params, "top_p") in self._rejected_top_p
         ):
             params = self._without_field(params, "top_p")
+        model_key = self._model_key(params)
+        for name in self._retry_fields:
+            if (model_key, name) in self._rejected_fields and self._has_field(params, name):
+                params = self._without_field(params, name)
+        if (
+            self._retry_without_reasoning_summary
+            and model_key in self._models_rejecting_reasoning_summary
+            and self._has_reasoning_summary(params)
+        ):
+            params = self._without_reasoning_summary(params)
         scoped = is_disabled_thinking_fallback_allowed()
-        if scoped:
-            model_key = self._model_key(params)
+        if scoped or self._retry_without_disabled_reasoning:
             if model_key in self._models_rejecting_disabled_thinking and self._has_disabled_thinking_params(params):
                 params = self._without_disabled_thinking_params(params)
         retry_temperature = scoped or self._retry_without_temperature
@@ -131,7 +163,15 @@ class RequestParameterFallback:
     ) -> Any:
         scoped = is_disabled_thinking_fallback_allowed()
         retry_temperature = scoped or self._retry_without_temperature
-        if not retry_temperature and not self._retry_without_stop and not self._retry_without_top_p:
+        retry_disabled_thinking = scoped or self._retry_without_disabled_reasoning
+        if (
+            not retry_temperature
+            and not retry_disabled_thinking
+            and not self._retry_without_stop
+            and not self._retry_without_top_p
+            and not self._retry_fields
+            and not self._retry_without_reasoning_summary
+        ):
             return await create(**params)
 
         request_params = self.apply_cached(params)
@@ -139,6 +179,8 @@ class RequestParameterFallback:
         rejected_temperature = None
         rejected_top_p = None
         rejected_stop = False
+        rejected_summary = False
+        rejected_fields: list[str] = []
         # Each recovery removes the fields it matches, so it can run only once.
         while True:
             try:
@@ -160,12 +202,26 @@ class RequestParameterFallback:
                     rejected_top_p = self._sampling_cache_key(request_params, "top_p")
                     request_params = self._without_field(request_params, "top_p")
                     rejected_option = "top_p"
-                elif not scoped:
+                elif (
+                    self._retry_without_reasoning_summary
+                    and self._has_reasoning_summary(request_params)
+                    and self._rejects_reasoning_summary(exc)
+                ):
+                    request_params = self._without_reasoning_summary(request_params)
+                    rejected_summary = True
+                    rejected_option = _REASONING_SUMMARY_PARAM
+                elif (rejected_field := self._refused_retry_field(request_params, exc)) is not None:
+                    rejected_fields.append(rejected_field)
+                    request_params = self._without_field(request_params, rejected_field)
+                    rejected_option = rejected_field
+                elif not retry_disabled_thinking:
                     raise exc
                 elif self._has_disabled_thinking_params(request_params) and self._is_disabled_thinking_rejection(exc):
                     request_params = self._without_disabled_thinking_params(request_params)
                     if model_key:
-                        self._models_rejecting_disabled_thinking.add(model_key)
+                        self._remember(
+                            self._models_rejecting_disabled_thinking, model_key, _MAX_DISABLED_THINKING_CACHE_ENTRIES
+                        )
                     rejected_option = "disabled thinking"
                 else:
                     raise exc
@@ -189,7 +245,61 @@ class RequestParameterFallback:
                     self._rejected_top_p[rejected_top_p] = None
                     if len(self._rejected_top_p) > _MAX_TOP_P_CACHE_ENTRIES:
                         self._rejected_top_p.popitem(last=False)
+                if model_key:
+                    for name in rejected_fields:
+                        self._remember(self._rejected_fields, (model_key, name), _MAX_FIELD_CACHE_ENTRIES)
+                if rejected_summary and model_key:
+                    self._remember(
+                        self._models_rejecting_reasoning_summary, model_key, _MAX_REASONING_SUMMARY_CACHE_ENTRIES
+                    )
                 return result
+
+    @staticmethod
+    def _remember(cache: OrderedDict, key: Any, max_entries: int) -> None:
+        cache[key] = None
+        cache.move_to_end(key)
+        if len(cache) > max_entries:
+            cache.popitem(last=False)
+
+    @staticmethod
+    def _field_pattern(name: str) -> re.Pattern:
+        """Match ``name`` in error text.
+
+        A name under three letters (``n``) matches only when quoted, so "(n/a)" does not count.
+        """
+        escaped = re.escape(name.lower())
+        if len(name) < 3:
+            return re.compile(rf"['\"`]{escaped}['\"`]")
+        return re.compile(rf"(?<![a-z0-9_]){escaped}(?![a-z0-9_])")
+
+    def _refused_retry_field(self, params: Mapping[str, Any], exc: BaseException) -> Optional[str]:
+        for name, pattern in self._retry_fields.items():
+            if self._has_field(params, name) and self._rejects_field(exc, name, pattern):
+                return name
+        return None
+
+    @staticmethod
+    def _has_reasoning_summary(params: Mapping[str, Any]) -> bool:
+        reasoning = params.get("reasoning")
+        return isinstance(reasoning, Mapping) and "summary" in reasoning
+
+    @staticmethod
+    def _without_reasoning_summary(params: Mapping[str, Any]) -> dict[str, Any]:
+        cleaned = dict(params)
+        cleaned["reasoning"] = {key: value for key, value in params["reasoning"].items() if key != "summary"}
+        return cleaned
+
+    @classmethod
+    def _rejects_reasoning_summary(cls, exc: BaseException) -> bool:
+        """Whether ``exc`` refuses the readable summary: ``param`` names it, or the text speaks of summaries."""
+        if cls._exception_status_code(exc) != 400:
+            return False
+        body = cls._exception_attr(exc, "body")
+        error = body.get("error", body) if isinstance(body, Mapping) else None
+        param = str(error.get("param") or "").strip().lower() if isinstance(error, Mapping) else ""
+        if param:
+            return param == _REASONING_SUMMARY_PARAM
+        return bool(_REASONING_SUMMARY_TEXT.search(cls._exception_text(exc).lower()))
 
     @staticmethod
     def _without_stop(params: Mapping[str, Any]) -> dict[str, Any]:
@@ -505,6 +615,12 @@ class RequestParameterFallback:
         ):
             return False
 
+        body = cls._exception_attr(exc, "body")
+        error = body.get("error", body) if isinstance(body, Mapping) else None
+        param = str(error.get("param") or "").strip().lower() if isinstance(error, Mapping) else ""
+        if param in _DISABLED_REASONING_PARAMS:
+            return True
+
         error_text = cls._exception_text(exc).lower()
         if "1210" in error_text:
             return True
@@ -518,6 +634,5 @@ class RequestParameterFallback:
             return False
 
         mentions_disable = any(marker in error_text for marker in _DISABLED_THINKING_VALUE_MARKERS)
-        if re.search(r"\breasoning\.effort\b[^\n]*['\"`]none['\"`]", error_text):
-            return True
+        mentions_disable = mentions_disable or bool(_QUOTED_NONE.search(error_text))
         return mentions_disable or "parameter" in error_text or "参数" in error_text
