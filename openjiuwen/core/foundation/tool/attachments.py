@@ -1,22 +1,30 @@
 # coding: utf-8
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Helpers for tools that hand pictures to the model with their result.
+"""Helpers for tools that hand pictures, PDFs, audio and video to the model with their result.
 
-A tool puts image items under ``data["multimodal"]`` of its result. ReActAgent
+A tool puts items under ``data["multimodal"]`` of its result. ReActAgent
 shows each image to the model next to the call that made it; the request
-builder fits it to the provider's limits. :func:`make_tool_image` builds one
-item and :func:`tool_output_with_attachments` the whole result.
+builder fits it to the provider's limits. Files, audio and video go natively
+where the provider takes them in a tool result, and as text or a note elsewhere.
+:func:`make_tool_image` and :func:`make_tool_attachment` build one item and
+:func:`tool_output_with_attachments` the whole result.
 """
 
 from __future__ import annotations
 
 import base64
 import binascii
+import mimetypes
+import posixpath
 from typing import Any, Iterable, Mapping, Optional, Union
 
 from openjiuwen.core.common.exception.codes import StatusCode
 from openjiuwen.core.common.exception.errors import raise_error
+from openjiuwen.core.foundation.tool.pdf_text import extract_pdf_text
 from openjiuwen.core.foundation.tool.schema import ToolOutput
+
+# Item types besides "image": what the model gets when it can't take them is fixed per type.
+ATTACHMENT_TYPES = ("file", "audio", "video")
 
 # Leading bytes of the formats a tool image is recognised by when no MIME type is given.
 _IMAGE_SIGNATURES = (
@@ -25,6 +33,14 @@ _IMAGE_SIGNATURES = (
     (b"GIF87a", "image/gif"),
     (b"GIF89a", "image/gif"),
     (b"BM", "image/bmp"),
+)
+# Leading bytes of the other attachment types (WAV and MP4 are checked further in).
+_ATTACHMENT_SIGNATURES = (
+    (b"%PDF-", "application/pdf"),
+    (b"ID3", "audio/mpeg"),
+    (b"OggS", "audio/ogg"),
+    (b"fLaC", "audio/flac"),
+    (b"\x1aE\xdf\xa3", "video/webm"),
 )
 
 
@@ -90,6 +106,111 @@ def make_tool_image(
     return item
 
 
+def make_tool_attachment(
+    data: Union[bytes, bytearray, str],
+    *,
+    mime_type: Optional[str] = None,
+    filename: Optional[str] = None,
+    source: str = "tool",
+    source_path: str = "",
+    text: Optional[str] = None,
+) -> dict[str, Any]:
+    """Build one attachment item for a tool result: an image, a file (such as a PDF), audio or video.
+
+    Where the provider takes the attachment in a tool result, it goes natively (PDFs on OpenAI and
+    OpenRouter in Responses mode). Elsewhere a file goes as its text and audio or video as a note
+    saying the model can't take it, so nothing is dropped silently.
+
+    Args:
+        data: The content as raw bytes, as base64 text, or as a ``data:...;base64,`` URL. An http(s)
+            URL is refused: the tool downloads the content itself.
+        mime_type: The content's type, such as ``"application/pdf"`` or ``"audio/wav"``. Without it,
+            a data URL keeps its own type, and raw bytes and base64 text are recognised by their
+            first bytes (images, PDF, WAV, MP3, OGG, FLAC, MP4, WebM).
+        filename: The file name the provider is given; by default the last part of ``source_path``.
+        source: Who made the attachment, shown to the model with it.
+        source_path: What the attachment is (a file path, a tool name), shown after ``source``.
+        text: What the model reads where the file can't go natively. For a PDF it is extracted from
+            the file when not given; other files without it get a note.
+
+    Returns:
+        The item, to put in the result's ``multimodal`` list (see :func:`tool_output_with_attachments`).
+        An image gives the same item as :func:`make_tool_image`.
+
+    Raises:
+        BaseError: ``TOOL_ATTACHMENT_INVALID`` when the content or its type can't be used.
+    """
+    if isinstance(data, (bytes, bytearray)):
+        raw: Optional[bytes] = bytes(data)
+        mime = mime_type or _sniffed_attachment_type(raw[:16])
+        encoded = base64.b64encode(raw).decode("ascii")
+    elif isinstance(data, str):
+        raw = None
+        encoded = data.strip()
+        mime = mime_type
+        if encoded.startswith("data:"):
+            header, _, encoded = encoded.partition(",")
+            mime = mime or header[len("data:"):].split(";")[0] or None
+        elif encoded.startswith(("http://", "https://")):
+            raise_error(
+                StatusCode.TOOL_ATTACHMENT_INVALID,
+                reason="an attachment URL is not downloaded; pass the bytes, base64 text or a data URL",
+            )
+        mime = mime or _sniffed_attachment_type(_base64_prefix(encoded))
+    else:
+        raise_error(
+            StatusCode.TOOL_ATTACHMENT_INVALID,
+            reason=f"an attachment must be bytes or text, got {type(data).__name__}",
+        )
+    if mime.startswith("image/"):
+        return make_tool_image(f"data:{mime};base64,{encoded}", source=source, source_path=source_path)
+    item: dict[str, Any] = {
+        "type": attachment_type(mime),
+        "source": source,
+        "source_path": source_path,
+        "mime_type": mime,
+        "filename": filename or _default_filename(source_path, mime),
+        "data_url": f"data:{mime};base64,{encoded}",
+    }
+    if text is None and mime == "application/pdf":
+        text = extract_pdf_text(raw if raw is not None else _decoded(encoded))
+    if text:
+        item["text"] = text
+    return item
+
+
+def attachment_type(mime_type: str) -> str:
+    """The item type for content of ``mime_type``: ``image``, ``audio``, ``video`` or ``file``."""
+    kind = mime_type.split("/", 1)[0].lower()
+    return kind if kind in ("image", "audio", "video") else "file"
+
+
+def tool_result_attachments(tool_result: Any) -> list[dict[str, Any]]:
+    """The file, audio and video items of a tool result (images are collected on their own).
+
+    Items sit in ``data["multimodal"]`` of a ``ToolOutput`` or ``McpToolResult``, or in the
+    ``multimodal`` list of a plain dict result. Only items with a ``data:`` URL count.
+    """
+    data = tool_result if isinstance(tool_result, dict) else getattr(tool_result, "data", None)
+    items = data.get("multimodal") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return []
+    return [item for item in items if _is_attachment_item(item)]
+
+
+def attachment_fallback(item: Mapping[str, Any]) -> str:
+    """What the model reads in place of an attachment it can't take: a file's text, or a short note."""
+    kind = str(item.get("type") or "file")
+    name = str(item.get("filename") or item.get("source_path") or "attachment")
+    label = f"{name} ({item.get('mime_type') or 'unknown type'})"
+    if kind == "file" and item.get("text"):
+        return f"[File {label} shown as its text: this model can't take files here.]\n{item['text']}"
+    if kind == "file":
+        return f"[File {label} not attached: this model can't take files here, and it has no text to show.]"
+    noun = "Audio" if kind == "audio" else "Video"
+    return f"[{noun} {label} not attached: this model can't take {kind} here.]"
+
+
 def tool_output_with_attachments(
     content: str,
     attachments: Iterable[Mapping[str, Any]],
@@ -102,7 +223,7 @@ def tool_output_with_attachments(
 
     Args:
         content: The text the model reads as the tool's result.
-        attachments: Items from :func:`make_tool_image`.
+        attachments: Items from :func:`make_tool_image` or :func:`make_tool_attachment`.
         success: Whether the call succeeded.
         error: The error text of a failed call.
         **data: More fields for ``data``, for rails and hosts; the model doesn't read them.
@@ -112,14 +233,15 @@ def tool_output_with_attachments(
         attachments, the ``multimodal`` list.
 
     Raises:
-        BaseError: ``TOOL_ATTACHMENT_INVALID`` when an attachment isn't an image item.
+        BaseError: ``TOOL_ATTACHMENT_INVALID`` when an attachment isn't an item from those helpers.
     """
     items = [dict(item) for item in attachments]
     for item in items:
-        if item.get("type") != "image" or not str(item.get("data_url") or "").startswith("data:image/"):
+        is_image = item.get("type") == "image" and str(item.get("data_url") or "").startswith("data:image/")
+        if not is_image and not _is_attachment_item(item):
             raise_error(
                 StatusCode.TOOL_ATTACHMENT_INVALID,
-                reason="an attachment must be an image item from make_tool_image",
+                reason="an attachment must be an item from make_tool_image or make_tool_attachment",
             )
     payload: dict[str, Any] = {"content": content, **data}
     if items:
@@ -145,6 +267,42 @@ def _base64_prefix(text: str) -> bytes:
         return base64.b64decode(text[:16], validate=True)
     except (binascii.Error, ValueError):
         return raise_error(StatusCode.TOOL_ATTACHMENT_INVALID, reason="the image is not valid base64 text")
+
+
+def _is_attachment_item(item: Any) -> bool:
+    return (
+        isinstance(item, dict)
+        and item.get("type") in ATTACHMENT_TYPES
+        and str(item.get("data_url") or "").startswith("data:")
+    )
+
+
+def _sniffed_attachment_type(data: bytes) -> str:
+    for signature, mime in _IMAGE_SIGNATURES + _ATTACHMENT_SIGNATURES:
+        if data.startswith(signature):
+            return mime
+    if data[:4] == b"RIFF" and data[8:12] in (b"WEBP", b"WAVE"):
+        return "image/webp" if data[8:12] == b"WEBP" else "audio/wav"
+    if data[4:8] == b"ftyp":
+        return "video/mp4"
+    return raise_error(
+        StatusCode.TOOL_ATTACHMENT_INVALID,
+        reason="the attachment type is not recognised; pass mime_type",
+    )
+
+
+def _default_filename(source_path: str, mime_type: str) -> str:
+    name = posixpath.basename(source_path.replace("\\", "/"))
+    if "." in name:
+        return name
+    return f"{name or 'attachment'}{mimetypes.guess_extension(mime_type) or ''}"
+
+
+def _decoded(encoded: str) -> bytes:
+    try:
+        return base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError):
+        return raise_error(StatusCode.TOOL_ATTACHMENT_INVALID, reason="the attachment is not valid base64 text")
 
 
 def _data_url_mime_type(data_url: str) -> str:
