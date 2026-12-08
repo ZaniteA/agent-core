@@ -3,11 +3,9 @@ id: F_20261202_2259_responses-separate-connector
 title: "Responses phase 1: a separate ResponsesModelClient"
 type: F
 author: AlbertYulius
-author_email: albert.yulius.ramahalim@huawei.com
 date: 2026-12-02
 designs:
   - D-20261127-1102-responses-native-support
-design_note: The design is a proposal that is not in this repository yet, so the index cannot link it.
 modules:
   - openjiuwen/core/foundation/llm
   - openjiuwen/core/single_agent
@@ -34,7 +32,7 @@ files:
 
 ## Basis
 
-- Design: `D-20261127-1102-responses-native-support` (native Responses API support, issue #2898), section 5.3 (F1, a separate Responses connector) and the phase-1 rows of the roadmap in section 6.1. It is still a proposal and is not in this repository yet.
+- Design: `D-20261127-1102-responses-native-support` (native Responses API support, issue #2898), section 5.3 (F1, a separate Responses connector) and the phase-1 rows of the roadmap in section 6.1.
 - Specs: none changed. No spec covers the LLM model clients.
 - Date: 2026-12-02.
 - Delivered: phase 1, in the four changes below.
@@ -75,8 +73,8 @@ Not chosen:
 | --- | --- | --- | --- | --- |
 | 2026-12-03, the LLM tests and the ReAct, KV-cache, model-anomaly rail, MoA, Symphony fallback, external-provider and context-processor tests | the code at this record's commit; Windows 11, Python 3.11, fake model servers | pytest on those files and folders | 1861 passed, 3 skipped. In two other runs one ReAct streaming test failed: it needs a latency above zero, and on Windows Python 3.11's `time.monotonic()` moves in 15.6 ms steps; it passes alone (5 of 5) | Windows only |
 | 2026-12-03, the 9 test files that touch KV-cache affinity | same | pytest on those files | 230 passed | — |
-| 2026-12-03, `tests/unit_tests/core` | same | pytest on the folder | 7530 passed, 58 skipped; 15 failed and 23 errors: the same 37 as in the runs before the review fixes, and one file-lock cleanup test that passes when run alone (3 of 3) and with its file | known failures on this machine, outside the LLM clients |
-| 2026-12-03, `tests/unit_tests/harness` | same | pytest on the folder, without the `personal_context` capacity worker tests and one `subagent_runtime` test that can hang | 9232 passed, 136 skipped, 42 failed: the 42 that also fail on `develop` on this machine | known failures on this machine, outside the LLM clients |
+| 2026-12-03, `tests/unit_tests/core` | same | pytest on the folder | 7530 passed, 58 skipped; 15 failed and 23 errors: the same 37 as in the runs before the review fixes, and one file-lock cleanup test that passes when run alone (3 of 3) and with its file | known failures on the developer's machine, outside the LLM clients |
+| 2026-12-03, `tests/unit_tests/harness` | same | pytest on the folder, without the `personal_context` capacity worker tests and one `subagent_runtime` test that can hang | 9232 passed, 136 skipped, 42 failed: the 42 that also fail on `develop` on the developer's machine | known failures on the developer's machine, outside the LLM clients |
 | 2026-12-03, `tests/unit_tests/agent` | same | pytest on the folder | 383 passed, 3 skipped | — |
 | 2026-12-02, live OpenRouter, `api_mode="responses"` | Windows 11, Python 3.11; real OpenRouter calls | `Model` with `client_provider="OpenRouter"`; a text prompt and a two-tool prompt | `openai/gpt-5.6-luna`, `deepseek/deepseek-v4.1-flash` and `qwen/qwen3.8-flash`, invoke and stream: 12 of 12 OK, all through `ResponsesModelClient`; one call through the `OpenAIModelClient` hand-off OK | native DeepSeek and DashScope endpoints not called |
 | 2026-12-02, live ChatGPT login | Windows 11, Python 3.11; a real ChatGPT login | a text prompt and a two-tool prompt | `gpt-6.2-sol` and `gpt-5.6-luna`: streams equal to `response.completed`; invoke OK | one account |
@@ -106,7 +104,7 @@ Updated: `llm.md` (en and zh), the LLM protocol consolidation pages and the `llm
 
 | Item | Nature | Impact and handling | Follow-up |
 | --- | --- | --- | --- |
-| Affinity fields passed by hand to `invoke` / `stream` still reach the Responses body | not done yet | OpenAI refuses such a request; nothing in the repository passes them | removed by the provider-settings change |
+| Affinity fields passed by hand to `invoke` / `stream` reached the Responses body | done in a later phase | OpenAI refused such a request; nothing in the repository passes them | removed by the provider-settings change; see `F_20261208_1130_responses-shared-building-blocks` |
 | The `OpenAIModelClient` hand-off has no removal release | on purpose | one warning per process | remove in a later release |
 | Subclass overrides do not apply to Responses calls through the hand-off | behaviour change, documented in `llm.md` | — | put the overrides in a `ResponsesModelClient` subclass |
 | The hand-off client is built without a lock | accepted | threads that share one client can build two at once: at most one extra refused request; answers are never wrong | none planned |
