@@ -1,0 +1,219 @@
+# coding: utf-8
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
+"""Files, audio and video in model messages (design D-10).
+
+Each type goes natively where the provider documents it, and has one fixed fallback elsewhere:
+a file goes as its text (PDFs) or a note, audio and video as a note. Nothing is dropped silently.
+
+- A tool's attachments: :func:`add_tool_attachments` writes the fallback into the tool message's
+  text, which is what Chat mode and most Responses providers get, and keeps each file in the
+  message's metadata. :func:`tool_output_with_files` swaps the text for the file where the rules
+  row takes files in tool results. No provider in scope takes audio or video there.
+- A user's attachments in Responses mode: :func:`user_attachment_part` sends a file, audio or video
+  part natively where the rules row takes it, and as text or a note elsewhere.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+from functools import lru_cache
+from typing import TYPE_CHECKING, Any, Optional
+
+from openjiuwen.core.foundation.llm.schema.message import OPENJIUWEN_TOOL_ATTACHMENTS_METADATA
+from openjiuwen.core.foundation.tool.attachments import attachment_fallback, tool_result_attachments
+from openjiuwen.core.foundation.tool.pdf_text import extract_pdf_text
+
+if TYPE_CHECKING:
+    from openjiuwen.core.foundation.llm.utils.endpoint_profiles import ResponsesEndpointRules
+    from openjiuwen.core.foundation.llm.utils.responses_plan import ResponsesRequestPlan
+
+# What a tool message keeps of each file item; its text is in the message already.
+_STORED_FILE_KEYS = ("type", "mime_type", "filename", "data_url", "source", "source_path")
+# Audio formats every provider in scope takes as input_audio.
+_AUDIO_FORMATS = {"wav": "audio/wav", "mp3": "audio/mpeg"}
+# The format name of each audio MIME type a data URL may carry.
+_AUDIO_TYPE_FORMATS = {
+    "audio/wav": "wav", "audio/x-wav": "wav", "audio/wave": "wav", "audio/mpeg": "mp3", "audio/mp3": "mp3",
+}
+
+
+def add_tool_attachments(tool_message: Any, tool_result: Any) -> None:
+    """Give ``tool_message`` the file, audio and video attachments of ``tool_result``.
+
+    The message's text gets what the model reads in place of each one (see ``attachment_fallback``).
+    Files are also kept in its metadata, each with that text, for :func:`tool_output_with_files`.
+    A message that already has them is left as it is.
+    """
+    items = tool_result_attachments(tool_result)
+    if tool_message is None or not items:
+        return
+    fallbacks = [attachment_fallback(item) for item in items]
+    text = "\n\n".join(fallbacks)
+    content = tool_message.content
+    if isinstance(content, list):
+        if {"type": "text", "text": text} in content:
+            return
+        tool_message.content = [*content, {"type": "text", "text": text}]
+    else:
+        if text in str(content or ""):
+            return
+        tool_message.content = f"{content}\n\n{text}" if content else text
+    files = []
+    for item, fallback in zip(items, fallbacks):
+        if item.get("type") == "file":
+            stored = {key: item[key] for key in _STORED_FILE_KEYS if key in item}
+            files.append({**stored, "fallback": fallback})
+    if files:
+        tool_message.metadata = {**tool_message.metadata, OPENJIUWEN_TOOL_ATTACHMENTS_METADATA: files}
+
+
+def tool_output_with_files(
+    item: dict[str, Any],
+    message: dict[str, Any],
+    plan: ResponsesRequestPlan,
+) -> dict[str, Any]:
+    """``item``, the ``function_call_output`` of tool message ``message``, with its PDFs sent as files.
+
+    Only where the rules row takes files in tool results. Each PDF's text in the output is swapped
+    for a label and an ``input_file`` part; a PDF whose text isn't in the output (changed since,
+    by a context processor say) is left as text.
+    """
+    metadata = message.get("metadata")
+    files = metadata.get(OPENJIUWEN_TOOL_ATTACHMENTS_METADATA) if isinstance(metadata, dict) else None
+    text = item.get("output")
+    if not plan.rules.tool_result_files or not isinstance(files, list) or not isinstance(text, str):
+        return item
+    native: list[dict[str, Any]] = []
+    for file in files:
+        if not isinstance(file, dict) or not _is_pdf_in(file, text):
+            continue
+        fallback = file["fallback"]
+        separated = f"\n\n{fallback}"
+        text = text.replace(separated, "", 1) if separated in text else text.replace(fallback, "", 1)
+        source_path = file.get("source_path") or file.get("filename") or "file"
+        label = f"File loaded from {file.get('source') or 'tool'}: {source_path}"
+        native.append({"type": "input_text", "text": label})
+        native.append(_input_file(file.get("filename"), file["data_url"], plan.rules))
+    if not native:
+        return item
+    output = [{"type": "input_text", "text": text}] if text else []
+    return {**item, "output": output + native}
+
+
+def user_attachment_part(part: Any, plan: ResponsesRequestPlan) -> Optional[dict[str, Any]]:
+    """The Responses part for a file, audio or video part of a user message; None for any other part.
+
+    Native where the rules row takes it, otherwise an ``input_text`` with the file's text or a note.
+    On a row that takes only base64 images, an image given by its URL becomes a note too.
+    """
+    if not isinstance(part, dict):
+        return None
+    part_type = part.get("type")
+    if part_type in ("file", "input_file"):
+        return _user_file_part(part, plan.rules)
+    if part_type == "input_audio":
+        return _user_audio_part(part, plan)
+    if part_type in ("video_url", "input_video"):
+        return _user_video_part(part, plan)
+    if part_type in ("image_url", "input_image") and plan.rules.images_need_data_url:
+        image_url = part.get("image_url")
+        url = image_url.get("url") if isinstance(image_url, dict) else image_url
+        if isinstance(url, str) and url.startswith(("http://", "https://")):
+            return _note("[Image not attached: this model takes only base64 images, not links.]")
+    return None
+
+
+def _is_pdf_in(file: dict[str, Any], text: str) -> bool:
+    """Whether ``file`` is a stored PDF whose text is in the tool output ``text``."""
+    fallback = file.get("fallback")
+    if file.get("mime_type") != "application/pdf" or not isinstance(fallback, str) or not fallback:
+        return False
+    return fallback in text and str(file.get("data_url") or "").startswith("data:application/pdf")
+
+
+def _user_file_part(part: dict[str, Any], rules: ResponsesEndpointRules) -> dict[str, Any]:
+    fields = part.get("file") if part.get("type") == "file" and isinstance(part.get("file"), dict) else part
+    filename = fields.get("filename")
+    file_data = fields.get("file_data")
+    if rules.user_files:
+        if part.get("type") == "input_file" and rules.file_data_url:
+            return dict(part)
+        if isinstance(file_data, str) and file_data:
+            return _input_file(filename, file_data, rules)
+        reference = {key: fields[key] for key in ("file_id", "file_url") if fields.get(key)}
+        return {"type": "input_file", **reference}
+    mime_type = _data_url_type(file_data) if isinstance(file_data, str) else ""
+    text = _pdf_text(file_data) if mime_type == "application/pdf" else ""
+    item = {"type": "file", "filename": filename, "mime_type": mime_type or None, "text": text}
+    return _note(attachment_fallback(item))
+
+
+def _user_audio_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[str, Any]:
+    nested = part.get("input_audio") if isinstance(part.get("input_audio"), dict) else part
+    audio_format = str(nested.get("format") or "").lower()
+    data = str(nested.get("data") or "")
+    if data.startswith("data:"):
+        audio_format = audio_format or _AUDIO_TYPE_FORMATS.get(_data_url_type(data), "")
+        data = data.partition(",")[2]
+    mime_type = _AUDIO_FORMATS.get(audio_format, f"audio/{audio_format or 'unknown'}")
+    if not _takes(plan.rules.audio, plan.model):
+        return _note(attachment_fallback({"type": "audio", "mime_type": mime_type}))
+    if audio_format not in _AUDIO_FORMATS:
+        return _note(f"[Audio attachment ({mime_type}) not attached: only WAV and MP3 audio can be sent here.]")
+    audio_url = nested.get("audio_url")
+    if plan.rules.audio_part == "flat":
+        source = {"audio_url": audio_url} if audio_url and not data else {"data": f"data:{mime_type};base64,{data}"}
+        return {"type": "input_audio", "format": audio_format, **source}
+    if not data:
+        return _note(f"[Audio attachment ({mime_type}) not attached: only base64 audio can be sent here, not links.]")
+    return {"type": "input_audio", "input_audio": {"data": data, "format": audio_format}}
+
+
+def _user_video_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[str, Any]:
+    video_url = part.get("video_url")
+    url = video_url.get("url") if isinstance(video_url, dict) else video_url
+    mime_type = _data_url_type(url) if isinstance(url, str) else ""
+    if not _takes(plan.rules.video, plan.model) or not isinstance(url, str) or not url:
+        return _note(attachment_fallback({"type": "video", "mime_type": mime_type or None}))
+    return {"type": "input_video", "video_url": url}
+
+
+def _input_file(filename: Any, data_url: str, rules: ResponsesEndpointRules) -> dict[str, Any]:
+    """An ``input_file`` part in the row's shape: a filename and a data URL, or bare base64."""
+    if not data_url.startswith("data:"):
+        data_url = f"data:application/octet-stream;base64,{data_url}"
+    if not rules.file_data_url:
+        return {"type": "input_file", "file_data": data_url.partition(",")[2]}
+    named = {"filename": str(filename)} if filename else {}
+    return {"type": "input_file", **named, "file_data": data_url}
+
+
+def _takes(models: bool | tuple[str, ...], model: str) -> bool:
+    """Whether a rules field that is True, False or model-name prefixes covers ``model``."""
+    if isinstance(models, bool):
+        return models
+    name = str(model or "").lower()
+    return any(name.startswith(prefix) for prefix in models)
+
+
+@lru_cache(maxsize=32)
+def _pdf_text(data_url: str) -> str:
+    """The text of a PDF data URL; kept, since a user message is sent again with every request."""
+    try:
+        content = base64.b64decode(data_url.partition(",")[2], validate=True)
+    except (binascii.Error, ValueError):
+        return ""
+    return extract_pdf_text(content)
+
+
+def _data_url_type(url: str) -> str:
+    if not url.startswith("data:"):
+        return ""
+    return url[len("data:"):].partition(",")[0].split(";")[0].lower()
+
+
+def _note(text: str) -> dict[str, Any]:
+    return {"type": "input_text", "text": text}
+

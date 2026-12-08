@@ -69,6 +69,7 @@ from openjiuwen.core.foundation.llm.schema.config import (
 )
 from openjiuwen.core.foundation.llm.schema.message import OPENJIUWEN_TOOL_IMAGE_CALL_IDS_METADATA
 from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
+from openjiuwen.core.foundation.llm.utils.message_attachments import add_tool_attachments
 from openjiuwen.core.foundation.prompt import PromptTemplate
 from openjiuwen.core.foundation.tool import ToolInfo
 from openjiuwen.core.kv_cache.kv_cache_config import KVCacheAffinityConfig
@@ -2717,8 +2718,10 @@ class ReActAgent(BaseAgent):
         )
 
         tool_names = {call.id: call.name for call in tool_calls}
-        for _, tool_message in results:
+        for tool_result, tool_message in results:
             if tool_message is not None:
+                # A result's files, audio and video: text or a note in the tool message (see message_attachments).
+                add_tool_attachments(tool_message, tool_result)
                 await context.add_messages(tool_message)
                 if cast(ReActAgentConfig, self._config).on_max_iterations != "error":
                     observation = tool_message.model_dump(mode="json")
