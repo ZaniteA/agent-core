@@ -7,7 +7,6 @@ author_email: albert.yulius.ramahalim@huawei.com
 date: 2026-12-02
 designs:
   - D-20261127-1102-responses-native-support
-design_note: The design is a proposal that is not in this repository yet, so the index cannot link it.
 modules:
   - openjiuwen/core/foundation/llm
   - openjiuwen/core/single_agent
@@ -34,7 +33,7 @@ files:
 
 ## Basis
 
-- Design: `D-20261127-1102-responses-native-support` (native Responses API support, issue #2898), section 5.3 (F1, a separate Responses connector) and the phase-1 rows of the roadmap in section 6.1. It is still a proposal and is not in this repository yet.
+- Design: `D-20261127-1102-responses-native-support` (native Responses API support, issue #2898), section 5.3 (F1, a separate Responses connector) and the phase-1 rows of the roadmap in section 6.1.
 - Specs: none changed. No spec covers the LLM model clients.
 - Date: 2026-12-02.
 - Delivered: phase 1, in the four changes below.
