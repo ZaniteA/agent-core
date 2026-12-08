@@ -259,13 +259,14 @@ class Model:
         with LlmCallScope(unified_completion=True):
             model_config = getattr(self, "model_config", None)
             effective_model_name = model or getattr(model_config, "model_name", None)
+            # Asked before the KV-cache lease is taken: only the try below gives the lease back.
+            if stream_events and self._gives_stream_events():
+                kwargs["stream_events"] = True
             runtime_lease = await KVCacheModelHook.begin(self, kwargs, effective_model_name)
             succeeded = False
             accumulated_chunk: AssistantMessageChunk | None = None
             stream_iterable = None
             stream_iterator = None
-            if stream_events and self._gives_stream_events():
-                kwargs["stream_events"] = True
             try:
                 stream_iterable = self._client.stream(
                     messages=messages,
