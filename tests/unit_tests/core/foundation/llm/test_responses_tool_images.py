@@ -11,11 +11,21 @@ from typing import Any
 import pytest
 from PIL import Image
 
-from openjiuwen.core.foundation.llm import AssistantMessage, ModelClientConfig, ToolMessage, UserMessage
+from openjiuwen.core.common.exception.errors import BaseError
+from openjiuwen.core.foundation.llm import (
+    AssistantMessage,
+    Model,
+    ModelClientConfig,
+    ModelRequestConfig,
+    ToolMessage,
+    UserMessage,
+)
+from openjiuwen.core.foundation.llm.model_clients.openai_account_model_client import DEFAULT_OPENAI_ACCOUNT_BASE_URL
 from openjiuwen.core.foundation.llm.schema.message import OPENJIUWEN_TOOL_IMAGE_CALL_IDS_METADATA
 from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
 from openjiuwen.core.foundation.llm.utils.responses_plan import resolve_request_plan
 from openjiuwen.core.foundation.llm.utils.responses_utils import build_request_body
+from tests.unit_tests.fixtures.fake_llm_servers import fake_model_server  # noqa: F401  (a fixture)
 
 
 def _png() -> str:
@@ -105,3 +115,80 @@ def test_an_image_without_its_call_in_the_request_stays_in_a_user_message(messag
     ]}
 
     assert _input("openai", messages)[-1] == pictures
+
+
+# OpenAI's wording for a value of the wrong type; no provider was seen refusing the list layout.
+_LAYOUT_REFUSAL = "Invalid type for 'input[3].output': expected a string, but got an array instead."
+_HISTORY = [
+    UserMessage(content="Take a picture."),
+    AssistantMessage(content="", tool_calls=[_CALL]),
+    ToolMessage(content="Picture taken.", tool_call_id="call_1"),
+    _PICTURES,
+]
+
+
+class _FakeOpenAIAccountAuthManager:
+    """Stands in for the ChatGPT-login token store."""
+
+    def resolve_access_token(self, *, force_refresh: bool = False) -> str:
+        return "fake-access-token"
+
+
+def _model(client: str) -> Model:
+    if client == "chatgpt_login":
+        config = ModelClientConfig(
+            client_provider="OpenAIAccount",
+            api_key="",
+            api_base=DEFAULT_OPENAI_ACCOUNT_BASE_URL,
+            verify_ssl=False,
+            openai_account_auth_manager=_FakeOpenAIAccountAuthManager(),
+        )
+    else:
+        config = ModelClientConfig(
+            client_provider="OpenAI",
+            api_key="sk-test",
+            api_base="https://api.openai.com/v1",
+            api_mode="responses",
+            verify_ssl=False,
+        )
+    return Model(config, ModelRequestConfig(model="gpt-test"))
+
+
+def _layout(body: dict[str, Any]) -> str:
+    outputs = [item for item in body["input"] if item.get("type") == "function_call_output"]
+    return "inside" if any(isinstance(item["output"], list) for item in outputs) else "separate"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client", ["api_key", "chatgpt_login"])
+async def test_refused_inside_layout_is_retried_once_with_a_separate_message(fake_model_server, client):
+    model = _model(client)
+    fake_model_server.add_error(400, _LAYOUT_REFUSAL)
+    fake_model_server.add_reply(text="A cat.")
+    fake_model_server.add_reply(text="Still a cat.")
+
+    first = await model.invoke(_HISTORY)
+    second = await model.invoke(_HISTORY)
+
+    assert (first.content, second.content) == ("A cat.", "Still a cat.")
+    bodies = [request.body for request in fake_model_server.requests]
+    assert [_layout(body) for body in bodies] == ["inside", "separate", "separate"]
+    assert bodies[1]["input"][-2:] == bodies[2]["input"][-2:] == _SEPARATE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "message"),
+    [
+        pytest.param(404, "No endpoints found that support image input", id="openrouter_text_only_model"),
+        pytest.param(400, 'image format ".bmp" not allowed', id="minimax_bmp"),
+    ],
+)
+async def test_image_refusals_are_not_retried_as_layout_refusals(fake_model_server, status, message):
+    fake_model_server.add_error(status, message)
+
+    with pytest.raises(BaseError) as refused:
+        await _model("api_key").invoke(_HISTORY)
+
+    assert message in str(refused.value)
+    assert len(fake_model_server.requests) == 1
