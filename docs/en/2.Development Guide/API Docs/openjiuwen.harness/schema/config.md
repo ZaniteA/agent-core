@@ -85,6 +85,7 @@ Full configuration dataclass for a [`DeepAgent`](../deep_agent.md#class-openjiuw
 - **audio_model_config** ([AudioModelConfig](#class-openjiuwenharnessschemaudiomodelconfig), optional): Audio model configuration. Default: `None`.
 - **rails** (list[Rail], optional): Guardrails. Default: `None`.
 - **progressive_tool_enabled** (bool, optional): Enable progressive tool exposure. Default: `None`.
+- **progressive_tool_discovered_exposure** (str): How tools found by `tool_search` reach the model: `"relay"` (called only through `tool_call`), `"direct"` (added to the tool list in the order found and called by their own name) or `"auto"` (direct where the model announces tools added mid-task in place, relay elsewhere; decided once per session). Default: `"relay"`.
 
 ---
 
