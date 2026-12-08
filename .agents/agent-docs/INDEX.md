@@ -31,6 +31,7 @@ generated: true
 | [core.extension](#module-core-extension) |
 | [core.runner.resources_manager](#module-core-runner-resources_manager) |
 | [core.session.tracer](#module-core-session-tracer) |
+| [core/common](#module-core-common) |
 | [core/common/security](#module-core-common-security) |
 | [core/context_engine](#module-core-context_engine) |
 | [core/controller](#module-core-controller) |
@@ -479,6 +480,14 @@ generated: true
 |---|---|---|---|---|
 | [F_20261105_1405_otel-decorator-llm-telemetry](features/F_20261105_1405_otel-decorator-llm-telemetry.md) | F | 装饰器 llm span 遥测纯新增（弃外保内） | yidaaichixia | 无独立 D：方案在遥测重构评审讨论与 GitCode PR 线程（!3570/!3571 撤回后重做为纯新增线）中确认，无独立 D 文档。 |
 
+<a id="module-core-common"></a>
+
+## core/common
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261208_1345_responses-four-abilities](features/F_20261208_1345_responses-four-abilities.md) | F | Responses phase 3: reasoning back, tools mid-task, tool images and files, stream updates | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
+
 <a id="module-core-common-security"></a>
 
 ## core/common/security
@@ -495,6 +504,7 @@ generated: true
 |---|---|---|---|---|
 | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) | D | Native Responses API support in agent-core (issue 2898) | AlbertYulius | — |
 | [F_20261208_1130_responses-shared-building-blocks](features/F_20261208_1130_responses-shared-building-blocks.md) | F | Responses phase 2: complete streams, saved reply items and provider settings | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
+| [F_20261208_1345_responses-four-abilities](features/F_20261208_1345_responses-four-abilities.md) | F | Responses phase 3: reasoning back, tools mid-task, tool images and files, stream updates | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 | [B_20261103_1050_grandocean-review-feedback](bugfix/core_runtime/B_20261103_1050_grandocean-review-feedback.md) | B | grandocean 七项检视意见的兼容性修复 | alan_cheng | 无独立 D：用户明确要求按已有七条检视意见直接开发并补测试，无独立设计文档。 |
 | [B_20261104_2030_cancellation-cause-lifecycle](bugfix/core_runtime/B_20261104_2030_cancellation-cause-lifecycle.md) | B | 压缩取消一律误报 failed 及标记生命周期残留窗口缺陷 | CharlesWang2030 | 无独立 D：c4e52b7c 引入 cancellation cause 注册表属于常规缺陷修复，未归档独立设计；本次为对该提交检视发现的标记生命周期缺陷的后续修复，沿用注册表现有契约（TTL、非消费式 resolve、前缀继承）。 |
 | [B_20261111_2314_clear-messages-window-truncation](bugfix/core_runtime/B_20261111_2314_clear-messages-window-truncation.md) | B | clear_messages 因窗口截断无法清空底层缓冲导致旧消息重回模型上下文 | CharlesWang2030 | 无独立 D：契约违背的常规缺陷修复，未归档独立设计；清空语义以 context_engine/base.py 抽象方法 docstring 为唯一契约依据，修复方向为使实现回归既有契约，无新增契约或方案取舍。 |
@@ -521,6 +531,7 @@ generated: true
 | [F_20261112_1120_goal-assessment-isolation](features/F_20261112_1120_goal-assessment-isolation.md) | F | Goal 评估调用的观测隔离实施 | alan_cheng | [D-20261112-1120-goal-assessment-isolation](designs/active/D-20261112-1120-goal-assessment-isolation/design.md) |
 | [F_20261202_2259_responses-separate-connector](features/F_20261202_2259_responses-separate-connector.md) | F | Responses phase 1: a separate ResponsesModelClient | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 | [F_20261208_1130_responses-shared-building-blocks](features/F_20261208_1130_responses-shared-building-blocks.md) | F | Responses phase 2: complete streams, saved reply items and provider settings | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
+| [F_20261208_1345_responses-four-abilities](features/F_20261208_1345_responses-four-abilities.md) | F | Responses phase 3: reasoning back, tools mid-task, tool images and files, stream updates | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 | [B_20261105_1628_llm-usage-model-name-response-first](bugfix/core_runtime/B_20261105_1628_llm-usage-model-name-response-first.md) | B | LLM usage.model_name 改为响应体 model 优先 | yidaaichixia | 无独立 D：语义纠错类修复；依据 GenAI 语义约定对 gen_ai.response.model 的定义（生成响应的模型名）与同文件 response_model 既有响应体优先取法，无独立方案取舍需要设计文档。 |
 | [B_20261110_2112_anthropic-disabled-thinking-fallback](bugfix/core_runtime/B_20261110_2112_anthropic-disabled-thinking-fallback.md) | B | Anthropic Messages 支持图谱关闭思考失败后的回退 | lin-xiaoyu | 无独立 D：补齐已有请求级关闭思考回退在 Anthropic 非流式调用中的接入。 |
 | [B_20261116_1636_glm53-flash-reasoning-levels](bugfix/core_runtime/B_20261116_1636_glm53-flash-reasoning-levels.md) | B | GLM-5.3-Flash 推理强度与禁用编码修复 | lizhiyuan | 无独立 D：用户已确认继续采用端点/模型族静态能力表；本次仅补齐既有 Zhipu 配置的一个模型族，无独立设计。 |
@@ -544,6 +555,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261204_1150_tool-call-timeout](features/F_20261204_1150_tool-call-timeout.md) | F | 显式工具超时与父子 agent 配置继承 | lizhiyuan | 无独立 D：依据用户桌面 design.md 第二部分与本会话确认的增量要求实施；未新建仓内设计文档。 |
+| [F_20261208_1345_responses-four-abilities](features/F_20261208_1345_responses-four-abilities.md) | F | Responses phase 3: reasoning back, tools mid-task, tool images and files, stream updates | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 | [B_20261127_1146_browser-screenshots-reach-model](bugfix/harness/B_20261127_1146_browser-screenshots-reach-model.md) | B | Browser screenshots never reached vision models | AlbertYulius | 无独立 D：No design covers this fix. The bug was found while planning the Responses API work (issue |
 | [B_20261203_1653_empty-text-provider-boundary](bugfix/core_runtime/B_20261203_1653_empty-text-provider-boundary.md) | B | 模型请求空文本过滤与工具空结果语义保护 | zmingh | 无独立 D：修复已有消息内容与工具结果契约，无独立设计。 |
 
@@ -582,6 +594,7 @@ generated: true
 | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) | D | Native Responses API support in agent-core (issue 2898) | AlbertYulius | — |
 | [F_20261124_1707_checkpoint-step-resume-develop](features/F_20261124_1707_checkpoint-step-resume-develop.md) | F | 单 Agent 按 Step 断点续跑移植到 develop | n993577028 | 无独立 D：core 侧正式落地的方案先在 dev-stable 实现并评审（agent-core |
 | [F_20261208_1130_responses-shared-building-blocks](features/F_20261208_1130_responses-shared-building-blocks.md) | F | Responses phase 2: complete streams, saved reply items and provider settings | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
+| [F_20261208_1345_responses-four-abilities](features/F_20261208_1345_responses-four-abilities.md) | F | Responses phase 3: reasoning back, tools mid-task, tool images and files, stream updates | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 | [B_20261103_1050_grandocean-review-feedback](bugfix/core_runtime/B_20261103_1050_grandocean-review-feedback.md) | B | grandocean 七项检视意见的兼容性修复 | alan_cheng | 无独立 D：用户明确要求按已有七条检视意见直接开发并补测试，无独立设计文档。 |
 | [S_01_runtime-data-compatibility](specs/core_runtime/S_01_runtime-data-compatibility.md) | S | 运行时身份、持久化与流式结束兼容规约 | alan_cheng | — |
 | [S_02_session-step-checkpoints](specs/core_runtime/S_02_session-step-checkpoints.md) | S | S_02 单 Agent 按 Step 断点续跑 | n993577028 | — |
@@ -615,6 +628,7 @@ generated: true
 | [F_20261202_2259_responses-separate-connector](features/F_20261202_2259_responses-separate-connector.md) | F | Responses phase 1: a separate ResponsesModelClient | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 | [F_20261204_1150_tool-call-timeout](features/F_20261204_1150_tool-call-timeout.md) | F | 显式工具超时与父子 agent 配置继承 | lizhiyuan | 无独立 D：依据用户桌面 design.md 第二部分与本会话确认的增量要求实施；未新建仓内设计文档。 |
 | [F_20261208_1130_responses-shared-building-blocks](features/F_20261208_1130_responses-shared-building-blocks.md) | F | Responses phase 2: complete streams, saved reply items and provider settings | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
+| [F_20261208_1345_responses-four-abilities](features/F_20261208_1345_responses-four-abilities.md) | F | Responses phase 3: reasoning back, tools mid-task, tool images and files, stream updates | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 | [B_20261117_1727_anthropic-output-limit-errors](bugfix/openjiuwen/core/B_20261117_1727_anthropic-output-limit-errors.md) | B | 模型输出上限截断可见错误修复 | lizhiyuan | 无独立 D：用户在本轮会话确认的 Anthropic 输出上限错误处理范围，未形成独立设计文档。 |
 | [B_20261127_1146_browser-screenshots-reach-model](bugfix/harness/B_20261127_1146_browser-screenshots-reach-model.md) | B | Browser screenshots never reached vision models | AlbertYulius | 无独立 D：No design covers this fix. The bug was found while planning the Responses API work (issue |
 | [B_20261127_1737_traced-tool-timeout](bugfix/core_runtime/B_20261127_1737_traced-tool-timeout.md) | B | 调用追踪导致 Bash 自定义超时失效 | MengHan18 | 无独立 D：修复已有工具调用预算契约，无新增 API 或独立设计。 |
@@ -688,6 +702,7 @@ generated: true
 | [F_20261123_1139_trajectory-sequence-store](features/F_20261123_1139_trajectory-sequence-store.md) | F | 演进轨迹消息序列共享 | zhangzhongteng | 无独立 D：依据用户在本次任务中提供并要求执行的方案，无独立 D 文件。 |
 | [F_20261123_1804_observability-export-gate](features/F_20261123_1804_observability-export-gate.md) | F | 采集需求与导出需求拆分：observability 导出闸门 | hh0205 | 无独立 D：落实 GitCode jiuwenswarm issue 4327 第 3 条（trajectory_ui 不能影响 observability 功能）的 Core 侧能力，无独立 D 文档。 |
 | [F_20261208_1130_responses-shared-building-blocks](features/F_20261208_1130_responses-shared-building-blocks.md) | F | Responses phase 2: complete streams, saved reply items and provider settings | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
+| [F_20261208_1345_responses-four-abilities](features/F_20261208_1345_responses-four-abilities.md) | F | Responses phase 3: reasoning back, tools mid-task, tool images and files, stream updates | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 | [B_20261102_1120_avatar-child-session-trace-root](bugfix/agent_teams/B_20261102_1120_avatar-child-session-trace-root.md) | B | Swarmflow avatar child session 找不到 Team 轨迹 root | wangcan103 | 无独立 D：普通缺陷修复；沿用 S_18 的 session 隔离契约，无独立设计 |
 
 <a id="module-extensions-tracer_otel"></a>
@@ -748,6 +763,7 @@ generated: true
 | [F_20261112_1120_goal-assessment-isolation](features/F_20261112_1120_goal-assessment-isolation.md) | F | Goal 评估调用的观测隔离实施 | alan_cheng | [D-20261112-1120-goal-assessment-isolation](designs/active/D-20261112-1120-goal-assessment-isolation/design.md) |
 | [F_20261126_1111_minimal-read-file](features/F_20261126_1111_minimal-read-file.md) | F | Minimal 复用 read_file 的分页与图片修复 | MengHan18 | 无独立 D：依据跨仓 docs_design/F-极简模式开发/02_方案/01_JiuwenSwarm极简模式方案.md v2，未另分配仓内 D 编号。 |
 | [F_20261204_1150_tool-call-timeout](features/F_20261204_1150_tool-call-timeout.md) | F | 显式工具超时与父子 agent 配置继承 | lizhiyuan | 无独立 D：依据用户桌面 design.md 第二部分与本会话确认的增量要求实施；未新建仓内设计文档。 |
+| [F_20261208_1345_responses-four-abilities](features/F_20261208_1345_responses-four-abilities.md) | F | Responses phase 3: reasoning back, tools mid-task, tool images and files, stream updates | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 | [F_20_react-iteration-limit](features/harness/F_20_react-iteration-limit.md) | F | F_20 ReAct 迭代耗尽后的结构化结果 | openJiuwen-bot | 待核实 |
 | [F_21_browser-decision-observation-handoff](features/harness/F_21_browser-decision-observation-handoff.md) | F | Browser decision observation and local handoff | 待确认 | 待核实 |
 | [F_21_cua-desktop-subagent](features/harness/F_21_cua-desktop-subagent.md) | F | cua_agent desktop subagent | kwangyyinc | 待核实 |
@@ -820,6 +836,7 @@ generated: true
 | [F-20261118-1150-team-document-memory](features/F_20261118_1150_team-document-memory.md) | F | Team 接入 Jiuwen 文档记忆 | Wang Tao | 无独立 D：依据 D-20261113-2017-jiuwen-memory-team-upgrade 及已确认的跨仓 Team 方案。 |
 | [F_20261124_1707_checkpoint-step-resume-develop](features/F_20261124_1707_checkpoint-step-resume-develop.md) | F | 单 Agent 按 Step 断点续跑移植到 develop | n993577028 | 无独立 D：core 侧正式落地的方案先在 dev-stable 实现并评审（agent-core |
 | [F_20261208_1130_responses-shared-building-blocks](features/F_20261208_1130_responses-shared-building-blocks.md) | F | Responses phase 2: complete streams, saved reply items and provider settings | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
+| [F_20261208_1345_responses-four-abilities](features/F_20261208_1345_responses-four-abilities.md) | F | Responses phase 3: reasoning back, tools mid-task, tool images and files, stream updates | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 | [B_20261127_1146_browser-screenshots-reach-model](bugfix/harness/B_20261127_1146_browser-screenshots-reach-model.md) | B | Browser screenshots never reached vision models | AlbertYulius | 无独立 D：No design covers this fix. The bug was found while planning the Responses API work (issue |
 | [B_20261201_1604_progressive-tool-rejection-state](bugfix/openjiuwen/harness/rails/B_20261201_1604_progressive-tool-rejection-state.md) | B | 渐进式工具拒绝结果显式报告失败 | ToNy_St4rk | 无独立 D：依据 jiuwenswarm Issue 7320 修复既有拒绝结果契约，无独立设计。 |
 | [S_02_session-step-checkpoints](specs/core_runtime/S_02_session-step-checkpoints.md) | S | S_02 单 Agent 按 Step 断点续跑 | n993577028 | — |
@@ -875,6 +892,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261029_1852_optional-handoff-and-resume](features/F_20261029_1852_optional-handoff-and-resume.md) | F | Optional browser handoff recovery and invocation-exit lifecycle | ShowHsiang | 无独立 D：Implements the approved consolidated multiversion report section 22 using existing browser contracts. |
+| [F_20261208_1345_responses-four-abilities](features/F_20261208_1345_responses-four-abilities.md) | F | Responses phase 3: reasoning back, tools mid-task, tool images and files, stream updates | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 | [B_20261102_1733_browser-pr-contract-review](bugfix/harness/B_20261102_1733_browser-pr-contract-review.md) | B | Browser PR budget and exception contract corrections | ShowHsiang | 无独立 D：Local corrections to the existing explicit-budget and fact-retention contracts; no new architecture or feature. |
 | [B_20261127_1146_browser-screenshots-reach-model](bugfix/harness/B_20261127_1146_browser-screenshots-reach-model.md) | B | Browser screenshots never reached vision models | AlbertYulius | 无独立 D：No design covers this fix. The bug was found while planning the Responses API work (issue |
 
@@ -892,6 +910,7 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
+| [F_20261208_1345_responses-four-abilities](features/F_20261208_1345_responses-four-abilities.md) | F | Responses phase 3: reasoning back, tools mid-task, tool images and files, stream updates | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 | [B_20261207_1419_windows-rg-invocation](bugfix/harness/B_20261207_1419_windows-rg-invocation.md) | B | Windows 本地 grep 的 PowerShell 调用和错误识别 | NickFuryXXX | 无独立 D：修复现有 GrepTool 本地 Windows 路径和错误呈现。 |
 
 <a id="module-harness-tools-browser_move"></a>
@@ -901,6 +920,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261029_1852_optional-handoff-and-resume](features/F_20261029_1852_optional-handoff-and-resume.md) | F | Optional browser handoff recovery and invocation-exit lifecycle | ShowHsiang | 无独立 D：Implements the approved consolidated multiversion report section 22 using existing browser contracts. |
+| [F_20261208_1345_responses-four-abilities](features/F_20261208_1345_responses-four-abilities.md) | F | Responses phase 3: reasoning back, tools mid-task, tool images and files, stream updates | AlbertYulius | [D-20261127-1102-responses-native-support](designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 | [B_20261127_1146_browser-screenshots-reach-model](bugfix/harness/B_20261127_1146_browser-screenshots-reach-model.md) | B | Browser screenshots never reached vision models | AlbertYulius | 无独立 D：No design covers this fix. The bug was found while planning the Responses API work (issue |
 
 <a id="module-harness-tools-browser_move-decision"></a>

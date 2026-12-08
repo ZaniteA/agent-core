@@ -24,6 +24,7 @@ generated: true
 | [agent_teams/security](#module-agent_teams-security) |
 | [core.runner.resources_manager](#module-core-runner-resources_manager) |
 | [core.session.tracer](#module-core-session-tracer) |
+| [core/common](#module-core-common) |
 | [core/context_engine](#module-core-context_engine) |
 | [core/foundation/llm](#module-core-foundation-llm) |
 | [core/foundation/tool](#module-core-foundation-tool) |
@@ -45,6 +46,7 @@ generated: true
 | [harness/rails/skills](#module-harness-rails-skills) |
 | [harness/security](#module-harness-security) |
 | [harness/subagents](#module-harness-subagents) |
+| [harness/tools](#module-harness-tools) |
 | [harness/tools/browser_move](#module-harness-tools-browser_move) |
 | [harness/tools/shell/bash](#module-harness-tools-shell-bash) |
 | [harness_providers](#module-harness_providers) |
@@ -293,6 +295,14 @@ generated: true
 |---|---|---|---|---|
 | [F_20261105_1405_otel-decorator-llm-telemetry](F_20261105_1405_otel-decorator-llm-telemetry.md) | F | 装饰器 llm span 遥测纯新增（弃外保内） | yidaaichixia | 无独立 D：方案在遥测重构评审讨论与 GitCode PR 线程（!3570/!3571 撤回后重做为纯新增线）中确认，无独立 D 文档。 |
 
+<a id="module-core-common"></a>
+
+## core/common
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261208_1345_responses-four-abilities](F_20261208_1345_responses-four-abilities.md) | F | Responses phase 3: reasoning back, tools mid-task, tool images and files, stream updates | AlbertYulius | [D-20261127-1102-responses-native-support](../designs/proposals/D-20261127-1102-responses-native-support/design.md) |
+
 <a id="module-core-context_engine"></a>
 
 ## core/context_engine
@@ -300,6 +310,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261208_1130_responses-shared-building-blocks](F_20261208_1130_responses-shared-building-blocks.md) | F | Responses phase 2: complete streams, saved reply items and provider settings | AlbertYulius | [D-20261127-1102-responses-native-support](../designs/proposals/D-20261127-1102-responses-native-support/design.md) |
+| [F_20261208_1345_responses-four-abilities](F_20261208_1345_responses-four-abilities.md) | F | Responses phase 3: reasoning back, tools mid-task, tool images and files, stream updates | AlbertYulius | [D-20261127-1102-responses-native-support](../designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 
 <a id="module-core-foundation-llm"></a>
 
@@ -311,6 +322,7 @@ generated: true
 | [F_20261112_1120_goal-assessment-isolation](F_20261112_1120_goal-assessment-isolation.md) | F | Goal 评估调用的观测隔离实施 | alan_cheng | [D-20261112-1120-goal-assessment-isolation](../designs/active/D-20261112-1120-goal-assessment-isolation/design.md) |
 | [F_20261202_2259_responses-separate-connector](F_20261202_2259_responses-separate-connector.md) | F | Responses phase 1: a separate ResponsesModelClient | AlbertYulius | [D-20261127-1102-responses-native-support](../designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 | [F_20261208_1130_responses-shared-building-blocks](F_20261208_1130_responses-shared-building-blocks.md) | F | Responses phase 2: complete streams, saved reply items and provider settings | AlbertYulius | [D-20261127-1102-responses-native-support](../designs/proposals/D-20261127-1102-responses-native-support/design.md) |
+| [F_20261208_1345_responses-four-abilities](F_20261208_1345_responses-four-abilities.md) | F | Responses phase 3: reasoning back, tools mid-task, tool images and files, stream updates | AlbertYulius | [D-20261127-1102-responses-native-support](../designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 
 <a id="module-core-foundation-tool"></a>
 
@@ -319,6 +331,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261204_1150_tool-call-timeout](F_20261204_1150_tool-call-timeout.md) | F | 显式工具超时与父子 agent 配置继承 | lizhiyuan | 无独立 D：依据用户桌面 design.md 第二部分与本会话确认的增量要求实施；未新建仓内设计文档。 |
+| [F_20261208_1345_responses-four-abilities](F_20261208_1345_responses-four-abilities.md) | F | Responses phase 3: reasoning back, tools mid-task, tool images and files, stream updates | AlbertYulius | [D-20261127-1102-responses-native-support](../designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 
 <a id="module-core-foundation-tool-mcp"></a>
 
@@ -336,6 +349,7 @@ generated: true
 |---|---|---|---|---|
 | [F_20261124_1707_checkpoint-step-resume-develop](F_20261124_1707_checkpoint-step-resume-develop.md) | F | 单 Agent 按 Step 断点续跑移植到 develop | n993577028 | 无独立 D：core 侧正式落地的方案先在 dev-stable 实现并评审（agent-core |
 | [F_20261208_1130_responses-shared-building-blocks](F_20261208_1130_responses-shared-building-blocks.md) | F | Responses phase 2: complete streams, saved reply items and provider settings | AlbertYulius | [D-20261127-1102-responses-native-support](../designs/proposals/D-20261127-1102-responses-native-support/design.md) |
+| [F_20261208_1345_responses-four-abilities](F_20261208_1345_responses-four-abilities.md) | F | Responses phase 3: reasoning back, tools mid-task, tool images and files, stream updates | AlbertYulius | [D-20261127-1102-responses-native-support](../designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 
 <a id="module-core-session-checkpointer"></a>
 
@@ -354,6 +368,7 @@ generated: true
 | [F_20261202_2259_responses-separate-connector](F_20261202_2259_responses-separate-connector.md) | F | Responses phase 1: a separate ResponsesModelClient | AlbertYulius | [D-20261127-1102-responses-native-support](../designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 | [F_20261204_1150_tool-call-timeout](F_20261204_1150_tool-call-timeout.md) | F | 显式工具超时与父子 agent 配置继承 | lizhiyuan | 无独立 D：依据用户桌面 design.md 第二部分与本会话确认的增量要求实施；未新建仓内设计文档。 |
 | [F_20261208_1130_responses-shared-building-blocks](F_20261208_1130_responses-shared-building-blocks.md) | F | Responses phase 2: complete streams, saved reply items and provider settings | AlbertYulius | [D-20261127-1102-responses-native-support](../designs/proposals/D-20261127-1102-responses-native-support/design.md) |
+| [F_20261208_1345_responses-four-abilities](F_20261208_1345_responses-four-abilities.md) | F | Responses phase 3: reasoning back, tools mid-task, tool images and files, stream updates | AlbertYulius | [D-20261127-1102-responses-native-support](../designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 
 <a id="module-core-single_agent-agents"></a>
 
@@ -391,6 +406,7 @@ generated: true
 | [F_20261123_1139_trajectory-sequence-store](F_20261123_1139_trajectory-sequence-store.md) | F | 演进轨迹消息序列共享 | zhangzhongteng | 无独立 D：依据用户在本次任务中提供并要求执行的方案，无独立 D 文件。 |
 | [F_20261123_1804_observability-export-gate](F_20261123_1804_observability-export-gate.md) | F | 采集需求与导出需求拆分：observability 导出闸门 | hh0205 | 无独立 D：落实 GitCode jiuwenswarm issue 4327 第 3 条（trajectory_ui 不能影响 observability 功能）的 Core 侧能力，无独立 D 文档。 |
 | [F_20261208_1130_responses-shared-building-blocks](F_20261208_1130_responses-shared-building-blocks.md) | F | Responses phase 2: complete streams, saved reply items and provider settings | AlbertYulius | [D-20261127-1102-responses-native-support](../designs/proposals/D-20261127-1102-responses-native-support/design.md) |
+| [F_20261208_1345_responses-four-abilities](F_20261208_1345_responses-four-abilities.md) | F | Responses phase 3: reasoning back, tools mid-task, tool images and files, stream updates | AlbertYulius | [D-20261127-1102-responses-native-support](../designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 
 <a id="module-extensions-tracer_otel"></a>
 
@@ -443,6 +459,7 @@ generated: true
 | [F_20261112_1120_goal-assessment-isolation](F_20261112_1120_goal-assessment-isolation.md) | F | Goal 评估调用的观测隔离实施 | alan_cheng | [D-20261112-1120-goal-assessment-isolation](../designs/active/D-20261112-1120-goal-assessment-isolation/design.md) |
 | [F_20261126_1111_minimal-read-file](F_20261126_1111_minimal-read-file.md) | F | Minimal 复用 read_file 的分页与图片修复 | MengHan18 | 无独立 D：依据跨仓 docs_design/F-极简模式开发/02_方案/01_JiuwenSwarm极简模式方案.md v2，未另分配仓内 D 编号。 |
 | [F_20261204_1150_tool-call-timeout](F_20261204_1150_tool-call-timeout.md) | F | 显式工具超时与父子 agent 配置继承 | lizhiyuan | 无独立 D：依据用户桌面 design.md 第二部分与本会话确认的增量要求实施；未新建仓内设计文档。 |
+| [F_20261208_1345_responses-four-abilities](F_20261208_1345_responses-four-abilities.md) | F | Responses phase 3: reasoning back, tools mid-task, tool images and files, stream updates | AlbertYulius | [D-20261127-1102-responses-native-support](../designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 | [F_20_react-iteration-limit](harness/F_20_react-iteration-limit.md) | F | F_20 ReAct 迭代耗尽后的结构化结果 | openJiuwen-bot | 待核实 |
 | [F_21_browser-decision-observation-handoff](harness/F_21_browser-decision-observation-handoff.md) | F | Browser decision observation and local handoff | 待确认 | 待核实 |
 | [F_21_cua-desktop-subagent](harness/F_21_cua-desktop-subagent.md) | F | cua_agent desktop subagent | kwangyyinc | 待核实 |
@@ -488,6 +505,7 @@ generated: true
 | [F-20261118-1150-team-document-memory](F_20261118_1150_team-document-memory.md) | F | Team 接入 Jiuwen 文档记忆 | Wang Tao | 无独立 D：依据 D-20261113-2017-jiuwen-memory-team-upgrade 及已确认的跨仓 Team 方案。 |
 | [F_20261124_1707_checkpoint-step-resume-develop](F_20261124_1707_checkpoint-step-resume-develop.md) | F | 单 Agent 按 Step 断点续跑移植到 develop | n993577028 | 无独立 D：core 侧正式落地的方案先在 dev-stable 实现并评审（agent-core |
 | [F_20261208_1130_responses-shared-building-blocks](F_20261208_1130_responses-shared-building-blocks.md) | F | Responses phase 2: complete streams, saved reply items and provider settings | AlbertYulius | [D-20261127-1102-responses-native-support](../designs/proposals/D-20261127-1102-responses-native-support/design.md) |
+| [F_20261208_1345_responses-four-abilities](F_20261208_1345_responses-four-abilities.md) | F | Responses phase 3: reasoning back, tools mid-task, tool images and files, stream updates | AlbertYulius | [D-20261127-1102-responses-native-support](../designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 
 <a id="module-harness-rails-evolution"></a>
 
@@ -531,6 +549,15 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261029_1852_optional-handoff-and-resume](F_20261029_1852_optional-handoff-and-resume.md) | F | Optional browser handoff recovery and invocation-exit lifecycle | ShowHsiang | 无独立 D：Implements the approved consolidated multiversion report section 22 using existing browser contracts. |
+| [F_20261208_1345_responses-four-abilities](F_20261208_1345_responses-four-abilities.md) | F | Responses phase 3: reasoning back, tools mid-task, tool images and files, stream updates | AlbertYulius | [D-20261127-1102-responses-native-support](../designs/proposals/D-20261127-1102-responses-native-support/design.md) |
+
+<a id="module-harness-tools"></a>
+
+## harness/tools
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261208_1345_responses-four-abilities](F_20261208_1345_responses-four-abilities.md) | F | Responses phase 3: reasoning back, tools mid-task, tool images and files, stream updates | AlbertYulius | [D-20261127-1102-responses-native-support](../designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 
 <a id="module-harness-tools-browser_move"></a>
 
@@ -539,6 +566,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261029_1852_optional-handoff-and-resume](F_20261029_1852_optional-handoff-and-resume.md) | F | Optional browser handoff recovery and invocation-exit lifecycle | ShowHsiang | 无独立 D：Implements the approved consolidated multiversion report section 22 using existing browser contracts. |
+| [F_20261208_1345_responses-four-abilities](F_20261208_1345_responses-four-abilities.md) | F | Responses phase 3: reasoning back, tools mid-task, tool images and files, stream updates | AlbertYulius | [D-20261127-1102-responses-native-support](../designs/proposals/D-20261127-1102-responses-native-support/design.md) |
 
 <a id="module-harness-tools-shell-bash"></a>
 
