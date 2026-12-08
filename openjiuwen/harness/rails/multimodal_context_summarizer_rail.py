@@ -12,6 +12,7 @@ from openjiuwen.core.single_agent.rail.base import (
     AgentRail,
     ModelCallInputs,
 )
+from openjiuwen.core.foundation.llm.schema.message import OPENJIUWEN_TOOL_ATTACHMENTS_METADATA
 
 ARCHIVED_SCREEN_PLACEHOLDER = (
     "Screenshot from an earlier step is no longer attached to save context. "
@@ -41,6 +42,38 @@ def _replace_archived_screenshot_images(msg) -> None:
     msg.content = next_content
 
 
+ARCHIVED_ATTACHMENT_PLACEHOLDER = (
+    "A file, audio or video from an earlier step is no longer attached to save context. "
+    "If you need it, rely on what you already inferred from it in prior turns."
+)
+# User-message parts that carry a file, audio or video.
+_ATTACHMENT_PART_TYPES = frozenset({"file", "input_file", "input_audio", "video_url", "input_video"})
+
+
+def _has_attachments(msg) -> bool:
+    """Whether ``msg`` sends a file, audio or video: a user part, or a tool's file kept for Responses mode."""
+    if msg.role == "tool":
+        return bool((getattr(msg, "metadata", None) or {}).get(OPENJIUWEN_TOOL_ATTACHMENTS_METADATA))
+    if msg.role != "user" or not isinstance(msg.content, list):
+        return False
+    return any(isinstance(b, dict) and b.get("type") in _ATTACHMENT_PART_TYPES for b in msg.content)
+
+
+def _archive_attachments(msg) -> None:
+    """Stop sending ``msg``'s files, audio and video; a tool message keeps each file's text or note."""
+    if msg.role == "tool":
+        metadata = dict(msg.metadata)
+        metadata.pop(OPENJIUWEN_TOOL_ATTACHMENTS_METADATA, None)
+        msg.metadata = metadata
+        return
+    next_content: list = []
+    for block in msg.content:
+        if isinstance(block, dict) and block.get("type") in _ATTACHMENT_PART_TYPES:
+            block = {"type": "text", "text": ARCHIVED_ATTACHMENT_PLACEHOLDER}
+        next_content.append(block)
+    msg.content = next_content
+
+
 class MultimodalContextSummarizerRail(AgentRail):
     """Replace image_url on older screenshot user turns with a fixed placeholder."""
 
@@ -62,6 +95,7 @@ class MultimodalContextSummarizerRail(AgentRail):
         if ctx.context is None:
             return
         self._archive_old_screenshot_images(ctx)
+        self._archive_old_attachments(ctx)
 
     def _archive_old_screenshot_images(self, ctx: AgentCallbackContext) -> None:
         all_msgs = ctx.context.get_messages()
@@ -97,3 +131,24 @@ class MultimodalContextSummarizerRail(AgentRail):
                 "[MultimodalContextSummarizerRail] replaced screenshot images in %s older turn(s)",
                 replaced,
             )
+
+    def _archive_old_attachments(self, ctx: AgentCallbackContext) -> None:
+        """Stop sending the files, audio and video of older turns, keeping as many turns as screenshots.
+
+        A tool's file keeps its text or note in the tool message; a user's part becomes a placeholder.
+        """
+        all_msgs = ctx.context.get_messages()
+        indices: list[int] = []
+        for i, msg in enumerate(all_msgs or []):
+            if _has_attachments(msg) and getattr(msg, "name", None) not in self._protected_user_message_names:
+                indices.append(i)
+        if len(indices) <= self._screenshots_to_keep:
+            return
+        old_indices = indices[: -self._screenshots_to_keep] if self._screenshots_to_keep else indices
+        for index in old_indices:
+            _archive_attachments(all_msgs[index])
+        ctx.context.set_messages(all_msgs)
+        logger.info(
+            "[MultimodalContextSummarizerRail] stopped sending files, audio and video in %s older turn(s)",
+            len(old_indices),
+        )
