@@ -1,6 +1,6 @@
 # coding: utf-8
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Tests for the helpers tools use to hand images to the model."""
+"""Tests for the helpers tools use to hand images, files, audio and video to the model."""
 
 from __future__ import annotations
 
@@ -8,8 +8,11 @@ import base64
 
 import pytest
 
-from openjiuwen.core.foundation.tool import make_tool_image, tool_output_with_attachments
+from openjiuwen.core.common.exception.errors import BaseError
+from openjiuwen.core.foundation.tool import make_tool_attachment, make_tool_image, tool_output_with_attachments
+from openjiuwen.core.foundation.tool.attachments import attachment_fallback, tool_result_attachments
 from openjiuwen.core.single_agent.agents.react_agent import ReActAgent
+from tests.unit_tests.fixtures.tiny_pdf import tiny_pdf
 
 # A 1x1 PNG.
 _PNG = base64.b64decode(
@@ -38,3 +41,73 @@ def test_make_tool_image_builds_the_item_the_agent_reads(image):
     assert output.success is True
     assert output.data == {"content": "Chart drawn.", "rows": 12, "multimodal": [item]}
     assert ReActAgent._iter_multimodal_image_items(output) == [item]
+
+
+# The start of a WAV file and of an MP4 file: enough to recognise each.
+_WAV = b"RIFF\x24\x00\x00\x00WAVEfmt " + bytes(20)
+_MP4 = b"\x00\x00\x00\x18ftypmp42" + bytes(20)
+
+
+def test_make_tool_attachment_builds_file_audio_and_video_items():
+    pdf = tiny_pdf("The code is K7-QX2")
+    report = make_tool_attachment(pdf, source="reports", source_path="/data/q3.pdf")
+    clip = make_tool_attachment(base64.b64encode(_WAV).decode(), source="mcp", source_path="say")
+    video = make_tool_attachment("data:video/mp4;base64," + base64.b64encode(_MP4).decode(), filename="demo.mp4")
+    picture = make_tool_attachment(_PNG, source="chart", source_path="sales.png")
+    output = tool_output_with_attachments("Done.", [report, clip, video, picture])
+
+    assert report == {
+        "type": "file",
+        "source": "reports",
+        "source_path": "/data/q3.pdf",
+        "mime_type": "application/pdf",
+        "filename": "q3.pdf",
+        "data_url": "data:application/pdf;base64," + base64.b64encode(pdf).decode(),
+        "text": "## Page 1\nThe code is K7-QX2",
+    }
+    assert (clip["type"], clip["mime_type"], clip["filename"]) == ("audio", "audio/wav", "say.wav")
+    assert (video["type"], video["mime_type"], video["filename"]) == ("video", "video/mp4", "demo.mp4")
+    assert picture == make_tool_image(_PNG, source="chart", source_path="sales.png")
+    assert output.data["multimodal"] == [report, clip, video, picture]
+    assert tool_result_attachments(output) == [report, clip, video]
+    assert ReActAgent._iter_multimodal_image_items(output) == [picture]
+
+
+@pytest.mark.parametrize(
+    ("item", "fallback"),
+    [
+        pytest.param(
+            {"type": "file", "filename": "q3.pdf", "mime_type": "application/pdf", "text": "## Page 1\nK7"},
+            "[File q3.pdf (application/pdf) shown as its text: this model can't take files here.]\n## Page 1\nK7",
+            id="pdf_with_text",
+        ),
+        pytest.param(
+            {"type": "file", "filename": "scan.pdf", "mime_type": "application/pdf"},
+            "[File scan.pdf (application/pdf) not attached: this model can't take files here, "
+            "and it has no text to show.]",
+            id="file_without_text",
+        ),
+        pytest.param(
+            {"type": "audio", "filename": "say.wav", "mime_type": "audio/wav"},
+            "[Audio say.wav (audio/wav) not attached: this model can't take audio here.]",
+            id="audio",
+        ),
+        pytest.param(
+            {"type": "video", "filename": "demo.mp4", "mime_type": "video/mp4"},
+            "[Video demo.mp4 (video/mp4) not attached: this model can't take video here.]",
+            id="video",
+        ),
+    ],
+)
+def test_attachments_the_model_cant_take_become_their_text_or_a_note(item, fallback):
+    assert attachment_fallback(item) == fallback
+
+
+@pytest.mark.parametrize(
+    "data",
+    [b"plain bytes", "https://example.com/a.pdf", "@@not base64@@"],
+    ids=["unknown_type", "url", "bad_base64"],
+)
+def test_unusable_attachments_are_refused(data):
+    with pytest.raises(BaseError):
+        make_tool_attachment(data)
