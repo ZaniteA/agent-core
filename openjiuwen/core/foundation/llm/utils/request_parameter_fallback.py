@@ -72,6 +72,17 @@ _DEFAULT_TEMPERATURE_ONLY = re.compile(
 )
 
 
+_MAX_TOOL_IMAGE_LAYOUT_CACHE_ENTRIES = 128
+# A refusal of the list-shaped tool output names the output and its shape ("expected a string") ...
+_TOOL_OUTPUT_FIELD = re.compile(r"function_call_output|(?<![\w])output(?![\w])")
+_TOOL_OUTPUT_SHAPE = re.compile(r"\b(?:string|str|array|list)\b")
+# ... and is not about the image itself, which the other layout can't fix.
+_IMAGE_PROBLEM = re.compile(
+    r"image (?:format|input|size|url|data)|aspect ratio|too large|exceeds|size limit|dimension|pixels?\b"
+)
+_TOOL_OUTPUT_MEDIA_TYPES = frozenset({"input_image", "input_file"})
+
+
 class RequestParameterFallback:
     """Remember provider parameter rejections for one client and API.
 
@@ -81,7 +92,9 @@ class RequestParameterFallback:
     (OpenAI) reject the field while others (e.g. Qwen and DeepSeek via OpenRouter)
     honour it, so it is sent as configured and dropped only after a refusal.
     ``retry_without_temperature`` and ``retry_without_top_p`` do the same for a
-    refused ``temperature`` or ``top_p``.
+    refused ``temperature`` or ``top_p``. With ``retry_tool_images_separately``, a Responses request
+    whose tool outputs carry images, and that the endpoint refuses for that shape, is sent once
+    more with the images in a user message after the outputs; the model is remembered.
     """
 
     def __init__(
@@ -92,18 +105,27 @@ class RequestParameterFallback:
         retry_without_stop: bool = False,
         retry_without_temperature: bool = False,
         retry_without_top_p: bool = False,
+        retry_tool_images_separately: bool = False,
     ) -> None:
         self._provider = provider
         self._api_label = api_label
         self._retry_without_stop = retry_without_stop
         self._retry_without_temperature = retry_without_temperature
         self._retry_without_top_p = retry_without_top_p
+        self._retry_tool_images_separately = retry_tool_images_separately
         self._models_rejecting_disabled_thinking: set[str] = set()
         self._models_rejecting_stop: OrderedDict[str, None] = OrderedDict()
         self._rejected_temperatures: OrderedDict[tuple[str, str], None] = OrderedDict()
         self._rejected_top_p: OrderedDict[tuple[str, str], None] = OrderedDict()
+        self._models_refusing_tool_output_lists: OrderedDict[str, None] = OrderedDict()
 
     def apply_cached(self, params: dict[str, Any]) -> dict[str, Any]:
+        if (
+            self._retry_tool_images_separately
+            and self._model_key(params) in self._models_refusing_tool_output_lists
+            and self._has_tool_output_lists(params)
+        ):
+            params = self._with_tool_images_separate(params)
         if self._retry_without_stop and "stop" in params and self._model_key(params) in self._models_rejecting_stop:
             params = self._without_stop(params)
         if (
@@ -131,7 +153,12 @@ class RequestParameterFallback:
     ) -> Any:
         scoped = is_disabled_thinking_fallback_allowed()
         retry_temperature = scoped or self._retry_without_temperature
-        if not retry_temperature and not self._retry_without_stop and not self._retry_without_top_p:
+        if (
+            not retry_temperature
+            and not self._retry_without_stop
+            and not self._retry_without_top_p
+            and not self._retry_tool_images_separately
+        ):
             return await create(**params)
 
         request_params = self.apply_cached(params)
@@ -139,12 +166,21 @@ class RequestParameterFallback:
         rejected_temperature = None
         rejected_top_p = None
         rejected_stop = False
+        rejected_tool_output_lists = False
         # Each recovery removes the fields it matches, so it can run only once.
         while True:
             try:
                 result = await create(**request_params)
             except Exception as exc:
-                if self._retry_without_stop and "stop" in request_params and self._rejects_stop(exc):
+                if (
+                    self._retry_tool_images_separately
+                    and self._has_tool_output_lists(request_params)
+                    and self._rejects_tool_output_list(exc)
+                ):
+                    request_params = self._with_tool_images_separate(request_params)
+                    rejected_tool_output_lists = True
+                    rejected_option = "images inside tool results"
+                elif self._retry_without_stop and "stop" in request_params and self._rejects_stop(exc):
                     request_params = self._without_stop(request_params)
                     rejected_stop = True
                     rejected_option = "stop"
@@ -177,6 +213,10 @@ class RequestParameterFallback:
                     is_stream=is_stream,
                 )
             else:
+                if rejected_tool_output_lists and model_key:
+                    self._models_refusing_tool_output_lists[model_key] = None
+                    if len(self._models_refusing_tool_output_lists) > _MAX_TOOL_IMAGE_LAYOUT_CACHE_ENTRIES:
+                        self._models_refusing_tool_output_lists.popitem(last=False)
                 if rejected_stop and model_key:
                     self._models_rejecting_stop[model_key] = None
                     if len(self._models_rejecting_stop) > _MAX_STOP_CACHE_ENTRIES:
@@ -190,6 +230,65 @@ class RequestParameterFallback:
                     if len(self._rejected_top_p) > _MAX_TOP_P_CACHE_ENTRIES:
                         self._rejected_top_p.popitem(last=False)
                 return result
+
+    @staticmethod
+    def _has_tool_output_lists(params: Mapping[str, Any]) -> bool:
+        input_items = params.get("input")
+        return isinstance(input_items, list) and any(
+            isinstance(item, Mapping)
+            and item.get("type") == "function_call_output"
+            and isinstance(item.get("output"), list)
+            for item in input_items
+        )
+
+    @staticmethod
+    def _with_tool_images_separate(params: Mapping[str, Any]) -> dict[str, Any]:
+        """Turn every list-shaped tool output back into text, with its images in a user message after the outputs.
+
+        In a list output the tool's text comes first, then each image after its label (see
+        ``responses_tool_images``). The images and labels of a run of outputs go, in order, into one
+        user message after the run, as ReActAgent's own picture message does.
+        """
+        converted: list[Any] = []
+        moved: list[Any] = []
+        for item in params.get("input") or []:
+            is_output = isinstance(item, Mapping) and item.get("type") == "function_call_output"
+            if is_output and isinstance(item.get("output"), list):
+                parts = [part for part in item["output"] if isinstance(part, Mapping)]
+                first_media = next(
+                    (index for index, part in enumerate(parts) if part.get("type") in _TOOL_OUTPUT_MEDIA_TYPES),
+                    len(parts),
+                )
+                if 0 < first_media < len(parts) and parts[first_media - 1].get("type") == "input_text":
+                    first_media -= 1  # the label of the first image goes with it
+                text = "\n".join(str(part.get("text") or "") for part in parts[:first_media])
+                converted.append({**item, "output": text})
+                moved.extend(dict(part) for part in parts[first_media:])
+                continue
+            if moved and not is_output:
+                converted.append({"role": "user", "content": moved})
+                moved = []
+            converted.append(item)
+        if moved:
+            converted.append({"role": "user", "content": moved})
+        cleaned = dict(params)
+        cleaned["input"] = converted
+        return cleaned
+
+    @classmethod
+    def _rejects_tool_output_list(cls, exc: BaseException) -> bool:
+        """Whether ``exc`` refuses the list shape of a tool output, not an image in it.
+
+        An image refused for its format, size or shape fails the same way in the other layout,
+        and OpenRouter's "No endpoints found that support image input" means a text-only model.
+        """
+        status_code = cls._exception_status_code(exc)
+        if status_code is None or not 400 <= status_code < 500 or status_code in _DISABLED_THINKING_NON_RETRY_STATUSES:
+            return False
+        text = cls._exception_text(exc).lower()
+        if _IMAGE_PROBLEM.search(text):
+            return False
+        return bool(_TOOL_OUTPUT_FIELD.search(text) and _TOOL_OUTPUT_SHAPE.search(text))
 
     @staticmethod
     def _without_stop(params: Mapping[str, Any]) -> dict[str, Any]:
