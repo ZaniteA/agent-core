@@ -193,6 +193,7 @@ class _Reply:
     error_message: str = ""
     text: str = ""
     reasoning: str = ""
+    sealed_reasoning: str = ""
     tool_calls: tuple[FakeToolCall, ...] = ()
     fault: Optional[StreamFault] = None
 
@@ -211,15 +212,25 @@ class FakeModelServer:
         *,
         text: str = "",
         reasoning: str = "",
+        sealed_reasoning: str = "",
         tool_calls: tuple[FakeToolCall, ...] | list[FakeToolCall] = (),
         fault: Optional[StreamFault] = None,
     ) -> None:
         """Queue the next answer.
 
         ``reasoning`` goes out as Chat ``reasoning_content`` (the DeepSeek
-        style) or as a Responses reasoning summary.
+        style) or as a Responses reasoning summary. ``sealed_reasoning`` is
+        the Responses reasoning item's ``encrypted_content``, in its done event.
         """
-        self._replies.append(_Reply(text=text, reasoning=reasoning, tool_calls=tuple(tool_calls), fault=fault))
+        self._replies.append(
+            _Reply(
+                text=text,
+                reasoning=reasoning,
+                sealed_reasoning=sealed_reasoning,
+                tool_calls=tuple(tool_calls),
+                fault=fault,
+            )
+        )
 
     def add_error(self, status: int, message: str = "fake provider error") -> None:
         """Queue an HTTP error answer."""
@@ -428,6 +439,7 @@ def _responses_events(reply: _Reply, model: str, number: int) -> list[bytes]:
     if reply.reasoning:
         part = {"type": "summary_text", "text": reply.reasoning}
         item = {"id": f"rs_fake_{number}", "type": "reasoning", "summary": []}
+        sealed = {"encrypted_content": reply.sealed_reasoning} if reply.sealed_reasoning else {}
         add_item(
             item,
             [
@@ -436,7 +448,7 @@ def _responses_events(reply: _Reply, model: str, number: int) -> list[bytes]:
                 {"type": "response.reasoning_summary_text.done", "summary_index": 0, "text": reply.reasoning},
                 {"type": "response.reasoning_summary_part.done", "summary_index": 0, "part": part},
             ],
-            {**item, "summary": [part]},
+            {**item, "summary": [part], **sealed},
         )
     if reply.text:
         part = {"type": "output_text", "text": reply.text, "annotations": []}
