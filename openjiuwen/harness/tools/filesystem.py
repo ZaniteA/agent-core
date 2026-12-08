@@ -26,6 +26,7 @@ from openjiuwen.core.common.exception.codes import StatusCode
 from openjiuwen.core.session import get_current_session
 from openjiuwen.core.common.logging import logger
 from openjiuwen.core.foundation.tool.base import Tool, render_tool_output
+from openjiuwen.core.foundation.tool.pdf_text import pdf_pages_text
 from openjiuwen.core.sys_operation import SysOperation, OperationMode
 from openjiuwen.core.sys_operation.cwd import get_agent_history_root, get_cwd
 from openjiuwen.harness.prompts.tools import ToolCardBuildOptions, build_tool_card
@@ -1075,23 +1076,7 @@ class ReadFileTool(Tool):
                     "Narrow the pages parameter range."
                 )
 
-            budget = _TokenBudget(self.MAX_TOKENS)
-            parts = []
-            extracted_count = 0
-            for page_no in range(start, end + 1):
-                page_text = pdf.pages[page_no - 1].extract_text() or ""
-                page_block = f"## Page {page_no}\n{page_text}".rstrip()
-                page_tokens = self._estimate_tokens(page_block)
-                if extracted_count > 0 and not budget.can_fit(page_tokens):
-                    parts.append(
-                        f"… (truncated — {extracted_count}/{page_count} pages extracted, "
-                        f"{self.MAX_TOKENS}-token budget reached)"
-                    )
-                    break
-                budget.spend(page_tokens)
-                parts.append(page_block)
-                extracted_count += 1
-            return "\n\n".join(parts).strip()
+            return pdf_pages_text(pdf, start, end, max_tokens=self.MAX_TOKENS, estimate_tokens=self._estimate_tokens)
 
     @staticmethod
     def _estimate_base64_tokens(byte_length: int) -> int:
