@@ -133,6 +133,11 @@ def resolve_model_name() -> str:
     return first_non_empty_env("MODEL_NAME") or DEFAULT_MODEL_NAME
 
 
+def resolve_api_mode() -> str | None:
+    """The worker model's ``api_mode`` from ``MODEL_API_MODE``; unset means Chat Completions."""
+    return first_non_empty_env("MODEL_API_MODE") or None
+
+
 def resolve_browser_timeout_s() -> int:
     return resolve_int_env(
         "BROWSER_TIMEOUT_S",
