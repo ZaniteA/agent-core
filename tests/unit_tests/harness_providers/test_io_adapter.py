@@ -33,6 +33,7 @@ from openjiuwen.harness_protocol import (
     OutputEvent,
     OutputKind,
     OutputOperation,
+    ProviderEvent,
     ProviderInteractionRequest,
     ProviderInteractionResponse,
     SendReceipt,
@@ -54,6 +55,7 @@ from openjiuwen.harness_protocol import (
 )
 from openjiuwen.harness_providers.io_adapter import (
     INTERACTIVE_INPUT_KIND,
+    STREAM_RESTART,
     TURN_LIFECYCLE,
     HarnessIOAdapter,
     _response_for,
@@ -388,6 +390,30 @@ async def test_completed_tool_item_keeps_rendered_result_as_a_separate_field() -
         "tool_call_id": "call-1",
         "rendered_result": "/a.py",
     }
+
+
+@pytest.mark.asyncio
+async def test_a_restarted_model_answer_reaches_the_output_as_deepagent_writes_it() -> None:
+    harness = _FakeHarness()
+    adapter = HarnessIOAdapter(harness)
+    await adapter.start(_context())
+    await harness.emit(OutputEvent(output_id="a", kind=OutputKind.TEXT, content="Sun", operation=OutputOperation.DELTA))
+    # Model items and other provider events have no DeepAgent frame: they project to nothing.
+    await harness.emit(ItemLifecycleEvent(kind=ItemEventKind.STARTED, item_type="message"), item_id="msg_1")
+    await harness.emit(ProviderEvent(provider="deepagent", event_type="context.usage", schema_version="1"))
+    await harness.emit(
+        ProviderEvent(
+            provider="deepagent",
+            event_type=STREAM_RESTART,
+            schema_version="1",
+            payload={"reason": "connection_lost", "retry": 1, "result_type": "answer"},
+        )
+    )
+    await adapter.stop()
+    chunks = await _drain(adapter)
+
+    assert [(chunk.type, chunk.index) for chunk in chunks] == [("llm_output", 0), (STREAM_RESTART, 1)]
+    assert chunks[1].payload == {"reason": "connection_lost", "retry": 1, "result_type": "answer"}
 
 
 @pytest.mark.asyncio
