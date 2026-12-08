@@ -130,7 +130,7 @@ The phase 3 leftover about a refused image layout that arrives as a stream error
 
 ## What was built
 
-1. **One mode setting wherever a model is built (the mode-setting change).**
+1. **One mode setting wherever a model is built.**
    - `init_model(..., api_mode=None)` and `ReActAgentConfig.configure_model_client(..., api_mode=None)`. The value goes to `ModelClientConfig.api_mode` and is never sent. Unset means Chat Completions; nothing picks a mode on its own.
    - Four older `model_info` builders (`LLMController`, `IntentDetector`, the legacy controller's `ReasonerUtils`, the legacy ReActAgent) move `api_mode` from the model info's extra fields into the client config. Before, it went out as a stray request field and the client stayed on Chat.
    - CLI: `--api-mode`, then `OPENJIUWEN_API_MODE`, then `apiMode` in `settings.json`. An unknown value is refused, naming all three places. The auto-harness and REPL auto-harness models take the mode too.
@@ -138,7 +138,7 @@ The phase 3 leftover about a refused image layout that arrives as a stream error
    - Prompt attachments stay user messages in Responses mode, as on Anthropic routes, even on DashScope.
    - Wrong addresses: a GLM Chat base (Zhipu, Z.ai and the coding plan's base) in Responses mode is refused when the client is built, and the error names GLM's Responses base. A 404 or 405 from `/responses` adds a hint to check `api_base` or leave `api_mode` unset.
    - A model group with a routing strategy logs one warning per route that asks for Responses, and still calls every route through Chat. A group without a strategy keeps Responses and logs nothing.
-2. **The agent passes updates on, stops an answer partway and retries broken streams (the agent-updates change).**
+2. **The agent passes updates on, stops an answer partway and retries broken streams.**
    - `stream_model_events` and `interrupt_stream_on_steer` on `ReActAgentConfig` and `DeepAgentConfig`, both off. DeepAgent copies them to the inner ReAct agent, on create and on hot reload.
    - With `stream_model_events` on, the agent asks `Model.stream` for updates and writes each as an `llm_stream_event` frame, before the chunk's text or reasoning frames. Update-only chunks are never counted, timed or shown to chunk inspectors.
    - Closing update: when updates started and none closed them, the agent writes its own `stream_interrupted` update with the open item ids. Its reason is the broken stream's own reason, `timeout`, `model_error` or `stream_stopped`.
@@ -147,12 +147,12 @@ The phase 3 leftover about a refused image layout that arrives as a stream error
    - Retry: `ModelAnomalyDetectionRail` retries a `ResponsesStreamInterruptedError` up to `stream_interrupt_max_retries` times (default 2), with its backoff schedule, whatever was shown. Each model call has its own budget. Cancelled streams, context-length errors and "don't retry" markers are not retried. Broken streams no longer use the transient-failure budget (3) before output.
    - `ModelBackupRail`: a cancelled stream switches nothing. A broken stream that another rail already retries keeps the model; the backup takes over once those retries are used up.
    - The CLI drops the partial answer on a restart and prints one dim line: "connection lost, retrying", or "answer interrupted, retrying" for other reasons.
-3. **Tool search offers found tools directly, and code adds tools to one task (the tool-search change).**
+3. **Tool search offers found tools directly, and code adds tools to one task.**
    - `DeepAgentConfig.progressive_tool_discovered_exposure`: `"relay"` (default, as before), `"direct"` or `"auto"`. The spec and manifest inputs take it as `discovered_exposure`.
    - Direct mode: the session's found tools go at the end of the tool list, in the order found, while they are still registered, still hidden and unchanged (same fingerprint). The model calls them by their own name. A direct call runs the same checks as `tool_call` and gets the same refusals. The rules section, the `tool_search` description and its result say so, in English and Chinese. Relay text is unchanged.
    - `"auto"` is direct when the model is in Responses mode and its request plan announces tools added mid-task (OpenAI's own host, the ChatGPT login, Moonshot, unless `announce_tools` is off). It is relay everywhere else. The rail decides at the session's first model call, keeps the result in session state and logs it.
    - `ProgressiveToolRail.activate_tools(session, names)` takes names of hidden tools already on the agent, or `Tool` objects new to it. Activated tools are offered in every mode. A new tool is registered hidden and belongs to its session: other sessions don't see it in the catalog, the search index or the fingerprints, and their direct calls to it are refused as an unknown tool. The rail removes it in `uninit`. A refusal raises `AGENT_TOOL_NOT_FOUND` or `TOOL_CARD_INVALID`.
-4. **Outside apps ask for live model updates (the outside-apps change).**
+4. **Outside apps ask for live model updates.**
    - `HostCapability.MODEL_STREAM_OBSERVATION`, optional. The `native` and `native_v2` harnesses list it.
    - When a host declares it, the harness turns on `stream_model_events`: on the DeepAgent config, so a hot reload keeps it, and on the live inner agent. `native_v2` does this after `agent.start`, which may rebuild the inner agent.
    - Each output item the model writes becomes one `ItemLifecycleEvent` sequence with its own item type. STARTED; for a call, `UPDATED` events with its arguments in batches (at 1 KB, at the next update once the first delta is 200 ms old, or before the item completes); then one COMPLETED with a `status`, and for a call its `call_id`, `name` and whole `arguments`.
