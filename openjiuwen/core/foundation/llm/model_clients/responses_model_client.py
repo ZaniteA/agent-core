@@ -41,7 +41,7 @@ from openjiuwen.core.foundation.llm.utils.responses_transport import (
     OpenAIAccountResponsesTransport,
     SharedResponsesClients,
 )
-from openjiuwen.core.foundation.llm.utils.responses_utils import build_request_body
+from openjiuwen.core.foundation.llm.utils.responses_utils import OpenAIAccountResponsesError, build_request_body
 from openjiuwen.core.foundation.tool import ToolInfo
 from openjiuwen.core.runner.callback import trigger
 from openjiuwen.core.runner.callback.events import LLMCallEvents
@@ -573,6 +573,8 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         """Call the Responses endpoint and yield the reply as it streams.
 
         ``stream_events=True`` (a keyword) adds typed updates to the chunks; it is never sent.
+        When the stream fails after its first event, the failure is reported first, then its
+        update comes, and then the error is raised.
         """
         tracer_record_data = kwargs.pop("tracer_record_data", None)
         request_custom_headers = kwargs.pop("custom_headers", None)
@@ -642,6 +644,10 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
                     yield chunk
         except Exception as exc:
             await self._emit_responses_error(body, messages, tools, exc, is_stream=True)
+            update = exc.stream_update if isinstance(exc, OpenAIAccountResponsesError) else None
+            if update is not None:
+                # Sent once the failure is reported: a caller may stop reading at this update.
+                yield update
             raise self._wrap_model_error(exc, "stream") from exc
 
         if tracer_record_data:

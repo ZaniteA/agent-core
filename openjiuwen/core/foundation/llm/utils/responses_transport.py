@@ -199,7 +199,7 @@ class OpenAIAccountResponsesTransport:
         ``access_token=None`` sends no ``Authorization`` header (see :func:`build_headers`).
         ``reply_origin`` is saved with the reply's items (see :class:`ResponsesStreamParser`).
         ``stream_events=True`` adds typed updates to the chunks (see :class:`ResponsesStreamParser`).
-        A failure after the first event then first sends a chunk with its update, and raises next.
+        The error of a failure after the first event then carries its update in ``stream_update``.
 
         Raises:
             ResponsesStreamInterruptedError: When the stream breaks before its closing
@@ -287,10 +287,8 @@ class OpenAIAccountResponsesTransport:
                         partial=parser.partial_output(),
                     )
             except OpenAIAccountResponsesError as exc:
-                # A caller who asked for typed updates gets the failure as one, before the error.
-                update = parser.failure_chunk(exc)
-                if update is not None:
-                    yield update
+                # For a caller who asked for typed updates; the client sends it once it has reported the error.
+                exc.stream_update = parser.failure_chunk(exc)
                 raise
 
     async def aclose(self) -> None:
