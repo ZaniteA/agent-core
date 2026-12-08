@@ -69,6 +69,11 @@ _TOP_P_FIELD = re.compile(r"(?<![a-z0-9_])top_p(?![a-z0-9_])")
 _MAX_TOP_P_CACHE_ENTRIES = 128
 _MAX_TEMPERATURE_CACHE_ENTRIES = 128
 _MAX_FIELD_CACHE_ENTRIES = 128
+# OpenAI refuses a readable summary until the organisation is verified ("...verified to generate
+# reasoning summaries"), with param "reasoning.summary".
+_REASONING_SUMMARY_PARAM = "reasoning.summary"
+_REASONING_SUMMARY_TEXT = re.compile(r"\breasoning summar(?:y|ies)\b")
+_MAX_REASONING_SUMMARY_CACHE_ENTRIES = 128
 _TEMPERATURE_FIELD = re.compile(r"\btemperature\b")
 _UNSUPPORTED_TEMPERATURE = re.compile(
     r"\b(?:unsupported|unknown|unrecognized) (?:parameter|field)[:\s]+['\"`]?temperature\b"
@@ -96,8 +101,9 @@ class RequestParameterFallback:
     refused ``temperature`` or ``top_p``, and ``retry_without_fields`` for each
     field it names. ``retry_without_disabled_reasoning`` runs the disabled-thinking
     recovery on every request, not only inside the scope, for the Responses clients:
-    it counts only a refusal of ``reasoning.effort: "none"``. Each refusal is
-    remembered only once a retry without the field works.
+    it counts only a refusal of ``reasoning.effort: "none"``. ``retry_without_reasoning_summary``
+    retries a refused ``reasoning.summary`` without it, so the request still gets its answer
+    (with no readable summary). Each refusal is remembered only once a retry without the field works.
     """
 
     def __init__(
@@ -110,6 +116,7 @@ class RequestParameterFallback:
         retry_without_top_p: bool = False,
         retry_without_fields: Iterable[str] = (),
         retry_without_disabled_reasoning: bool = False,
+        retry_without_reasoning_summary: bool = False,
     ) -> None:
         self._provider = provider
         self._api_label = api_label
@@ -118,6 +125,8 @@ class RequestParameterFallback:
         self._retry_without_top_p = retry_without_top_p
         self._retry_fields = {name: self._field_pattern(name) for name in retry_without_fields}
         self._retry_without_disabled_reasoning = retry_without_disabled_reasoning
+        self._retry_without_reasoning_summary = retry_without_reasoning_summary
+        self._models_rejecting_reasoning_summary: OrderedDict[str, None] = OrderedDict()
         self._models_rejecting_disabled_thinking: OrderedDict[str, None] = OrderedDict()
         self._models_rejecting_stop: OrderedDict[str, None] = OrderedDict()
         self._rejected_temperatures: OrderedDict[tuple[str, str], None] = OrderedDict()
@@ -131,6 +140,12 @@ class RequestParameterFallback:
         for name in self._retry_fields:
             if (model_key, name) in self._rejected_fields and self._has_field(params, name):
                 params = self._without_field(params, name)
+        if (
+            self._retry_without_reasoning_summary
+            and model_key in self._models_rejecting_reasoning_summary
+            and self._has_reasoning_summary(params)
+        ):
+            params = self._without_reasoning_summary(params)
         scoped = is_disabled_thinking_fallback_allowed()
         if scoped or self._retry_without_disabled_reasoning:
             if model_key in self._models_rejecting_disabled_thinking and self._has_disabled_thinking_params(params):
@@ -164,6 +179,7 @@ class RequestParameterFallback:
             and not self._retry_without_stop
             and not self._retry_without_top_p
             and not self._retry_fields
+            and not self._retry_without_reasoning_summary
         ):
             return await create(**params)
 
@@ -172,6 +188,7 @@ class RequestParameterFallback:
         # A refused temperature or top_p, with the value sent; remembered once the retry works.
         rejected_sampling: dict[str, Any] = {}
         rejected_stop = False
+        rejected_summary = False
         rejected_fields: list[str] = []
         rejected_disabled_thinking = False
         # Each recovery removes the fields it matches, so it can run only once.
@@ -195,6 +212,14 @@ class RequestParameterFallback:
                     rejected_sampling["top_p"] = self._sent_value(request_params, "top_p")
                     request_params = self._without_field(request_params, "top_p")
                     rejected_option = "top_p"
+                elif (
+                    self._retry_without_reasoning_summary
+                    and self._has_reasoning_summary(request_params)
+                    and self._rejects_reasoning_summary(exc)
+                ):
+                    request_params = self._without_reasoning_summary(request_params)
+                    rejected_summary = True
+                    rejected_option = _REASONING_SUMMARY_PARAM
                 elif (rejected_field := self._refused_retry_field(request_params, exc)) is not None:
                     rejected_fields.append(rejected_field)
                     request_params = self._without_field(request_params, rejected_field)
@@ -239,6 +264,10 @@ class RequestParameterFallback:
                         self._remember(
                             self._models_rejecting_disabled_thinking, model_key, _MAX_DISABLED_THINKING_CACHE_ENTRIES
                         )
+                    if rejected_summary:
+                        self._remember(
+                            self._models_rejecting_reasoning_summary, model_key, _MAX_REASONING_SUMMARY_CACHE_ENTRIES
+                        )
                 return result
 
     @staticmethod
@@ -270,6 +299,29 @@ class RequestParameterFallback:
                 text = text.replace(name, " ")
         refused = [name for name in sent if self._rejects_field(exc, name, self._retry_fields[name], text=text)]
         return max(refused, key=lambda name: _naming_strength(text, name), default=None)
+
+    @staticmethod
+    def _has_reasoning_summary(params: Mapping[str, Any]) -> bool:
+        reasoning = params.get("reasoning")
+        return isinstance(reasoning, Mapping) and "summary" in reasoning
+
+    @staticmethod
+    def _without_reasoning_summary(params: Mapping[str, Any]) -> dict[str, Any]:
+        cleaned = dict(params)
+        cleaned["reasoning"] = {key: value for key, value in params["reasoning"].items() if key != "summary"}
+        return cleaned
+
+    @classmethod
+    def _rejects_reasoning_summary(cls, exc: BaseException) -> bool:
+        """Whether ``exc`` refuses the readable summary: ``param`` names it, or the text speaks of summaries."""
+        if cls._exception_status_code(exc) != 400:
+            return False
+        body = cls._exception_attr(exc, "body")
+        error = body.get("error", body) if isinstance(body, Mapping) else None
+        param = str(error.get("param") or "").strip().lower() if isinstance(error, Mapping) else ""
+        if param:
+            return param == _REASONING_SUMMARY_PARAM
+        return bool(_REASONING_SUMMARY_TEXT.search(cls._exception_text(exc).lower()))
 
     @staticmethod
     def _without_stop(params: Mapping[str, Any]) -> dict[str, Any]:
