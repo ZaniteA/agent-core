@@ -11,6 +11,7 @@ from openjiuwen.core.foundation.llm.call_scope import LlmCallScope
 from openjiuwen.core.foundation.llm.model_clients import create_model_client
 from openjiuwen.core.foundation.llm.schema.message import BaseMessage, AssistantMessage, UserMessage
 from openjiuwen.core.foundation.llm.schema.message_chunk import AssistantMessageChunk
+from openjiuwen.core.foundation.llm.schema.reference_stream import ReferenceStreamContract
 from openjiuwen.core.foundation.tool import ToolInfo
 from openjiuwen.core.foundation.llm.schema.config import LLMApiMode, ModelRequestConfig, ModelClientConfig
 from openjiuwen.core.foundation.llm.output_parsers.output_parser import BaseOutputParser
@@ -137,6 +138,11 @@ class Model:
         """Resolve a stream timeout option from the client config."""
         return getattr(self.model_client_config, name, None) if self.model_client_config is not None else None
 
+    def supports_reference_streaming(self) -> bool:
+        """Whether this client implements the explicit reference-only invoke contract."""
+        capability = getattr(self._client, "supports_reference_streaming", None)
+        return bool(capability()) if callable(capability) else False
+
     async def invoke(
             self,
             messages: Union[str, List[BaseMessage], List[dict]],
@@ -149,6 +155,7 @@ class Model:
             model: str = None,
             output_parser: Optional[BaseOutputParser] = None,
             timeout: float = None,
+            reference_stream_contract: ReferenceStreamContract | None = None,
             **kwargs
     ) -> AssistantMessage:
         """Asynchronous LLM invocation
@@ -172,6 +179,14 @@ class Model:
             stamp_context_compression_model_kwargs,
         )
 
+        if reference_stream_contract is not None:
+            if (
+                not isinstance(reference_stream_contract, ReferenceStreamContract)
+                or not self.supports_reference_streaming()
+            ):
+                raise build_error(
+                    StatusCode.MODEL_CALL_FAILED, error_msg="Reference streaming is unsupported by this client",
+                )
         stamp_context_compression_model_kwargs(kwargs)
         # Typed stream updates are for stream() only. A caller that shares its keyword arguments
         # between invoke() and stream() may pass the option here too; it is never sent.
@@ -190,6 +205,8 @@ class Model:
             )
             succeeded = False
             try:
+                if reference_stream_contract is not None:
+                    kwargs["reference_stream_contract"] = reference_stream_contract
                 result = await self._client.invoke(
                     messages=messages,
                     stop=stop,

@@ -7,7 +7,7 @@
           "role": "user"
         },
         {
-          "content": "",
+          "content": null,
           "reasoning_content": "I should look it up.",
           "role": "assistant",
           "tool_calls": [

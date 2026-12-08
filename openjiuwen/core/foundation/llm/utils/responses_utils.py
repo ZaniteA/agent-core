@@ -28,7 +28,9 @@ from openjiuwen.core.foundation.llm.schema.stream_event import ModelStreamEvent,
 from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
 from openjiuwen.core.foundation.llm.utils.message_attachments import tool_output_with_files, user_attachment_part
 from openjiuwen.core.foundation.llm.utils.provider_error import summarize_provider_error_text
-from openjiuwen.core.foundation.llm.utils.request_sanitizer import clean_unicode
+from openjiuwen.core.foundation.llm.utils.request_sanitizer import (
+    clean_unicode, normalize_model_messages, sanitize_message_content, diagnostic_request,
+)
 from openjiuwen.core.foundation.llm.utils.responses_items import (
     RESPONSES_ITEMS_KEY,
     is_sealed_reasoning,
@@ -123,6 +125,7 @@ class ResponsesStreamInterruptedError(OpenAIAccountResponsesError):
         return functools.partial(type(self), reason=self.reason), (self.message,), self.__dict__
 
 
+@diagnostic_request
 def build_request_body(
     *,
     model: str,
@@ -197,7 +200,7 @@ def build_request_body(
     if "tool_choice" in body:
         body["tool_choice"] = _responses_tool_choice(body["tool_choice"])
     _move_response_format_to_text(body)
-    return clean_unicode(body)
+    return sanitize_message_content(clean_unicode(body))
 
 
 def _log_tool_layout(layout: ToolLayout) -> None:
@@ -309,10 +312,14 @@ def convert_messages(
     fallback_tool_call_index = 0
     replay = _ReasoningReplay.for_plan(plan)
 
-    for position, message in enumerate(_message_dicts(messages)):
+    message_dicts = _message_dicts(messages)
+    ready_made = [_ready_made_item(message) for message in message_dicts]
+    # Empty text in Chat-style messages is cleaned (see request_sanitizer). A ready-made item is
+    # left out of the cleaning (None is skipped), so it goes as it is, with no content added.
+    cleaned = normalize_model_messages([None if item else message for message, item in zip(message_dicts, ready_made)])
+    for position, (original, message, item) in enumerate(zip(message_dicts, cleaned, ready_made)):
         if tool_announcements and position in tool_announcements:
             inputs.append(tool_announcements[position])
-        item = _ready_made_item(message)
         if item is not None:
             # Already a Responses item (reasoning, function_call, a Responses message, ...): send it as is.
             inputs.append(item)
@@ -340,8 +347,10 @@ def convert_messages(
             for tool_call in message.get("tool_calls") or []:
                 call_items.append(_response_input_tool_call(tool_call, fallback_index=fallback_tool_call_index))
                 fallback_tool_call_index += 1
+            # Reasoning goes back only with the reply's own text: a note for an empty reply doesn't count.
+            own_text = bool(_content_as_text(original.get("content")))
             before_text, before_call = (
-                replay.placed_reasoning(message, has_text=bool(content_text), call_items=call_items)
+                replay.placed_reasoning(message, has_text=own_text, call_items=call_items)
                 if replay is not None
                 else ([], {})
             )

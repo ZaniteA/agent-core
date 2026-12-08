@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Union
 
 from openjiuwen.core.foundation.llm.model import Model
 from openjiuwen.core.foundation.tool import McpServerConfig, Tool, ToolCard
+from openjiuwen.core.foundation.tool.timeout import ToolCallTimeouts, SubagentTimeouts
 from openjiuwen.core.kv_cache.kv_cache_config import KVCacheAffinityConfig
 from openjiuwen.core.single_agent.rail.base import AgentRail
 from openjiuwen.core.single_agent.schema.agent_card import (
@@ -24,6 +25,7 @@ from openjiuwen.harness.workspace.workspace import (
 )
 
 if TYPE_CHECKING:
+    from openjiuwen.core.single_agent.prompts.builder import PromptSection
     from openjiuwen.harness.deep_agent import DeepAgent
     from openjiuwen.harness.moa import MoAConfig
 
@@ -203,6 +205,8 @@ class DeepAgentConfig:
             keeps using ``card.id`` and is unaffected.
         system_prompt: System prompt injected into the
             ReAct agent's prompt template.
+        system_prompt_sections: Flat base sections registered directly when
+            provided, taking precedence over the system_prompt string.
         context_engine_config: Reserved for P1 context
             engineering configuration. If set, applied
             as the inner ReAct agent's ``ContextEngineConfig``
@@ -349,8 +353,16 @@ class DeepAgentConfig:
     progressive_tool_discovered_exposure: Literal["relay", "direct", "auto"] = "relay"
     stream_model_events: bool = False
     interrupt_stream_on_steer: bool = False
+    system_prompt_sections: tuple[PromptSection, ...] | None = None
+    tool_call_timeouts: ToolCallTimeouts | dict = field(default_factory=ToolCallTimeouts)
+    subagent_timeouts: dict[str, SubagentTimeouts] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        self.tool_call_timeouts = ToolCallTimeouts.model_validate(self.tool_call_timeouts)
+        self.subagent_timeouts = {
+            name: SubagentTimeouts.model_validate(value)
+            for name, value in self.subagent_timeouts.items()
+        }
         if self.tool_registration_mode not in ("legacy", "event"):
             raise ValueError("tool_registration_mode must be legacy or event")
         if self.progressive_tool_discovered_exposure not in ("relay", "direct", "auto"):

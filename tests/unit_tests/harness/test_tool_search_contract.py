@@ -695,8 +695,8 @@ def test_auto_mode_is_direct_where_new_tools_are_announced_and_decided_once(conf
 
 
 @pytest.mark.parametrize(("language", "direct_text", "relay_text"), [
-    ("cn", "可以按它自己的名称直接调用", "不要直接调用搜索结果工具名称"),
-    ("en", "so you can call them by their own name", "Do not call the result tool by its own name."),
+    ("cn", "可以按它自己的名称直接调用", "再用 tool_call 执行延迟工具"),
+    ("en", "so you can call them by their own name", "tool_call to execute a deferred tool"),
 ])
 def test_direct_mode_rules_tell_the_model_to_call_found_tools_by_name(language, direct_text, relay_text):
     direct = build_progressive_tool_rules_prompt(language, {"cron_create_job": "Create"}, exposure="direct")

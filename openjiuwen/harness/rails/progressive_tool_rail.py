@@ -7,6 +7,7 @@ from __future__ import annotations
 import inspect
 import json
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from pydantic import BaseModel
@@ -23,7 +24,10 @@ from openjiuwen.core.foundation.tool import Tool, ToolCard, ToolExposure, ToolIn
 from openjiuwen.core.single_agent.interrupt.exception import ToolInterruptException
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 from openjiuwen.harness.prompts.builder import SystemPromptBuilder
-from openjiuwen.harness.prompts.prompt_attachment_manager import PromptAttachmentKind
+from openjiuwen.harness.prompts.prompt_attachment_manager import (
+    PromptAttachmentKind,
+    register_prompt_attachment_rebuild_callback,
+)
 from openjiuwen.harness.prompts.sections.progressive_tool_rail import (
     build_multilingual_progressive_tool_rules_section,
     render_deferred_tool_catalog_delta,
@@ -145,6 +149,7 @@ class ProgressiveToolRail(DeepAgentRail):
         """
         super().__init__()
         self._config = config
+        self._catalog_in_attachment = False
 
         self._meta_tool_names: Set[str] = set()
         # Meta tools this rail actually registered, mapped from tool name to the
@@ -160,6 +165,10 @@ class ProgressiveToolRail(DeepAgentRail):
         # it registered, the ids of the sessions that activated it). Other sessions
         # don't see them in their tool list, the directory or search results.
         self._session_tools: Dict[str, Tuple[ToolCard, Set[str]]] = {}
+
+    def enable_catalog_attachment(self) -> None:
+        """Publish the main agent's initial directory as an attachment."""
+        self._catalog_in_attachment = True
 
     def _resolve_catalog_language(self, agent: Any = None) -> str:
         """Resolve the language shared by catalog content and rendering."""
@@ -281,6 +290,9 @@ class ProgressiveToolRail(DeepAgentRail):
         self._tool_search_index = None
         self._tool_search_index_revision = None
         self._tool_search_registry = None
+        builder = getattr(agent, "system_prompt_builder", None)
+        if builder is not None:
+            builder.remove_section("tool_selection_and_discovery")
 
     async def before_invoke(self, ctx: AgentCallbackContext) -> None:
         """Cache the full registered tool inventory for discovery authorization."""
@@ -306,21 +318,27 @@ class ProgressiveToolRail(DeepAgentRail):
         session = getattr(ctx, "session", None)
         exposure = self._discovered_exposure(session, agent)
         current_deferred_tools = self._collect_deferred_tool_descriptions(agent)
-        initial_deferred_tools = self._ensure_initial_deferred_catalog(
-            ctx,
-            current_tools=current_deferred_tools,
+        catalog_in_attachment = (
+            self._catalog_in_attachment and ctx.session is not None
+            and getattr(agent, "prompt_attachment_manager", None) is not None
         )
-
-        rules_section = self._build_progressive_tool_rules_section(
+        initial_deferred_tools = self._ensure_initial_deferred_catalog(
+            ctx, current_tools=current_deferred_tools,
+        )
+        builder.remove_section("progressive_tool_rules")
+        builder.add_section(build_multilingual_progressive_tool_rules_section(
             deferred_tool_descriptions=initial_deferred_tools,
             exposure=exposure,
-        )
-
-        builder.add_section(rules_section)
+            include_catalog=not catalog_in_attachment,
+        ))
         await self._sync_deferred_tool_attachment(
-            ctx,
-            current_tools=current_deferred_tools,
+            ctx, current_tools=current_deferred_tools, catalog_in_attachment=catalog_in_attachment,
         )
+        if catalog_in_attachment:
+            register_prompt_attachment_rebuild_callback(
+                ctx.extra, _DEFERRED_TOOL_ATTACHMENT_SECTION,
+                partial(self._sync_deferred_tool_attachment, ctx, catalog_in_attachment=True, force_rebuild=True),
+            )
 
         inputs = getattr(ctx, "inputs", None)
         tools = getattr(inputs, "tools", None)
@@ -1131,7 +1149,7 @@ class ProgressiveToolRail(DeepAgentRail):
         if hasattr(ctx, "extra"):
             ctx.extra["_skip_tool"] = True
         if inputs is not None:
-            inputs.tool_result = {"error": message}
+            inputs.tool_result = {"error": message, "success": False}
             inputs.tool_msg = ToolMessage(content=message, tool_call_id=tool_call_id)
 
     @staticmethod
@@ -1145,27 +1163,13 @@ class ProgressiveToolRail(DeepAgentRail):
             ),
         }
 
-    def _build_progressive_tool_rules_section(
-        self,
-        agent: Any = None,
-        session: Any = None,
-        deferred_tool_descriptions: Optional[Dict[str, str]] = None,
-        exposure: str = "relay",
-    ):
-        """Build stable rules plus the session's initial deferred catalog."""
-        if deferred_tool_descriptions is None:
-            deferred_tool_descriptions = self._collect_deferred_tool_descriptions(agent)
-        _ = session
-        return build_multilingual_progressive_tool_rules_section(
-            deferred_tool_descriptions=deferred_tool_descriptions,
-            exposure=exposure,
-        )
-
     async def _sync_deferred_tool_attachment(
         self,
         ctx: AgentCallbackContext,
         *,
         current_tools: Optional[Dict[str, str]] = None,
+        catalog_in_attachment: bool = False,
+        force_rebuild: bool = False,
     ) -> None:
         """Publish only changes after the initial static catalog.
 
@@ -1327,7 +1331,13 @@ class ProgressiveToolRail(DeepAgentRail):
         if invalidated_names:
             self._invalidate_discovered_tools(session, invalidated_names)
 
-        if not initialized:
+        missing_catalog = catalog_in_attachment and bool(current_tools) and existing_attachment is None
+        if force_rebuild or missing_catalog:
+            version = next_version
+            next_delta_count = 0
+            mode = "snapshot"
+            content = render_deferred_tool_catalog_snapshot(current_tools, language=str(language), version=version)
+        elif not initialized:
             # The initial static prompt is the baseline.  If registration
             # changed between startup and the first model call, report that
             # difference as the first attachment; otherwise emit nothing.
@@ -1419,6 +1429,8 @@ class ProgressiveToolRail(DeepAgentRail):
                 content_kind="text/markdown",
             )
         except Exception as exc:
+            if force_rebuild:
+                raise
             logger.warning(
                 "[ProgressiveToolRail] failed to update deferred-tool attachment: %s",
                 exc,

@@ -1336,6 +1336,10 @@ class AgentRail(ABC):
 # ================================================================
 # @rail Decorator
 # ================================================================
+class _NonRetryableRailError(RuntimeError):
+    """A local failure that cannot be retried by the Rail exception hooks."""
+
+
 def rail(
     before: Optional[AgentCallbackEvent] = None,
     after: Optional[AgentCallbackEvent] = None,
@@ -1399,6 +1403,8 @@ def rail(
                             timestamp=time.monotonic(),
                         )
                     )
+                    if isinstance(e, _NonRetryableRailError):
+                        raise
                     if on_exception:
                         try:
                             await ctx.fire(on_exception)

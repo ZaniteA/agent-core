@@ -7,7 +7,7 @@
           "role": "user"
         },
         {
-          "content": "",
+          "content": null,
           "role": "assistant",
           "tool_calls": [
             {

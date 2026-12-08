@@ -18,6 +18,7 @@ from openjiuwen.core.foundation.llm import (
     ModelClientConfig,
     ModelRequestConfig,
 )
+from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
 from openjiuwen.core.foundation.llm.utils.responses_transport import OpenAIAccountResponsesTransport
 from openjiuwen.core.foundation.llm.utils.responses_utils import ResponsesStreamInterruptedError
 from openjiuwen.core.single_agent import AgentCard, ReActAgent, ReActAgentConfig
@@ -78,6 +79,18 @@ class _RetryStreamModel:
         if self.mode == "rate_limit_after_text" and self.call_count == 1:
             yield AssistantMessageChunk(content="partial")
             raise _wrapped_status_error(429, "too many requests")
+        if self.mode == "server_error_after_tool_calls" and self.call_count == 1:
+            yield AssistantMessageChunk(
+                tool_calls=[
+                    ToolCall(
+                        id="call_failed",
+                        type="function",
+                        name="write_file",
+                        arguments='{"path": ',
+                    )
+                ]
+            )
+            raise _wrapped_status_error(503, "service unavailable")
         yield AssistantMessageChunk(content="recovered")
 
 
@@ -715,3 +728,17 @@ async def test_broken_stream_with_a_dont_retry_sign_is_not_retried(message, deta
 def test_stream_interrupt_max_retries_must_not_be_negative():
     with pytest.raises(ValueError, match="stream_interrupt_max_retries"):
         ModelAnomalyDetectionRail(stream_interrupt_max_retries=-1)
+
+
+@pytest.mark.asyncio
+async def test_rail_retries_transient_failure_after_tool_call_deltas():
+    agent = _make_agent()
+    rail = ModelAnomalyDetectionRail(transient_base_delay_seconds=0.0)
+    await agent.register_rail(rail)
+    model = _RetryStreamModel("server_error_after_tool_calls")
+    agent.set_llm(model)
+
+    result = await agent.invoke({"query": "503 after tool call delta"}, _streaming=True)
+
+    assert result["output"] == "recovered"
+    assert model.call_count == 2
