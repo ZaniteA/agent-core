@@ -7,13 +7,19 @@ from __future__ import annotations
 import inspect
 import json
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from pydantic import BaseModel
 
+from openjiuwen.core.common.exception.codes import StatusCode
+from openjiuwen.core.common.exception.errors import build_error
 from openjiuwen.core.common.logging import logger
+from openjiuwen.core.foundation.llm.model_clients import uses_responses_api
+from openjiuwen.core.foundation.llm.schema.config import ModelClientConfig
 from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
-from openjiuwen.core.foundation.tool import ToolCard, ToolExposure, ToolInfo
+from openjiuwen.core.foundation.llm.utils.endpoint_profiles import normalize_model_client_config
+from openjiuwen.core.foundation.llm.utils.responses_plan import resolve_request_plan
+from openjiuwen.core.foundation.tool import Tool, ToolCard, ToolExposure, ToolInfo
 from openjiuwen.core.single_agent.interrupt.exception import ToolInterruptException
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 from openjiuwen.harness.prompts.builder import SystemPromptBuilder
@@ -23,6 +29,7 @@ from openjiuwen.harness.prompts.sections.progressive_tool_rail import (
     render_deferred_tool_catalog_delta,
     render_deferred_tool_catalog_snapshot,
 )
+from openjiuwen.harness.prompts.tools.tool_search import tool_search_description
 from openjiuwen.harness.rails.base import DeepAgentRail
 from openjiuwen.harness.schema.config import DeepAgentConfig
 from openjiuwen.harness.tools.base_tool import ToolOutput
@@ -47,6 +54,11 @@ _DEFERRED_TOOL_REGISTRY_REVISION_METADATA_KEY = "registry_revision"
 _DEFERRED_TOOL_FULL_SNAPSHOT_INTERVAL = 10
 _NESTED_TOOL_CALL_KEY = "__progressive_nested_tool_call__"
 _PROGRESSIVE_DISCOVERY_PROPERTY = "progressive_discovery"
+# Tools code added to the session with activate_tools, in order; they are also in
+# the discovered list, which holds their fingerprints.
+_ACTIVATED_TOOLS_KEY = "__progressive_activated_tool_names__"
+# "relay" or "direct": the "auto" exposure, decided at the session's first model call.
+_DISCOVERED_EXPOSURE_KEY = "__progressive_discovered_exposure__"
 
 
 def _encode_name_map(value: Dict[str, Any]) -> str:
@@ -75,6 +87,32 @@ class _DeferredToolDocument:
     tool_info: ToolInfo
     extra_search_text: str = ""
     display_description: str = ""
+
+
+def _announces_tools_in_place(agent: Any) -> bool:
+    """Whether the agent's model announces a tool added mid-task in place.
+
+    That is a Responses-mode model whose rules row announces tools (and the
+    ``announce_tools`` option isn't off): there a longer tool list keeps the
+    cached start of the request, so found tools can join the list cheaply.
+    """
+    get_llm = getattr(agent, "get_llm", None)
+    if not callable(get_llm):
+        return False
+    try:
+        config = getattr(get_llm(), "model_client_config", None)
+    except Exception:
+        return False
+    if not isinstance(config, ModelClientConfig) or not uses_responses_api(config):
+        return False
+    return resolve_request_plan(normalize_model_client_config(config), model="").announces_tools
+
+
+def _session_id_of(session: Any) -> Optional[str]:
+    """The session's id, or None when it has none."""
+    get_session_id = getattr(session, "get_session_id", None)
+    session_id = get_session_id() if callable(get_session_id) else getattr(session, "session_id", None)
+    return str(session_id) if session_id else None
 
 
 def _relayed_result(target_result: Any) -> Dict[str, Any]:
@@ -118,6 +156,10 @@ class ProgressiveToolRail(DeepAgentRail):
         self._tool_search_index: Optional[BM25ToolIndex] = None
         self._tool_search_index_revision: Optional[int] = None
         self._tool_search_registry: Any = None
+        # Tools activate_tools registered for some sessions only: name -> (the card
+        # it registered, the ids of the sessions that activated it). Other sessions
+        # don't see them in their tool list, the directory or search results.
+        self._session_tools: Dict[str, Tuple[ToolCard, Set[str]]] = {}
 
     def _resolve_catalog_language(self, agent: Any = None) -> str:
         """Resolve the language shared by catalog content and rendering."""
@@ -145,6 +187,7 @@ class ProgressiveToolRail(DeepAgentRail):
                     "tool_search_limit",
                     DEFAULT_TOOL_SEARCH_LIMIT,
                 ),
+                exposure_for=self._discovered_exposure,
             ),
             ToolCallTool(
                 call_tool=self._call_discovered_tool,
@@ -219,8 +262,20 @@ class ProgressiveToolRail(DeepAgentRail):
                         f"[ProgressiveToolRail] failed to remove tool '{tool_name}' "
                         f"from ability_manager: {exc}"
                     )
+            for tool_name, (tool_card, _session_ids) in list(self._session_tools.items()):
+                if agent.ability_manager.get(tool_name) is not tool_card:
+                    continue
+                try:
+                    agent.ability_manager.remove_ability(tool_name)
+                except Exception as exc:
+                    logger.warning(
+                        "[ProgressiveToolRail] failed to remove activated tool '%s': %s",
+                        tool_name,
+                        exc,
+                    )
 
         self._owned_tool_cards.clear()
+        self._session_tools.clear()
         self._meta_tool_names.clear()
         self._cached_all_tool_infos = []
         self._tool_search_index = None
@@ -248,6 +303,8 @@ class ProgressiveToolRail(DeepAgentRail):
 
         builder = self._get_prompt_builder(ctx)
         agent = getattr(ctx, "agent", None)
+        session = getattr(ctx, "session", None)
+        exposure = self._discovered_exposure(session, agent)
         current_deferred_tools = self._collect_deferred_tool_descriptions(agent)
         initial_deferred_tools = self._ensure_initial_deferred_catalog(
             ctx,
@@ -256,6 +313,7 @@ class ProgressiveToolRail(DeepAgentRail):
 
         rules_section = self._build_progressive_tool_rules_section(
             deferred_tool_descriptions=initial_deferred_tools,
+            exposure=exposure,
         )
 
         builder.add_section(rules_section)
@@ -304,12 +362,16 @@ class ProgressiveToolRail(DeepAgentRail):
                 continue
 
             if tool_name in meta_visible_tools:
-                filtered_tools.append(tool)
+                filtered_tools.append(self._meta_tool_for_exposure(tool, exposure, agent))
                 continue
 
             if tool_name in direct_visible_tools:
                 filtered_tools.append(tool)
                 continue
+
+        # Found tools (direct mode) and tools activated by code join at the end,
+        # in the order found, while they are still registered, hidden and unchanged.
+        filtered_tools.extend(self._offered_tools(session, agent, tools, exposure))
 
         filtered_tool_names = [
             str(getattr(tool, "name", "") or "")
@@ -392,6 +454,9 @@ class ProgressiveToolRail(DeepAgentRail):
             if not isinstance(card, ToolCard):
                 continue
             if str(getattr(card, "name", "") or "") in self._meta_tool_names:
+                continue
+            if self._is_session_tool_card(card):
+                # Registered by activate_tools for some sessions only.
                 continue
 
             exposure = getattr(card, "exposure", ToolExposure.DIRECT)
@@ -615,60 +680,10 @@ class ProgressiveToolRail(DeepAgentRail):
         if not target_name:
             return ToolOutput(success=False, error="tool_call requires a non-empty tool name.")
 
-        if target_name not in self._get_discovered_tools(session):
-            return ToolOutput(
-                success=False,
-                error=(
-                    f"Deferred tool '{target_name}' must be returned by tool_search "
-                    "before it can be called."
-                ),
-            )
-
         ability_manager = getattr(callback_context.agent, "ability_manager", None)
-        card = ability_manager.get(target_name) if ability_manager is not None else None
-        if card is None:
-            return ToolOutput(
-                success=False,
-                error=f"Deferred tool '{target_name}' is no longer registered.",
-            )
-
-        if isinstance(card, ToolCard) and getattr(card, "exposure", ToolExposure.DIRECT) != ToolExposure.DEFERRED:
-            return ToolOutput(
-                success=False,
-                error=f"Tool '{target_name}' is not a deferred search result.",
-            )
-
-        discovered_fingerprints = self._get_discovered_tool_fingerprints(session)
-        if discovered_fingerprints is not None:
-            expected_fingerprint = discovered_fingerprints.get(target_name)
-            if not expected_fingerprint:
-                return ToolOutput(
-                    success=False,
-                    error=(
-                        f"Deferred tool '{target_name}' must be searched again "
-                        "before it can be called."
-                    ),
-                )
-            try:
-                current_fingerprint = BM25ToolIndex.tool_fingerprint(card.tool_info())
-            except Exception as exc:
-                self._invalidate_discovered_tools(session, {target_name})
-                return ToolOutput(
-                    success=False,
-                    error=(
-                        f"Deferred tool '{target_name}' schema is unavailable; "
-                        f"search it again before calling it: {exc}"
-                    ),
-                )
-            if current_fingerprint != expected_fingerprint:
-                self._invalidate_discovered_tools(session, {target_name})
-                return ToolOutput(
-                    success=False,
-                    error=(
-                        f"Deferred tool '{target_name}' has changed; search it "
-                        "again before calling it."
-                    ),
-                )
+        error = self._discovered_tool_error(target_name, session, ability_manager)
+        if error is not None:
+            return ToolOutput(success=False, error=error)
 
         self._append_trace(
             session,
@@ -742,6 +757,222 @@ class ProgressiveToolRail(DeepAgentRail):
             },
             rendered_text=target_message_content,
         )
+
+    def _discovered_tool_error(
+        self,
+        name: str,
+        session: Any,
+        ability_manager: Any,
+    ) -> Optional[str]:
+        """Why this session can't run the found tool ``name`` now, or None when it can.
+
+        The tool must have been found (or activated) in this session, and still
+        be registered, hidden and unchanged (same fingerprint). Shared by the
+        ``tool_call`` relay and direct calls by the tool's own name.
+        """
+        if name not in self._get_discovered_tools(session):
+            return f"Deferred tool '{name}' must be returned by tool_search before it can be called."
+
+        card = ability_manager.get(name) if ability_manager is not None else None
+        if card is None:
+            return f"Deferred tool '{name}' is no longer registered."
+
+        if isinstance(card, ToolCard) and getattr(card, "exposure", ToolExposure.DIRECT) != ToolExposure.DEFERRED:
+            return f"Tool '{name}' is not a deferred search result."
+
+        discovered_fingerprints = self._get_discovered_tool_fingerprints(session)
+        if discovered_fingerprints is None:
+            return None
+        expected_fingerprint = discovered_fingerprints.get(name)
+        if not expected_fingerprint:
+            return f"Deferred tool '{name}' must be searched again before it can be called."
+        try:
+            current_fingerprint = BM25ToolIndex.tool_fingerprint(card.tool_info())
+        except Exception as exc:
+            self._invalidate_discovered_tools(session, {name})
+            return f"Deferred tool '{name}' schema is unavailable; search it again before calling it: {exc}"
+        if current_fingerprint != expected_fingerprint:
+            self._invalidate_discovered_tools(session, {name})
+            return f"Deferred tool '{name}' has changed; search it again before calling it."
+        return None
+
+    def _discovered_exposure(self, session: Any, agent: Any = None) -> str:
+        """How this session's found tools reach the model: ``"relay"`` or ``"direct"``.
+
+        ``"auto"`` is direct where the agent's model announces new tools in place,
+        and relay elsewhere. It is decided at the session's first model call and
+        kept in session state, so the system prompt doesn't flip mid-session.
+        """
+        configured = getattr(self._config, "progressive_tool_discovered_exposure", "relay")
+        if configured != "auto":
+            return "direct" if configured == "direct" else "relay"
+        stored = session.get_state(_DISCOVERED_EXPOSURE_KEY) if session is not None else None
+        if stored in ("relay", "direct"):
+            return stored
+        if agent is None:
+            return "relay"
+        decided = "direct" if _announces_tools_in_place(agent) else "relay"
+        if session is not None:
+            session.update_state({_DISCOVERED_EXPOSURE_KEY: decided})
+        logger.info("[ProgressiveToolRail] auto exposure for found tools: %s", decided)
+        return decided
+
+    def _offered_tool_names(self, session: Any, exposure: str) -> List[str]:
+        """Names this session may call by their own name: found ones in direct mode, plus activated ones."""
+        discovered = self._get_discovered_tools(session)
+        if exposure == "direct":
+            return discovered
+        activated = set(self._get_activated_tools(session))
+        return [name for name in discovered if name in activated]
+
+    def _offered_tools(
+        self,
+        session: Any,
+        agent: Any,
+        tools: List[Any],
+        exposure: str,
+    ) -> List[Any]:
+        """This session's offered tools from ``tools``, in the order found, that pass the found-tool checks."""
+        names = self._offered_tool_names(session, exposure)
+        if not names:
+            return []
+        ability_manager = getattr(agent, "ability_manager", None)
+        tools_by_name = {str(getattr(tool, "name", "") or ""): tool for tool in tools}
+        offered: List[Any] = []
+        for name in names:
+            tool = tools_by_name.get(name)
+            if tool is None or self._discovered_tool_error(name, session, ability_manager) is not None:
+                continue
+            offered.append(tool)
+        return offered
+
+    def _meta_tool_for_exposure(self, tool: Any, exposure: str, agent: Any) -> Any:
+        """``tool_search`` with the direct-mode description in direct mode; other tools as they are."""
+        if exposure != "direct" or not isinstance(tool, ToolInfo) or tool.name != ToolSearchTool.TOOL_NAME:
+            return tool
+        description = tool_search_description(self._resolve_catalog_language(agent), "direct")
+        return tool.model_copy(update={"description": description})
+
+    def _is_session_tool_card(self, card: Any) -> bool:
+        """Whether ``card`` is a tool activate_tools registered for some sessions only."""
+        entry = self._session_tools.get(str(getattr(card, "name", "") or ""))
+        return entry is not None and entry[0] is card
+
+    def _is_other_sessions_tool(self, card: Any, session: Any) -> bool:
+        """Whether ``card`` was registered by activate_tools for other sessions, not this one."""
+        if not self._is_session_tool_card(card):
+            return False
+        return _session_id_of(session) not in self._session_tools[card.name][1]
+
+    def activate_tools(self, session: Any, names: Iterable[str | Tool]) -> List[str]:
+        """Add tools to one running task: this session's next model calls offer them.
+
+        For a rail or an outside app. Each entry is the name of a registered hidden
+        (deferred) tool, or a ``Tool``. A tool brand new to the agent is registered
+        hidden for this session only (its card is marked deferred): other sessions
+        of the agent don't see it in their tool list, the deferred-tool directory or
+        search results. Activated tools are offered in the tool list and called by
+        their own name in every exposure mode, after the same checks as found tools:
+        still registered, hidden and unchanged.
+
+        Args:
+            session: The task's session (the one its rails see as ``ctx.session``).
+            names: Names of registered hidden tools, or ``Tool`` objects.
+
+        Returns:
+            The activated names, in order.
+
+        Raises:
+            BaseError: Before anything changes, for an unknown name, a tool that is
+                already visible to every session, one of this rail's helper tools,
+                or a new tool whose name another tool already holds.
+        """
+        if session is None:
+            raise build_error(StatusCode.AGENT_TOOL_NOT_FOUND, error_msg="activate_tools needs the task's session")
+        registry = self._tool_search_registry
+        session_id = _session_id_of(session)
+        planned: Dict[str, Tuple[ToolCard, Optional[Tool]]] = {}
+        for entry in names:
+            tool = entry if isinstance(entry, Tool) else None
+            name = str(tool.card.name if tool is not None else entry or "").strip()
+            planned[name] = (self._activation_card(name, tool, registry, session), tool)
+        if not planned:
+            return []
+        if session_id is None and any(entry[1] is not None for entry in planned.values()):
+            raise build_error(
+                StatusCode.AGENT_TOOL_NOT_FOUND,
+                error_msg="activate_tools needs a session with an id to register a new tool",
+            )
+
+        for name, (card, tool) in planned.items():
+            if tool is not None and registry.get(name) is None:
+                card.exposure = ToolExposure.DEFERRED
+                card.set_exposure_declared(True)
+                result = registry.add_ability(card, tool)
+                if not getattr(result, "added", False):
+                    raise build_error(
+                        StatusCode.TOOL_CARD_INVALID,
+                        card=name,
+                        reason="activate_tools could not register the tool",
+                    )
+                self._session_tools[name] = (card, set())
+            if self._is_session_tool_card(card):
+                self._session_tools[name][1].add(session_id)
+
+        fingerprints = {name: BM25ToolIndex.tool_fingerprint(card.tool_info()) for name, (card, _) in planned.items()}
+        activated = list(planned)
+        self._authorize_discovered_tools(session, activated, fingerprints=fingerprints)
+        session.update_state(
+            {_ACTIVATED_TOOLS_KEY: list(dict.fromkeys(self._get_activated_tools(session) + activated))}
+        )
+        self._append_trace(session, {"action": "activate_tools", "names": activated})
+        logger.info("[ProgressiveToolRail] activated tools for one session: %s", activated)
+        return activated
+
+    def _activation_card(
+        self,
+        name: str,
+        tool: Optional[Tool],
+        registry: Any,
+        session: Any,
+    ) -> ToolCard:
+        """The card activate_tools activates for ``name``; raises when it refuses the entry."""
+        if not name:
+            raise build_error(StatusCode.AGENT_TOOL_NOT_FOUND, error_msg="activate_tools got an empty tool name")
+        if name in self._meta_tool_names:
+            raise build_error(StatusCode.TOOL_CARD_INVALID, card=name, reason="a tool-search helper can't be activated")
+        if registry is None:
+            raise build_error(
+                StatusCode.AGENT_TOOL_NOT_FOUND,
+                error_msg="ProgressiveToolRail is not attached to an agent",
+            )
+        registered = registry.get(name)
+        if tool is None and registered is not None and self._is_other_sessions_tool(registered, session):
+            registered = None
+        if registered is None:
+            if tool is None:
+                raise build_error(
+                    StatusCode.AGENT_TOOL_NOT_FOUND,
+                    error_msg=f"no hidden tool named '{name}' is registered",
+                )
+            return tool.card
+        if not isinstance(registered, ToolCard):
+            reason = "it is not a tool"
+        elif tool is not None and registered is not tool.card:
+            reason = "another tool with this name is registered"
+        elif getattr(registered, "exposure", ToolExposure.DIRECT) != ToolExposure.DEFERRED:
+            reason = "it is already visible to every session"
+        else:
+            return registered
+        raise build_error(StatusCode.TOOL_CARD_INVALID, card=name, reason=reason)
+
+    def _get_activated_tools(self, session: Any) -> List[str]:
+        if session is None:
+            return []
+        state = session.get_state(_ACTIVATED_TOOLS_KEY)
+        if isinstance(state, list):
+            return [str(item).strip() for item in state if str(item).strip()]
+        return []
 
     def _authorize_discovered_tools(
         self,
@@ -826,6 +1057,10 @@ class ProgressiveToolRail(DeepAgentRail):
         retained = [tool_name for tool_name in current if tool_name not in names]
         if retained != current:
             self._set_discovered_tools(session, retained)
+        activated = self._get_activated_tools(session)
+        still_activated = [tool_name for tool_name in activated if tool_name not in names]
+        if still_activated != activated:
+            session.update_state({_ACTIVATED_TOOLS_KEY: still_activated})
 
     async def before_tool_call(self, ctx: AgentCallbackContext) -> None:
         """Allow direct tools and only wrapper-dispatched deferred tools."""
@@ -862,6 +1097,20 @@ class ProgressiveToolRail(DeepAgentRail):
             # cached ToolInfo inventory. The real AbilityManager path still
             # requires a registered card above; the fallback only confirms
             # that the name came from this rail's search catalog.
+            return
+
+        discovered_exposure = self._discovered_exposure(session, ctx.agent)
+        if tool_name in self._offered_tool_names(session, discovered_exposure):
+            # A found (direct mode) or activated tool called by its own name runs
+            # after the same checks as the tool_call relay.
+            error = self._discovered_tool_error(tool_name, session, ability_manager)
+            if error is None:
+                return
+            self._reject_tool_call(ctx, error)
+            return
+
+        if self._is_other_sessions_tool(card, session):
+            self._reject_tool_call(ctx, f"Unknown tool '{tool_name}'.")
             return
 
         self._reject_tool_call(
@@ -901,6 +1150,7 @@ class ProgressiveToolRail(DeepAgentRail):
         agent: Any = None,
         session: Any = None,
         deferred_tool_descriptions: Optional[Dict[str, str]] = None,
+        exposure: str = "relay",
     ):
         """Build stable rules plus the session's initial deferred catalog."""
         if deferred_tool_descriptions is None:
@@ -908,6 +1158,7 @@ class ProgressiveToolRail(DeepAgentRail):
         _ = session
         return build_multilingual_progressive_tool_rules_section(
             deferred_tool_descriptions=deferred_tool_descriptions,
+            exposure=exposure,
         )
 
     async def _sync_deferred_tool_attachment(
