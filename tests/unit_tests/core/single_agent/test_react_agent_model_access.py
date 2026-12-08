@@ -6,6 +6,9 @@ from unittest.mock import patch, sentinel
 
 import pytest
 
+from openjiuwen.core.foundation.llm.model_clients.openai_model_client import OpenAIModelClient
+from openjiuwen.core.foundation.llm.model_clients.responses_model_client import ResponsesModelClient
+from openjiuwen.core.foundation.llm.schema.config import LLMApiMode
 from openjiuwen.core.single_agent import AgentCard, ReActAgent, ReActAgentConfig
 
 
@@ -55,3 +58,32 @@ def test_get_llm_respects_the_existing_model_resolution_hook() -> None:
     with patch.object(agent, "_get_llm", return_value=sentinel.custom_model) as resolve_model:
         assert agent.get_llm() is sentinel.custom_model
     resolve_model.assert_called_once_with()
+
+
+@pytest.mark.level0
+def test_configure_model_client_api_mode_chooses_the_responses_client() -> None:
+    config = ReActAgentConfig().configure_model_client(
+        provider="OpenAI",
+        api_key="test",
+        api_base="https://example.test/v1",
+        model_name="test-model",
+        api_mode="responses",
+    )
+    assert config.model_client_config.api_mode == LLMApiMode.Responses
+
+    model = ReActAgent(AgentCard(name="responses-model-access")).configure(config).get_llm()
+    assert isinstance(model._client, ResponsesModelClient)
+
+
+@pytest.mark.level0
+def test_configure_model_client_without_api_mode_stays_on_chat() -> None:
+    config = ReActAgentConfig().configure_model_client(
+        provider="OpenAI",
+        api_key="test",
+        api_base="https://example.test/v1",
+        model_name="test-model",
+    )
+    assert config.model_client_config.api_mode is None
+
+    model = ReActAgent(AgentCard(name="chat-model-access")).configure(config).get_llm()
+    assert type(model._client) is OpenAIModelClient
