@@ -6,8 +6,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
-from openjiuwen.core.foundation.llm import ToolMessage, UserMessage
-from openjiuwen.core.foundation.llm.schema.message import OPENJIUWEN_TOOL_ATTACHMENTS_METADATA
+from openjiuwen.core.foundation.llm import UserMessage
 from openjiuwen.harness.rails.multimodal_context_summarizer_rail import (
     ARCHIVED_ATTACHMENT_PLACEHOLDER,
     ARCHIVED_SCREEN_PLACEHOLDER,
@@ -114,6 +113,9 @@ def test_mobile_shim_subclasses_shared_rail_and_protects_skill_turns():
 
 
 def test_old_files_and_audio_stop_being_sent_like_old_screenshots():
+    from openjiuwen.core.foundation.llm import ToolMessage
+    from openjiuwen.core.foundation.llm.schema.message import OPENJIUWEN_TOOL_ATTACHMENTS_METADATA
+
     stored_file = {"type": "file", "mime_type": "application/pdf", "data_url": "data:application/pdf;base64,JVBE"}
     tool_turns = [
         ToolMessage(
