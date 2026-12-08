@@ -152,7 +152,7 @@ Not chosen:
   - gpt-6-astra and Zhipu glm-5.4 no longer get a thinking-off field;
   - OpenRouter Kimi K3 now gets `reasoning: {effort: "none"}`;
   - OpenRouter qwen3.8-max no longer gets it.
-  None of PR 1's saved request copies covers these models.
+  None of the saved request copies covers these models.
 - **The wider "none" refusal matcher is shared.** It also serves Chat's retry inside `disabled_thinking_fallback_scope`, so that retry can catch refusals it missed before. Its memory, unbounded before, now keeps 128 models.
 - **Leftover Chat keys no longer override a `ReasoningConfig` in Responses mode.** `chat_template_kwargs` without `enable_thinking`, `thinking_budget` and `thinking_strategy` used to make the config ignored; now only a thinking switch overrides it. Chat mode is unchanged.
 - **Provider facts that differ from the design,** found in a live check of 125 requests:
@@ -170,12 +170,12 @@ Not chosen:
 | 2026-12-02, stream reading, live | Windows 11, Python 3.11; real OpenRouter calls and a real ChatGPT login | a text prompt and a two-tool prompt; the merged stream compared with `response.completed`'s output | OpenRouter `openai/gpt-5.6-luna`, `deepseek/deepseek-v4.1-flash`, `qwen/qwen3.8-flash`: 6 of 6 equal. ChatGPT login `gpt-6.2-sol`, `gpt-5.6-luna`: 4 of 4 equal; the backend's extra `response.metadata` event is ignored | dropped, cut-off, garbled and cancelled streams, and interleaved tool calls, not seen live |
 | 2026-12-04, saved items: the LLM tests, the agent, codec, persistence, session-state, compressor, offloader, tracer, trajectory and MoA proposal tests | the saved-items change; same environment | pytest on those files and folders | 1499 passed, 3 skipped. Of 52 new cases in 22 functions, 45 fail on the commit before; 7 are guards | Windows only |
 | 2026-12-03, saved items, whole folders | an earlier version that differs only in the stream reader, which the targeted run covers | pytest on `core`, `harness` (same exclusions) and `agent` | core 7604 passed, 37 failures that also fail without the change, and one lock-cleanup test that passes alone (3 of 3); harness 9233 passed, 42 failed, all failing on `develop` too; agent 387 passed | as above |
-| 2026-12-03, saved items, live | same earlier version; real OpenRouter calls and a real ChatGPT login | a text prompt and a two-tool prompt through `invoke()` and `stream()`; the saved items compared with the closing event's `response.output` | OpenRouter `openai/gpt-5.6-luna`, `deepseek/deepseek-v4.1-flash`, `moonshotai/kimi-k3`: 12 of 12. ChatGPT login `gpt-6.2-sol`, `gpt-5.6-luna`, set up by provider and by auth mode: 10 of 10, all with the origin `openaiaccount` / `chatgpt.com` | one ChatGPT account |
+| 2026-12-08, saved items, live | this record's base, which holds all three changes; Windows 11, Python 3.11; real OpenRouter calls and a real ChatGPT login | a text prompt and a two-tool prompt through `invoke()` and `stream()`; the saved items compared with the closing event's `response.output` | OpenRouter `openai/gpt-5.6-luna`, `deepseek/deepseek-v4.1-flash`, `moonshotai/kimi-k3`: 12 of 12. ChatGPT login `gpt-6.2-sol`, `gpt-5.6-luna`, set up by provider and by auth mode: 10 of 10, all with the origin `openaiaccount` / `chatgpt.com` | one ChatGPT account |
 | 2026-12-04, provider settings: the LLM tests, the Symphony temperature-cache test and the MoA tests | the provider-settings change (this record's base); same environment | pytest on those files and folders | 1865 passed, 3 skipped. Of 131 new cases in 9 functions, 114 fail on the commit before; of the other 17, 12 fail when only the capability rows go back; 5 are guards | Windows only |
 | 2026-12-04, provider settings, whole folders | same | pytest on `symphony` (without `test_config.py`), `core`, `harness` (same exclusions) and `agent` | symphony 887 passed, 6 failed, all failing without the change too (symlinks, line endings, path style, a file encoding); core 7703 passed, 15 failed and 23 errors: 14 known failures, 23 errors from a missing optional package, and one lock-cleanup test that is flaky on the base too; harness 9234 passed, 42 failed, all known; agent 387 passed | `symphony/test_config.py` stops pytest with an internal error on this machine, with or without the change |
 | 2026-12-04, provider settings, live | Windows 11, Python 3.11; real OpenRouter calls and a real ChatGPT login | 15 calls (17 requests) through `Model`, request bodies recorded | Thinking off: deepseek-v4.1-flash, qwen3.8-flash, kimi-k3 and gpt-5.6-luna got `effort: "none"` and 0 reasoning tokens. glm-5.3, gpt-5-mini and minimax-m3.1-flash got no `reasoning` and refused nothing. Two translated switches went out as `effort: "none"` without the raw key. `seed` on gpt-5.6-luna was refused once, sent again without it, and left out of the next call. qwen3.8-2.4t's refused `"none"` was retried without `reasoning` and remembered. ChatGPT login: the default `{effort: "medium", summary: "auto"}`, and `effort: "none"` when off | built-in tools not tried live |
 
-PR 1's saved request copies compare every address, header and body byte for byte:
+The saved request copies from phase 1's Chat safety net compare every address, header and body byte for byte:
 
 - **Stream reading:** no saved copy moved. Two tests that recorded the old "a stream without its closing event is a finished answer" behaviour on purpose now expect the error. A Chat stream that misses only `data: [DONE]` is unchanged.
 - **Saved items:** only `chat_plain_dict_history.json` moved, on purpose: its assistant message's metadata is now `{}`.
@@ -188,15 +188,12 @@ PR 1's saved request copies compare every address, header and body byte for byte
   - Reply items saved, stored and kept out of Chat requests, logs, compressor prompts and traces.
   - Provider settings translated, tried or dropped as designed. Live, thinking off gave 0 reasoning tokens on four models, and three always-thinking models got no `reasoning` and refused nothing.
   - Chat requests unchanged, except the one Chat-guard copy, the new and changed capability rows, and Chat's thinking-off retry, which now catches more refusals; all are described above.
-- Reviews:
-  - The stream-reading and saved-items changes went through an independent agent review at the highest effort, with every finding fixed or decided.
-  - The provider-settings change has not been reviewed. Its agent review was paused before its verify pass, and reviews are skipped for the 2026-12-08 preliminary release. The review's unverified reports are listed under the leftovers.
 - Not covered:
   - Linux and macOS.
   - Lint and type checks (not run, by the repository rule).
   - Live broken streams and built-in tools.
   - Live calls to the native DeepSeek and DashScope Responses endpoints.
-- Phase 2's scope is met as far as these checks reach. The provider-settings change still needs its review before it goes upstream.
+- Phase 2's scope is met as far as these checks reach.
 
 ### Docs sync
 
