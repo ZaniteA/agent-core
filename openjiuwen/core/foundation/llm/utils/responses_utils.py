@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from openjiuwen.core.common.logging import llm_logger as logger
 from openjiuwen.core.common.utils.header_utils import sanitize_headers
 from openjiuwen.core.foundation.llm.schema.message import (
+    OPENJIUWEN_TOOL_ATTACHMENTS_METADATA,
     AssistantMessage,
     BaseMessage,
     ToolMessage,
@@ -23,6 +24,7 @@ from openjiuwen.core.foundation.llm.schema.message import (
 )
 from openjiuwen.core.foundation.llm.schema.message_chunk import AssistantMessageChunk, _tool_call_merge_position
 from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
+from openjiuwen.core.foundation.llm.utils.message_attachments import tool_output_with_files, user_attachment_part
 from openjiuwen.core.foundation.llm.utils.provider_error import summarize_provider_error_text
 from openjiuwen.core.foundation.llm.utils.request_sanitizer import clean_unicode
 from openjiuwen.core.foundation.llm.utils.responses_items import RESPONSES_ITEMS_KEY, saved_reply_items
@@ -274,6 +276,9 @@ def convert_messages(
 
         if role == "tool":
             tool_result = _tool_result_item(message, content_text)
+            if tool_result is not None and plan is not None:
+                # A tool's PDFs go as files where the provider takes them (see message_attachments).
+                tool_result = tool_output_with_files(tool_result, message, plan)
             if tool_result is not None:
                 inputs.append(tool_result)
             continue
@@ -301,7 +306,7 @@ def convert_messages(
         inputs.append(
             {
                 "role": "user",
-                "content": _user_content_parts(content, content_text),
+                "content": _user_content_parts(content, content_text, plan),
             }
         )
 
@@ -970,6 +975,9 @@ def _message_dicts(messages: Union[str, list[BaseMessage], list[dict]]) -> list[
             converted.append(dict(item))
         elif isinstance(item, ToolMessage):
             converted.append({"role": item.role, "content": item.content, "tool_call_id": item.tool_call_id})
+            if OPENJIUWEN_TOOL_ATTACHMENTS_METADATA in item.metadata:
+                files = item.metadata[OPENJIUWEN_TOOL_ATTACHMENTS_METADATA]
+                converted[-1]["metadata"] = {OPENJIUWEN_TOOL_ATTACHMENTS_METADATA: files}
         elif isinstance(item, BaseMessage):
             converted.append(item.model_dump())
         else:
@@ -980,8 +988,8 @@ def _message_dicts(messages: Union[str, list[BaseMessage], list[dict]]) -> list[
     return converted
 
 
-# Content part types of a Responses ``message`` item. Audio parts are not sent yet, so a
-# message that has one is still converted (and the audio dropped).
+# Content part types of a Responses ``message`` item. Audio and video parts aren't among them, so a
+# message that has one is converted like a Chat message (see _user_content_parts).
 _RESPONSES_MESSAGE_PART_TYPES = frozenset({"input_text", "input_image", "input_file", "output_text", "refusal"})
 
 
@@ -1043,11 +1051,17 @@ def _content_part_text(part: Any) -> str:
     return ""
 
 
-def _user_content_parts(content: Any, content_text: str) -> list[dict[str, Any]]:
+def _user_content_parts(
+    content: Any,
+    content_text: str,
+    plan: Optional[ResponsesRequestPlan] = None,
+) -> list[dict[str, Any]]:
     """Map user content to Responses parts in their original order.
     Adjacent text parts are merged into one ``input_text``.
-    Image and file parts are kept (see :func:`_input_media_part`).
-    Other parts (Chat-style ``file`` parts, audio, video) are dropped.
+    With a plan, file, audio and video parts go natively where the rules row takes them, and as
+    text or a note elsewhere (see ``message_attachments``).
+    Without one, image and ``input_file`` parts are kept (see :func:`_input_media_part`), and other
+    parts (Chat-style ``file`` parts, audio, video) are dropped.
     """
     if not isinstance(content, list):
         return [{"type": "input_text", "text": content_text}]
@@ -1061,7 +1075,8 @@ def _user_content_parts(content: Any, content_text: str) -> list[dict[str, Any]]
             pending_text.clear()
 
     for part in content:
-        media = _input_media_part(part)
+        media = user_attachment_part(part, plan) if plan is not None else None
+        media = media or _input_media_part(part)
         if media is not None:
             flush_text()
             parts.append(media)

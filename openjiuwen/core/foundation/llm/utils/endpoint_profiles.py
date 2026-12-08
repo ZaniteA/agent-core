@@ -2,7 +2,7 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
 from copy import deepcopy
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -50,6 +50,19 @@ class ResponsesEndpointRules(BaseModel):
     tool_result_images: bool = False
     # Limits tool images are fitted to; None sends them as they are.
     image_limits: ImageLimits | None = None
+    # Only base64 images are taken: a user-message image given by its URL becomes a note.
+    images_need_data_url: bool = False
+    # Whether PDFs go natively as input_file parts inside a tool's function_call_output.
+    tool_result_files: bool = False
+    # Whether input_file parts are taken in user messages; elsewhere a file goes as its text.
+    user_files: bool = False
+    # How an input_file carries its bytes: True, filename and a data URL; False, bare base64 and no filename.
+    file_data_url: bool = True
+    # Which models take audio and video in user messages: True for all, or model-name prefixes.
+    audio: bool | tuple[str, ...] = False
+    video: bool | tuple[str, ...] = False
+    # The audio part's shape: "nested", input_audio {data, format}; "flat", format and a data URL on the part.
+    audio_part: Literal["nested", "flat"] = "nested"
 
 
 # Image limits per endpoint, from the providers' docs; a row that covers several hosts takes the strictest.
@@ -62,12 +75,15 @@ _DASHSCOPE_IMAGE_LIMITS = ImageLimits(
     max_data_url_chars=50 * 1_048_576, max_side=7680, min_side=11, max_aspect_ratio=200
 )
 _MINIMAX_IMAGE_LIMITS = ImageLimits(max_bytes=10 * 1_048_576, max_aspect_ratio=200)
+# Qwen's omni models take audio and video in user messages (by URL, or base64 under 10 MB).
+_QWEN_OMNI_MODELS = ("qwen3.8-omni",)
 
 
 DEFAULT_RESPONSES_RULES = ResponsesEndpointRules()
 # The ChatGPT-login backend has no endpoint profile of its own.
 CHATGPT_RESPONSES_RULES = ResponsesEndpointRules(
-    name="chatgpt", tool_result_images=True, image_limits=_OPENAI_IMAGE_LIMITS
+    name="chatgpt", tool_result_images=True, image_limits=_OPENAI_IMAGE_LIMITS,
+    tool_result_files=True, user_files=True,
 )
 
 
@@ -106,7 +122,8 @@ ENDPOINT_PROFILES: dict[str, EndpointProfile] = {
     "openai": EndpointProfile(
         name="openai",
         responses_rules=ResponsesEndpointRules(
-            name="openai", tool_result_images=True, image_limits=_OPENAI_IMAGE_LIMITS
+            name="openai", tool_result_images=True, image_limits=_OPENAI_IMAGE_LIMITS,
+            tool_result_files=True, user_files=True,
         ),
     ),
     "openai_compatible": EndpointProfile(name="openai_compatible"),
@@ -119,20 +136,23 @@ ENDPOINT_PROFILES: dict[str, EndpointProfile] = {
     "openrouter": EndpointProfile(
         name="openrouter",
         responses_rules=ResponsesEndpointRules(
-            name="openrouter", tool_result_images=True, image_limits=_OPENROUTER_IMAGE_LIMITS
+            name="openrouter", tool_result_images=True, image_limits=_OPENROUTER_IMAGE_LIMITS,
+            tool_result_files=True, user_files=True, audio=True, video=True,
         ),
     ),
     "siliconflow": EndpointProfile(name="siliconflow"),
     "dashscope": EndpointProfile(
         name="dashscope",
         responses_rules=ResponsesEndpointRules(
-            name="dashscope", tool_result_images=True, image_limits=_DASHSCOPE_IMAGE_LIMITS
+            name="dashscope", tool_result_images=True, image_limits=_DASHSCOPE_IMAGE_LIMITS,
+            audio=_QWEN_OMNI_MODELS, video=_QWEN_OMNI_MODELS, audio_part="flat",
         ),
     ),
     "moonshot": EndpointProfile(
         name="moonshot",
         responses_rules=ResponsesEndpointRules(
-            name="moonshot", tool_result_images=True, image_limits=_MOONSHOT_IMAGE_LIMITS
+            name="moonshot", tool_result_images=True, image_limits=_MOONSHOT_IMAGE_LIMITS,
+            images_need_data_url=True,
         ),
     ),
     "minimax": EndpointProfile(
@@ -147,7 +167,9 @@ ENDPOINT_PROFILES: dict[str, EndpointProfile] = {
     # Zhipu documents a text-only function_call_output, so its tool images stay in a separate message.
     "zhipu": EndpointProfile(
         name="zhipu",
-        responses_rules=ResponsesEndpointRules(name="zhipu", image_limits=_ZHIPU_IMAGE_LIMITS),
+        responses_rules=ResponsesEndpointRules(
+            name="zhipu", image_limits=_ZHIPU_IMAGE_LIMITS, user_files=True, file_data_url=False
+        ),
     ),
     "mimo": EndpointProfile(name="mimo"),
     # Self-hosted vLLM/SGLang-style OpenAI-compatible gateways. These honor
