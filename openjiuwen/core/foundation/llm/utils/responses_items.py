@@ -41,6 +41,8 @@ from openjiuwen.core.foundation.llm.utils.endpoint_profiles import responses_rul
 RESPONSES_ITEMS_KEY = "responses_items"
 RESPONSES_ITEMS_VERSION = 1
 
+# Fields of a reasoning item that hold a sealed copy: OpenAI's, and the one OpenRouter uses for some models.
+_SEALED_FIELDS = ("encrypted_content", "signature")
 # Fields a saved item keeps, by item type. Any other type is kept whole.
 _KEPT_FIELDS = {
     "message": ("role", "status", "phase"),
@@ -146,7 +148,7 @@ def reasoning_texts(item: Mapping[str, Any]) -> list[str]:
 
 def is_sealed_reasoning(item: Mapping[str, Any]) -> bool:
     """Whether a reasoning item holds a sealed copy, readable only by the model that wrote it."""
-    return bool(item.get("encrypted_content") or item.get("signature"))
+    return any(item.get(name) for name in _SEALED_FIELDS)
 
 
 def saved_reasoning_budget(metadata: Any) -> tuple[str, int]:
@@ -186,8 +188,9 @@ def saved_reasoning_budget(metadata: Any) -> tuple[str, int]:
 def body_without_sealed_reasoning(body: Any) -> Any:
     """A Responses request body for traces: each input item's sealed copy cut down to its length.
 
-    ``encrypted_content`` becomes ``"<N characters left out>"``. A body without one comes back
-    as it is; otherwise it is copied, so the body that is sent never changes.
+    Each field :func:`is_sealed_reasoning` reads (``encrypted_content``, and OpenRouter's
+    ``signature``) becomes ``"<N characters left out>"``. A body without one comes back as it
+    is; otherwise it is copied, so the body that is sent never changes.
     """
     if not isinstance(body, Mapping) or not isinstance(body.get("input"), list):
         return body
@@ -199,9 +202,11 @@ def body_without_sealed_reasoning(body: Any) -> Any:
 
 
 def _without_sealed_copy(item: Any) -> Any:
-    if not isinstance(item, Mapping) or not isinstance(item.get("encrypted_content"), str):
+    if not isinstance(item, Mapping):
         return item
-    return {**item, "encrypted_content": f"<{len(item['encrypted_content'])} characters left out>"}
+    cut = {name: f"<{len(item[name])} characters left out>"
+           for name in _SEALED_FIELDS if isinstance(item.get(name), str)}
+    return {**item, **cut} if cut else item
 
 
 def _without_items(message: Any) -> Any:
