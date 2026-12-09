@@ -115,7 +115,7 @@ Asynchronously invoke LLM, returning complete assistant message.
 你好！我是一个AI助手，可以帮助你解答问题和完成各种任务。
 ```
 
-### async stream(messages: Union[str, List[BaseMessage], List[dict]], *, tools: Union[List[ToolInfo], List[dict], None] = None, temperature: Optional[float] = None, top_p: Optional[float] = None, max_tokens: Optional[int] = None, stop: Union[Optional[str], None] = None, model: str = None, output_parser: Optional[BaseOutputParser] = None, timeout: float = None, **kwargs) -> AsyncIterator[AssistantMessageChunk]
+### async stream(messages: Union[str, List[BaseMessage], List[dict]], *, tools: Union[List[ToolInfo], List[dict], None] = None, temperature: Optional[float] = None, top_p: Optional[float] = None, max_tokens: Optional[int] = None, stop: Union[Optional[str], None] = None, model: str = None, output_parser: Optional[BaseOutputParser] = None, timeout: float = None, stream_events: bool = False, **kwargs) -> AsyncIterator[AssistantMessageChunk]
 
 Asynchronously stream LLM invocation, returning assistant messages chunk by chunk.
 
@@ -130,6 +130,7 @@ Asynchronously stream LLM invocation, returning assistant messages chunk by chun
 * **model** (str, optional): Model name, takes precedence over model_name in model_config. Default value: `None`.
 * **output_parser** (BaseOutputParser, optional): Output parser for parsing model-returned content. Default value: `None`.
 * **timeout** (float, optional): Request timeout in seconds. Default value: `None`.
+* **stream_events** (bool, optional): When `True`, the chunks also carry typed updates (`ModelStreamEvent`) in `AssistantMessageChunk.stream_events`, and some chunks hold only updates: skip those when counting or timing output (`carries_only_stream_events()`). OpenAI Responses API mode only (`ResponsesModelClient`, `OpenAIAccountModelClient`, and `OpenAIModelClient` with `api_mode="responses"`); with any other client, `Model.stream` drops it and logs one warning per model. It is never sent to the provider. Default value: `False`.
 * **kwargs**: Variadic parameters, passed through to ModelClient.
 
 **Returns**:
@@ -273,6 +274,8 @@ class openjiuwen.core.foundation.llm.model_clients.responses_model_client.Respon
 Inherits `BaseModelClient`, calls the OpenAI Responses API (`POST {api_base}/responses`) with an API key. `Model` and `create_model_client` use it when `client_provider="OpenAI"` (or a provider name that maps to it) and `api_mode="responses"`; Chat Completions stays with `OpenAIModelClient`, and the Anthropic and IntelliRouter clients ignore `api_mode="responses"` and log a warning. Built directly, it expects `api_mode="responses"`: when the config leaves `api_mode` unset, the client uses a copy of it with that value, and any other value raises an error. Its HTTP client cache is the one `OpenAIModelClient` keeps for Responses mode, so `OpenAIModelClient.aclose` / `aclose_connections` close it too. Under the DashScope alias it also provides `generate_image`, `generate_speech` and `generate_video`. KV-cache affinity works with Chat Completions only: this client always reports it as unsupported, and with `extensions.kv_cache.mode="affinity"` it logs one warning. An `OpenAIModelClient` with `api_mode="responses"`, built directly or found in the client registry as a subclass, is deprecated: it logs a warning once and hands its calls to `ResponsesModelClient`. A subclass's overrides don't apply to these calls: put Responses-mode overrides in a subclass of `ResponsesModelClient`.
 
 A stream that breaks before `response.completed` (cut off, dropped or garbled) fails with a `MODEL_CALL_FAILED` error caused by `ResponsesStreamInterruptedError` (`openjiuwen.core.foundation.llm.utils`, with `reason` and `partial`); `OpenAIAccountModelClient` does the same.
+
+With `Model.stream(..., stream_events=True)` the chunks also carry typed updates; see `ModelStreamEvent`. `OpenAIAccountModelClient` does the same.
 
 Each reply keeps the output items the model returned in `metadata["responses_items"]`: on the message `invoke` returns, and in `stream` on the chunk of the closing event (`response.completed` or `response.incomplete`). The value holds `version`, `origin` (provider key, API host and requested model), `reasoning_tokens` and `items`. Reasoning items, encrypted content included, and other item types are kept whole; a message item keeps only `role`, `status` and `phase`, and a function-call item only `call_id`, `name` and `status`, since the text and arguments are on the message. Chat Completions requests never carry the value, the model logs leave it out, and traces show only the items' count and types. `OpenAIAccountModelClient` does the same.
 
@@ -424,6 +427,38 @@ Message chunk base class, inheriting from `BaseMessage`, supports content merge 
 ## class openjiuwen.core.foundation.llm.schema.message_chunk.AssistantMessageChunk
 
 Streaming chunk of assistant message, inheriting from `AssistantMessage` and `BaseMessageChunk`. Supports merging with another `AssistantMessageChunk` (content, tool_calls merge fragments by id (Responses fragments by item id), usage_metadata, finish_reason, etc. take the latter or merge).
+
+`stream_events` (tuple[ModelStreamEvent, ...]) holds the typed updates a caller asked for with `Model.stream(stream_events=True)`. It is left out of `model_dump()` and `repr`, and merging chunks with `+` drops it. `carries_only_stream_events()` returns `True` for a chunk that holds updates and nothing else.
+
+---
+
+## class openjiuwen.core.foundation.llm.schema.stream_event.ModelStreamEvent
+
+A typed stream update (frozen, but a `provider_event` update can't be hashed). With `Model.stream(..., stream_events=True)`, a provider event's updates ride on its chunk, in `AssistantMessageChunk.stream_events`; an event that adds no text, reasoning or tool call gets a chunk that holds only updates. Such chunks don't count as output for the stream timeouts, and traces skip them. The chunks' other fields are the same as without the option.
+
+The updates carry the provider's output as received: an `LLM_STREAM_OUTPUT` transform that changes a chunk's text must also change or drop its deltas, and one that builds a new chunk from `model_dump()` must copy `stream_events` over.
+
+* **kind** (ModelStreamEventKind): What happened; see below.
+* **response_id**, **model** (str, optional): The response's id and model.
+* **item_id**, **item_type**, **output_index** (optional): The output item an item update belongs to. A function call also has **call_id**, **name** and **tool_call_index** (the `ToolCall.index` of its chunks).
+* **delta** (str): The text a delta adds; **refusal** (bool) marks refusal text.
+* **part** (`text` or `summary`), **part_index** (int, optional): Where a reasoning delta comes from.
+* **status**, **reason**, **message** (str, optional): The item's or response's status, the incomplete or failure reason, and the error's message.
+* **open_item_ids** (tuple[str, ...]): The items started but not done when the stream failed.
+* **event_type**, **data**: For `provider_event`, the event's type and the event as received.
+
+`ModelStreamEventKind` values, in the order they come:
+
+* `response_started`, once.
+* For each output item:
+  * `item_started`.
+  * Its `reasoning_delta`, `text_delta` or `arguments_delta` updates. Text, reasoning or arguments that arrive only when the item closes, or only in the closing event's output list, come as one delta, so the joined deltas equal what the merged chunks hold.
+  * `item_done`, with no content: the whole items are in the closing chunk's `metadata["responses_items"]`.
+* Last, one closing update:
+  * `response_done`, on the chunk of `response.completed` or `response.incomplete`.
+  * `response_failed` (`response.failed`, `error` or `response.cancelled`) or `stream_interrupted` (with the `reason` of `ResponsesStreamInterruptedError`), on a chunk of its own once the error is reported (the `LLM_CALL_ERROR` callback and the error log). Then the error is raised; a reader that stops at this update gets no exception.
+
+A `Model.stream` timeout, or a reader that stops early, ends with no closing update. `provider_event` carries, in stream order, the events the parser doesn't read, such as `response.metadata` and hosted-tool events; `content_part.*`, `reasoning_summary_part.*` and the `.done` events of text, reasoning and arguments give no update.
 
 ---
 
