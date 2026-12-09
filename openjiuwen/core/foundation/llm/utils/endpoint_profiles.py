@@ -33,8 +33,10 @@ class ResponsesEndpointRules(BaseModel):
               (``encrypted_content`` or ``signature``) and came from the same provider, host
               and model. Otherwise its readable text goes as a short assistant message
               marked as earlier reasoning.
-            - ``"sealed_or_text"``: the same, but the fallback is a reasoning item holding
-              only the readable text.
+            - ``"sealed_or_own_text"``: the same, but the model that wrote readable reasoning
+              with no sealed copy gets it back as a reasoning item holding the text.
+            - ``"sealed_or_text"``: the same, but the fallback is always a reasoning item
+              holding only the readable text.
             - ``"text"``: always a reasoning item holding only the readable text; never a
               sealed copy.
             - ``"none"``: nothing (today's request).
@@ -42,14 +44,18 @@ class ResponsesEndpointRules(BaseModel):
             sealed copy (``reasoning.summary``, ``include``), so later turns can send them back.
         all_turns_models: Model name prefixes that document ``reasoning.context``; a reasoning
             request to one of them sends ``"all_turns"``, so earlier turns' reasoning is used.
+        reasoning_item_ids: A reasoning item rebuilt from readable text carries an ``id``: the
+            saved one when it goes back to the model that wrote it, else a fresh ``rs_`` id.
+            Servers that read ``input`` with OpenAI's types (vLLM, SGLang) require one.
     """
 
     model_config = ConfigDict(frozen=True)
 
     name: str = "default"
-    reasoning_replay: Literal["sealed", "sealed_or_text", "text", "none"] = "none"
+    reasoning_replay: Literal["sealed", "sealed_or_own_text", "sealed_or_text", "text", "none"] = "none"
     request_reasoning_items: bool = False
     all_turns_models: tuple[str, ...] = ()
+    reasoning_item_ids: bool = False
 
 
 DEFAULT_RESPONSES_RULES = ResponsesEndpointRules()
@@ -107,8 +113,9 @@ ENDPOINT_PROFILES: dict[str, EndpointProfile] = {
     ),
     "openrouter": EndpointProfile(
         name="openrouter",
+        # OpenRouter takes earlier items back unchanged, so a model's own readable reasoning goes as an item.
         responses_rules=ResponsesEndpointRules(
-            name="openrouter", reasoning_replay="sealed", request_reasoning_items=True
+            name="openrouter", reasoning_replay="sealed_or_own_text", request_reasoning_items=True
         ),
     ),
     "siliconflow": EndpointProfile(name="siliconflow"),
@@ -131,7 +138,8 @@ ENDPOINT_PROFILES: dict[str, EndpointProfile] = {
     # enable_thinking / chat_template_kwargs instead of the official vendor
     # thinking controls, regardless of which model family they serve.
     "vllm": EndpointProfile(
-        name="vllm", responses_rules=ResponsesEndpointRules(name="vllm", reasoning_replay="text")
+        name="vllm",
+        responses_rules=ResponsesEndpointRules(name="vllm", reasoning_replay="text", reasoning_item_ids=True),
     ),
     "ollama": EndpointProfile(
         name="ollama",
@@ -143,7 +151,9 @@ ENDPOINT_PROFILES: dict[str, EndpointProfile] = {
     ),
     "sglang": EndpointProfile(
         name="sglang",
-        responses_rules=ResponsesEndpointRules(name="sglang", reasoning_replay="sealed_or_text"),
+        responses_rules=ResponsesEndpointRules(
+            name="sglang", reasoning_replay="sealed_or_text", reasoning_item_ids=True
+        ),
     ),
 }
 

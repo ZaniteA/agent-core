@@ -168,6 +168,48 @@ def test_a_text_row_never_gets_a_sealed_copy_even_from_its_own_model():
     assert items[0] == _readable("Plan.")
 
 
+_DEEPSEEK_ON_OPENROUTER = "deepseek/deepseek-v4-flash"
+
+
+@pytest.mark.parametrize(("model", "sent"), [
+    pytest.param(_DEEPSEEK_ON_OPENROUTER, _readable("Plan."), id="same_model_gets_a_reasoning_item"),
+    pytest.param("anthropic/claude-haiku-4.5", _earlier_reasoning("Plan."), id="other_model_gets_text"),
+])
+def test_openrouter_takes_a_model_s_own_readable_reasoning_back_as_an_item(model, sent):
+    """OpenRouter takes earlier items back unchanged; only another model's reasoning goes as marked text."""
+    saved = {"type": "reasoning", "id": "rs_1", "summary": [], "content": [{"type": "reasoning_text", "text": "Plan."}]}
+    origin = request_origin(_config(_OPENROUTER), model=_DEEPSEEK_ON_OPENROUTER)
+    history = [_reply(saved, _call(), origin=origin), ToolMessage(content="Sunny.", tool_call_id="call_1")]
+
+    items = _reasoning_and_calls(_sent_input(history, _OPENROUTER, model=model))
+
+    assert items[0] == sent
+
+
+_VLLM = {**_SELF_HOSTED, "endpoint_profile": "vllm"}
+_SGLANG = {**_SELF_HOSTED, "endpoint_profile": "sglang"}
+
+
+@pytest.mark.parametrize(("client", "saved", "model", "item_id"), [
+    pytest.param(_VLLM, _readable("Plan."), "qwen4-32b", "rs_saved", id="vllm_same_model_keeps_the_saved_id"),
+    pytest.param(_VLLM, _readable("Plan."), "qwen4-8b", None, id="vllm_other_model_gets_a_fresh_id"),
+    pytest.param(_SGLANG, _sealed("Plan."), "qwen4-8b", None, id="sglang_text_fallback_gets_a_fresh_id"),
+])
+def test_vllm_and_sglang_get_readable_reasoning_items_with_an_id(client, saved, model, item_id):
+    """These servers read ``input`` with OpenAI's types, where a reasoning item's ``id`` is required."""
+    origin = request_origin(_config(client), model="qwen4-32b")
+    history = [_reply({**saved, "id": "rs_saved"}, _call(), origin=origin),
+               ToolMessage(content="Sunny.", tool_call_id="call_1")]
+
+    sent = _reasoning_and_calls(_sent_input(history, client, model=model))[0]
+
+    assert {key: value for key, value in sent.items() if key != "id"} == _readable("Plan.")
+    if item_id is not None:
+        assert sent["id"] == item_id
+    else:
+        assert sent["id"].startswith("rs_") and sent["id"] != "rs_saved"
+
+
 def test_reasoning_with_no_readable_text_is_dropped_where_its_sealed_copy_cannot_go():
     unreadable = {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "gAAAA-sealed"}
     history = [_reply(unreadable, _call(), origin=_SAVED_ON_OPENAI),
