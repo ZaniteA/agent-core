@@ -280,6 +280,16 @@ class openjiuwen.core.foundation.llm.model_clients.responses_model_client.Respon
 
 每次回复都会在 `metadata["responses_items"]` 中保存模型返回的输出项：`invoke` 返回的消息带有该键；`stream` 则在结束事件（`response.completed` 或 `response.incomplete`）对应的块上带有该键。该值包含 `version`、`origin`（provider 键、API 主机与请求的模型）、`reasoning_tokens` 与 `items`。推理项（包括加密内容）及其他类型的输出项完整保存；消息项只保留 `role`、`status` 与 `phase`，函数调用项只保留 `call_id`、`name` 与 `status`，因为文本与参数已在消息中。Chat Completions 请求从不携带该值，模型日志不记录它，轨迹与调测信息只显示输出项的数量与类型。`OpenAIAccountModelClient` 同样如此。
 
+为 Chat Completions 编写的设置会在请求发出前处理（`OpenAIAccountModelClient` 同样如此）：
+
+* **思考开关**（`thinking`、`enable_thinking`、`chat_template_kwargs.enable_thinking` 与 `reasoning_effort`）转换为 `reasoning` 设置。关闭思考时发送 `reasoning: {"effort": "none"}`；对已知总是思考的模型则不发送 `reasoning`。取值无法识别的开关（如 `enable_thinking: 1`）不发送，并记录警告。
+* **哪个 reasoning 设置生效**：调用（关键字参数或 `extra_body`）优先于模型配置。在调用内、在模型配置内，优先级从高到低依次为：直接传入的 `reasoning` 字典、开关（任一关闭思考的开关优先）、`ReasoningConfig`。开关会整体替换被它覆盖的设置，`summary` 等键不会保留，并记录警告。
+* **输出上限**：未设置 `max_tokens` 时使用 `max_completion_tokens`。
+* **尝试发送**：`seed`、`logit_bias`、`presence_penalty`、`frequency_penalty`、`prediction`、`logprobs`、`top_logprobs`、`return_token_ids` 与 `chat_template_kwargs` 按原样发送。provider 拒绝其中某个字段或拒绝 `effort: "none"` 时，请求会去掉它重新发送一次；重发成功后，客户端对该模型不再发送它。
+* **从不发送**：`n`、`thinking_budget`、`thinking_strategy` 与 `thinking.budget_tokens`（每个客户端记录一次警告），以及 KV Cache 亲和字段。
+
+类型不是 `function` 的工具（`web_search`、`mcp`、`namespace` 等）按原样发出，函数工具保留 `defer_loading` 等额外键。哪些工具类型可用取决于 provider：DeepSeek、Qwen、vLLM 与 SGLang 等会忽略不支持的工具类型，且不报错。
+
 **参数**：
 
 * **model_config**(ModelRequestConfig)：模型请求参数。

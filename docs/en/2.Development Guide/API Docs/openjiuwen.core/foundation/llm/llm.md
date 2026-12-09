@@ -276,6 +276,16 @@ A stream that breaks before `response.completed` (cut off, dropped or garbled) f
 
 Each reply keeps the output items the model returned in `metadata["responses_items"]`: on the message `invoke` returns, and in `stream` on the chunk of the closing event (`response.completed` or `response.incomplete`). The value holds `version`, `origin` (provider key, API host and requested model), `reasoning_tokens` and `items`. Reasoning items, encrypted content included, and other item types are kept whole; a message item keeps only `role`, `status` and `phase`, and a function-call item only `call_id`, `name` and `status`, since the text and arguments are on the message. Chat Completions requests never carry the value, the model logs leave it out, and traces show only the items' count and types. `OpenAIAccountModelClient` does the same.
 
+Settings written for Chat Completions are handled before the request goes out (`OpenAIAccountModelClient` does the same):
+
+* **Thinking switches** (`thinking`, `enable_thinking`, `chat_template_kwargs.enable_thinking` and `reasoning_effort`) become the `reasoning` setting. Thinking off sends `reasoning: {"effort": "none"}`, or no `reasoning` for a model known to always think. A switch with an unknown value, such as `enable_thinking: 1`, is left out with a warning.
+* **Which reasoning setting wins:** the call (keywords or `extra_body`) beats the model config. Within each, strongest first: a `reasoning` dict passed as given, the switches (any that turns thinking off wins), a `ReasoningConfig`. A switch replaces the setting it beats whole, so keys such as `summary` are dropped, with a warning.
+* **Output limit:** `max_completion_tokens`, when `max_tokens` is not set.
+* **Tried:** `seed`, `logit_bias`, `presence_penalty`, `frequency_penalty`, `prediction`, `logprobs`, `top_logprobs`, `return_token_ids` and `chat_template_kwargs` are sent as given. If the provider refuses one, or refuses `effort: "none"`, the request is sent again without it; once that works, the client leaves it out for that model.
+* **Never sent:** `n`, `thinking_budget`, `thinking_strategy` and `thinking.budget_tokens` (one warning per client), and the KV-cache affinity fields.
+
+Tools of a type other than `function` (`web_search`, `mcp`, `namespace`, ...) go out unchanged, and function tools keep extra keys such as `defer_loading`. Which tool types work depends on the provider: some, such as DeepSeek, Qwen, vLLM and SGLang, ignore a tool type they don't support with no error.
+
 **Parameters**:
 
 * **model_config** (ModelRequestConfig): Model request parameters.
