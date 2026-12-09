@@ -18,6 +18,7 @@ from openjiuwen.core.foundation.llm.reasoning import (
 from openjiuwen.core.foundation.llm.reasoning_profiles import (
     MODEL_REASONING_FALLBACKS,
     REASONING_PROFILES,
+    profile_reasoning_capability,
 )
 from openjiuwen.core.foundation.llm.schema.config import (
     ModelClientConfig,
@@ -77,6 +78,13 @@ def test_fallback_rows_stay_in_sync_with_home_provider_rows() -> None:
                 f"Fallback pattern {pattern!r} has no matching {provider!r} row in "
                 "REASONING_PROFILES; update both tables together."
             )
+            assert profile_reasoning_capability(fallback, "responses") == profile_reasoning_capability(
+                source, "responses"
+            ), f"Fallback Responses capability for {pattern!r} diverged from the {provider!r} row."
+            if fallback.responses_capability is not None:
+                # A row with responses_capability changes only Responses mode: on other hosts,
+                # Chat and Anthropic mode keep what they sent before, so only Responses follows the home row.
+                continue
             assert fallback.capability == source.capability, (
                 f"Fallback capability for {pattern!r} diverged from the {provider!r} row."
             )
@@ -95,12 +103,12 @@ def test_provider_reasoning_rules_expose_provider_scoped_patterns() -> None:
     zhipu_rules = get_provider_reasoning_rules(provider="Zhipu", endpoint_profile="zhipu")
     glm52 = next(rule for rule in zhipu_rules if "glm-5.2*" in rule["patterns"])
     assert glm52["capabilities"]["openai"]["options"] == ["off", "high", "max"]
-    glm53 = next(rule for rule in zhipu_rules if "glm-5.3*" in rule["patterns"])
-    assert glm53["capabilities"]["openai"] == {
+    glm53_flash = next(rule for rule in zhipu_rules if "glm-5.3-flash*" in rule["patterns"])
+    assert glm53_flash["capabilities"]["openai"] == {
         "options": ["low", "high", "max"],
         "recommended": "max",
     }
-    assert glm53["capabilities"]["anthropic"]["options"] == []
+    assert glm53_flash["capabilities"]["anthropic"]["options"] == []
 
     # Qianfan proxies GLM with a plain toggle: provider rules must reflect the
     # gateway-specific capability, not the home-vendor fallback.
