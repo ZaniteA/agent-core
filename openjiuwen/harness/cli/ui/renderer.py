@@ -76,10 +76,33 @@ CHUNK_TOOL_RESULT = "tool_result"
 CHUNK_TODO_UPDATED = "todo.updated"
 CHUNK_CONTROLLER_OUTPUT = "controller_output"
 CHUNK_LLM_STREAM_RESTART = "llm_stream_restart"
-# Chunks of one model answer, its restarts included; any other chunk ends the answer.
-_MODEL_ANSWER_CHUNKS = frozenset(
-    {CHUNK_LLM_OUTPUT, CHUNK_LLM_REASONING, CHUNK_LLM_STREAM_RESTART, "llm_stream_event"}
-)
+# Chunks a model answer streams, one after another.
+_MODEL_ANSWER_CHUNKS = frozenset({CHUNK_LLM_OUTPUT, CHUNK_LLM_REASONING, "llm_stream_event"})
+
+
+class _AnswerStart:
+    """Where the text of the latest model answer starts in a list of text parts.
+
+    A model answer streams its chunks one after another. Other chunks (usage reports, tool
+    calls, messages) come between answers, and also between a failed answer and its
+    restart, so a restart drops the text added since the latest answer's first chunk.
+    """
+
+    def __init__(self) -> None:
+        self._start = 0
+        self._in_answer = False
+
+    def see(self, chunk_type: str, parts: list[str]) -> None:
+        """Note a chunk before its text goes into ``parts``; on a restart, drop the answer's text."""
+        if chunk_type == CHUNK_LLM_STREAM_RESTART:
+            del parts[self._start:]
+            self._in_answer = False
+        elif chunk_type in _MODEL_ANSWER_CHUNKS:
+            if not self._in_answer:
+                self._start = len(parts)
+            self._in_answer = True
+        else:
+            self._in_answer = False
 
 
 def _restart_line(payload: Any) -> str:
@@ -306,16 +329,15 @@ async def render_stream(
     todo_items: Optional[list[dict[str, Any]]] = None
     visible_chunk_seen = False
     seen_chunk_types: set[str] = set()
-    # Where the text of the model answer now streaming starts in result_parts.
-    answer_start = 0
+    # Drops the text of a model answer that restarts from result_parts.
+    answer_start = _AnswerStart()
 
     async for chunk in stream:
         chunk_count += 1
         chunk_type = getattr(chunk, "type", "")
         if chunk_type:
             seen_chunk_types.add(chunk_type)
-        if chunk_type not in _MODEL_ANSWER_CHUNKS:
-            answer_start = len(result_parts)
+        answer_start.see(chunk_type, result_parts)
 
         if chunk_type != CHUNK_LLM_OUTPUT and in_llm_output:
             _write_terminal("\n")
@@ -335,8 +357,7 @@ async def render_stream(
                 visible_chunk_seen = True
 
         elif chunk_type == CHUNK_LLM_STREAM_RESTART:
-            # The answer shown so far is dropped; the next attempt streams it again.
-            del result_parts[answer_start:]
+            # The answer shown so far was dropped above; the next attempt streams it again.
             has_llm_output = bool(result_parts)
             console.print(f"[dim]  \u26a0 {_restart_line(chunk.payload)}[/dim]")
             visible_chunk_seen = True
