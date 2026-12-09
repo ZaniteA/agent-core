@@ -44,12 +44,13 @@ from openjiuwen.core.foundation.llm.utils.responses_settings import (
     TRIED_FIELDS,
     choose_reasoning,
     take_chat_only_settings,
+    turns_thinking_off,
 )
 from openjiuwen.core.foundation.llm.utils.responses_transport import (
     OpenAIAccountResponsesTransport,
     SharedResponsesClients,
 )
-from openjiuwen.core.foundation.llm.utils.responses_utils import build_request_body
+from openjiuwen.core.foundation.llm.utils.responses_utils import build_request_body, expand_nested_extra_body
 from openjiuwen.core.foundation.tool import ToolInfo
 from openjiuwen.core.runner.callback import trigger
 from openjiuwen.core.runner.callback.events import LLMCallEvents
@@ -345,18 +346,26 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
             # Neither the call nor the model config sets reasoning: send this backend's default.
             reasoning = dict(defaults.reasoning)
         plan = resolve_request_plan(self.model_client_config, model=final_model)
-        if _asks_for_reasoning_items(plan, reasoning):
-            # Ask for what later turns send back (design 5.4). A setting the caller made wins.
-            reasoning = dict(reasoning)
-            reasoning.setdefault("summary", "auto")
-            if final_model.lower().startswith(plan.rules.all_turns_models):
-                reasoning.setdefault("context", "all_turns")
-            if not include_reasoning_set:
-                include_reasoning = True
         # Body fields from the reasoning plan first; the model config and then the call override them.
         resolved_extra_body = dict(reasoning_params.get("extra_body") or {})
         resolved_extra_body.update(request_extra)
         resolved_extra_body.update(extra_body or {})
+        # A reasoning dict in an extra body replaces the planned one whole, so the asks follow what is sent.
+        sent_extra_body = expand_nested_extra_body(resolved_extra_body)
+        reasoning_in_extra_body = "reasoning" in sent_extra_body
+        sent_reasoning = sent_extra_body["reasoning"] if reasoning_in_extra_body else reasoning
+        if _asks_for_reasoning_items(plan, sent_reasoning):
+            # Ask for what later turns send back (design 5.4). A setting the caller made wins.
+            sent_reasoning = dict(sent_reasoning)
+            sent_reasoning.setdefault("summary", "auto")
+            if final_model.lower().startswith(plan.rules.all_turns_models):
+                sent_reasoning.setdefault("context", "all_turns")
+            if reasoning_in_extra_body:
+                resolved_extra_body["reasoning"] = sent_reasoning
+            else:
+                reasoning = sent_reasoning
+            if not include_reasoning_set:
+                include_reasoning = True
 
         return build_request_body(
             model=final_model,
@@ -722,9 +731,10 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
 def _asks_for_reasoning_items(plan: ResponsesRequestPlan, reasoning: Any) -> bool:
     """Whether a request asks for the reasoning items later turns send back.
 
-    Only a reasoning request does: thinking off (``effort: "none"``) and no reasoning setting
-    don't count. The endpoint's row must take the asks, and ``reasoning_replay`` must be on.
+    Only a reasoning request does: thinking off (``effort: "none"``, or a raw dict such as
+    ``{"enabled": False}``) and no reasoning setting don't count. The endpoint's row must take
+    the asks, and ``reasoning_replay`` must be on.
     """
     if plan.options.reasoning_replay == "off" or not plan.rules.request_reasoning_items:
         return False
-    return isinstance(reasoning, Mapping) and bool(reasoning) and reasoning.get("effort") != "none"
+    return isinstance(reasoning, Mapping) and bool(reasoning) and not turns_thinking_off(reasoning)
