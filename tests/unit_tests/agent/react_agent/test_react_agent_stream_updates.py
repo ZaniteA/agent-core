@@ -293,6 +293,29 @@ async def test_a_waiting_instruction_stops_the_answer_only_when_asked(interrupt_
     assert any("[STEERING] answer in French" in _text_of(content) for role, content in history if role == "user")
 
 
+class _OneInstructionPerCall(AgentRail):
+    """Lets each model call take one waiting instruction, as TeamPolicyRail can for team members."""
+
+    async def before_steering_drain(self, ctx):
+        ctx.inputs.limit = 1
+
+
+@pytest.mark.asyncio
+async def test_instructions_held_back_for_later_calls_dont_stop_their_answers():
+    model, bodies = _scripted_model([(_message("Answer", " number ", str(n), "."), None) for n in (1, 2, 3)])
+    agent = _agent(model, interrupt_stream_on_steer=True)
+    await agent.register_rail(_OneInstructionPerCall())
+    queue = asyncio.Queue()
+    for instruction in ("one", "two", "three"):
+        queue.put_nowait(instruction)
+
+    result = await agent.invoke(_inputs("start", _steering_queue=queue), _streaming=True)
+
+    assert result["output"] == "Answer number 3."
+    answers = [_text_of(item.get("content")) for item in bodies[-1]["input"] if item.get("role") == "assistant"]
+    assert answers == ["Answer number 1.", "Answer number 2."]
+
+
 def _text_of(content: Any) -> str:
     if isinstance(content, str):
         return content

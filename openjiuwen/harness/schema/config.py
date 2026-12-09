@@ -260,7 +260,7 @@ class DeepAgentConfig:
             as ``llm_stream_event`` frames (OpenAI Responses API models only).
             Off by default; copied to the inner ReAct agent.
         interrupt_stream_on_steer: Stop a streaming model answer as soon as a
-            user instruction (steer) is waiting. Off by default; copied to the
+            user instruction (steer) arrives. Off by default; copied to the
             inner ReAct agent.
     """
 
