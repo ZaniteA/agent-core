@@ -70,9 +70,9 @@ _MAX_TOP_P_CACHE_ENTRIES = 128
 _MAX_TEMPERATURE_CACHE_ENTRIES = 128
 _MAX_FIELD_CACHE_ENTRIES = 128
 # OpenAI refuses a readable summary until the organisation is verified ("...verified to generate
-# reasoning summaries"), with param "reasoning.summary".
+# reasoning summaries"), with param "reasoning.summary". A router may pass the error on wrapped, without a param.
 _REASONING_SUMMARY_PARAM = "reasoning.summary"
-_REASONING_SUMMARY_TEXT = re.compile(r"\breasoning summar(?:y|ies)\b")
+_REASONING_SUMMARY_TEXT = re.compile(r"\breasoning(?: summar(?:y|ies)\b|\.summary\b)")
 _MAX_REASONING_SUMMARY_CACHE_ENTRIES = 128
 _TEMPERATURE_FIELD = re.compile(r"\btemperature\b")
 _UNSUPPORTED_TEMPERATURE = re.compile(
@@ -103,7 +103,9 @@ class RequestParameterFallback:
     recovery on every request, not only inside the scope, for the Responses clients:
     it counts only a refusal of ``reasoning.effort: "none"``. ``retry_without_reasoning_summary``
     retries a refused ``reasoning.summary`` without it, so the request still gets its answer
-    (with no readable summary). Each refusal is remembered only once a retry without the field works.
+    (with no readable summary), but only a summary the client added (``summary_added``): a value
+    the caller set is sent, and refused, as given. Each refusal is remembered only once a retry
+    without the field works.
     """
 
     def __init__(
@@ -133,7 +135,11 @@ class RequestParameterFallback:
         self._rejected_top_p: OrderedDict[tuple[str, str], None] = OrderedDict()
         self._rejected_fields: OrderedDict[tuple[str, str], None] = OrderedDict()
 
-    def apply_cached(self, params: dict[str, Any]) -> dict[str, Any]:
+    def apply_cached(self, params: dict[str, Any], *, summary_added: bool = False) -> dict[str, Any]:
+        """``params`` without the fields refused before (see the class docstring).
+
+        A remembered summary refusal leaves out only a summary the client added (``summary_added``).
+        """
         if self._retry_without_stop and "stop" in params and self._model_key(params) in self._models_rejecting_stop:
             params = self._without_stop(params)
         model_key = self._model_key(params)
@@ -142,6 +148,7 @@ class RequestParameterFallback:
                 params = self._without_field(params, name)
         if (
             self._retry_without_reasoning_summary
+            and summary_added
             and model_key in self._models_rejecting_reasoning_summary
             and self._has_reasoning_summary(params)
         ):
@@ -169,7 +176,13 @@ class RequestParameterFallback:
         params: dict[str, Any],
         *,
         is_stream: bool,
+        summary_added: bool = False,
     ) -> Any:
+        """Send ``params`` with ``create``, retrying once per refused setting the policy covers.
+
+        ``summary_added``: the request's ``reasoning.summary`` was added by the client, not set by
+        the caller, so a refusal of it is retried without it.
+        """
         scoped = is_disabled_thinking_fallback_allowed()
         retry_temperature = scoped or self._retry_without_temperature
         retry_disabled_thinking = scoped or self._retry_without_disabled_reasoning
@@ -183,7 +196,7 @@ class RequestParameterFallback:
         ):
             return await create(**params)
 
-        request_params = self.apply_cached(params)
+        request_params = self.apply_cached(params, summary_added=summary_added)
         model_key = self._model_key(request_params)
         # A refused temperature or top_p, with the value sent; remembered once the retry works.
         rejected_sampling: dict[str, Any] = {}
@@ -214,6 +227,7 @@ class RequestParameterFallback:
                     rejected_option = "top_p"
                 elif (
                     self._retry_without_reasoning_summary
+                    and summary_added
                     and self._has_reasoning_summary(request_params)
                     and self._rejects_reasoning_summary(exc)
                 ):
