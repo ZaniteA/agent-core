@@ -106,12 +106,14 @@ async def test_a_three_round_tool_loop_sends_each_reasoning_back_before_its_call
     fake_model_server, client, sent_reasoning
 ):
     """V-06 through the real client: round 3 carries both earlier rounds' reasoning, each just before its call."""
+    # As OpenAI does, the server sends a sealed copy only where the request asks for one.
+    fake_model_server.seal_only_when_asked = True
     fake_model_server.add_reply(reasoning="Paris first.", sealed_reasoning="sealed-1",
                                 tool_calls=[FakeToolCall("get_weather", {"city": "Paris"}, call_id="call_1")])
     fake_model_server.add_reply(reasoning="Now Rome.", sealed_reasoning="sealed-2",
                                 tool_calls=[FakeToolCall("get_weather", {"city": "Rome"}, call_id="call_2")])
     fake_model_server.add_reply(text="Sunny in both.")
-    model = Model(_config(client), ModelRequestConfig(model=_MODEL))
+    model = Model(_config(client), ModelRequestConfig(model=_MODEL, reasoning=ReasoningConfig(effort="high")))
 
     messages: list = [UserMessage(content="Weather in Paris and Rome?")]
     for _ in range(3):
@@ -432,6 +434,47 @@ async def _answer(target: Any, messages: Any, *, stream: bool, **kwargs: Any) ->
     async for chunk in target.stream(messages, **kwargs):
         reply = chunk if reply is None else reply + chunk
     return reply
+
+
+_SIGNATURE_REFUSAL = "messages.1.content.0: Invalid `signature` in `thinking` block"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", _BOTH_PATHS)
+@pytest.mark.parametrize("client", _BOTH_CLIENTS)
+@pytest.mark.parametrize("refusal", ["code", "signature_text"])
+async def test_a_refused_sealed_copy_is_sent_once_more_as_its_readable_text(fake_model_server, refusal, client, stream):
+    """A copy saved under another account looks like this model's own; once refused, its readable text goes."""
+    if refusal == "code":
+        fake_model_server.refuse_foreign_sealed_copies = True
+    else:
+        fake_model_server.add_error(400, _SIGNATURE_REFUSAL)
+    fake_model_server.add_reply(text="Sunny.")
+    origin = request_origin(_config(client), model=_MODEL)
+    history = [_reply(_sealed("Plan.", "sealed-elsewhere"), _call(), origin=origin),
+               ToolMessage(content="Sunny.", tool_call_id="call_1")]
+    model = Model(_config(client), ModelRequestConfig(model=_MODEL))
+
+    reply = await _answer(model, [UserMessage(content="Weather?"), *history], stream=stream)
+
+    refused, retried = (request.body["input"] for request in fake_model_server.requests)
+    assert _reasoning_and_calls(refused)[0] == _sealed("Plan.", "sealed-elsewhere")
+    assert _reasoning_and_calls(retried)[0] == _earlier_reasoning("Plan.")
+    assert reply.content == "Sunny."
+
+
+@pytest.mark.asyncio
+async def test_a_refused_ask_for_sealed_copies_is_not_retried_as_text(fake_model_server):
+    """Only a sealed copy the request sent back is replaced; a refused ``include`` fails as before."""
+    fake_model_server.add_error(400, "The include value reasoning.encrypted_content is not supported.")
+    history = [_reply(_sealed("Plan."), _call(), origin=_SAVED_ON_OPENAI),
+               ToolMessage(content="Sunny.", tool_call_id="call_1")]
+    model = Model(_config(_OPENAI), ModelRequestConfig(model=_MODEL))
+
+    with pytest.raises(BaseError, match="include value"):
+        await model.invoke([UserMessage(content="Weather?"), *history])
+
+    assert len(fake_model_server.requests) == 1
 
 
 class _Traces:

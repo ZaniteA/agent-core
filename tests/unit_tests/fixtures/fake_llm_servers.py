@@ -40,7 +40,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, AsyncIterator, Literal, Optional, Union
 
 import httpx
@@ -206,7 +206,13 @@ class FakeModelServer:
         self.requests: list[RecordedRequest] = []
         # Scripted faults that could not fire, one line each.
         self.unfired_faults: list[str] = []
+        # Send a Responses reply's sealed reasoning only when the request's ``include`` asks for it, as OpenAI does.
+        self.seal_only_when_asked = False
+        # Refuse a Responses request that sends back a sealed copy this server didn't send, as OpenAI refuses one
+        # from another organization (code ``invalid_encrypted_content``); the refusal takes no scripted reply.
+        self.refuse_foreign_sealed_copies = False
         self._replies: list[_Reply] = []
+        self._sent_sealed: set[str] = set()
 
     def add_reply(
         self,
@@ -264,6 +270,13 @@ class FakeModelServer:
         if not path.endswith(("/chat/completions", "/responses")):
             return httpx.Response(404, json={"error": {"message": f"fake server has no route for {path}"}})
 
+        if path.endswith("/responses") and self.refuse_foreign_sealed_copies:
+            foreign = _foreign_sealed_item(body, self._sent_sealed)
+            if foreign is not None:
+                error = {"message": f"The encrypted content for item {foreign} could not be verified.",
+                         "type": "invalid_request_error", "code": "invalid_encrypted_content"}
+                return httpx.Response(400, json={"error": error})
+
         reply = self._replies.pop(0) if self._replies else _Reply(text="ok")
         if reply.status != 200:
             error = {"message": reply.error_message, "type": "invalid_request_error", **dict(reply.error_fields)}
@@ -273,6 +286,10 @@ class FakeModelServer:
         model = str(body.get("model") or "")
         number = len(self.requests)
         if path.endswith("/responses"):
+            if self.seal_only_when_asked and _SEALED_COPY_INCLUDE not in (body.get("include") or []):
+                reply = replace(reply, sealed_reasoning="")
+            if reply.sealed_reasoning:
+                self._sent_sealed.add(reply.sealed_reasoning)
             events = _responses_events(reply, model, number)
         elif body.get("stream"):
             include_usage = bool((body.get("stream_options") or {}).get("include_usage"))
@@ -347,6 +364,20 @@ async def fake_model_server(monkeypatch) -> AsyncIterator[FakeModelServer]:
     yield server
     await reset_model_client_caches()
     server.assert_every_fault_fired()
+
+
+_SEALED_COPY_INCLUDE = "reasoning.encrypted_content"
+
+
+def _foreign_sealed_item(body: Any, sent: set[str]) -> Optional[str]:
+    """The id of the first reasoning item in a Responses request whose sealed copy isn't one in ``sent``."""
+    items = body.get("input") if isinstance(body, dict) else None
+    for item in items if isinstance(items, list) else []:
+        if isinstance(item, dict) and item.get("type") == "reasoning":
+            sealed = item.get("encrypted_content")
+            if sealed and sealed not in sent:
+                return str(item.get("id") or "")
+    return None
 
 
 def _json_or_none(content: bytes) -> Any:

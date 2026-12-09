@@ -26,6 +26,7 @@ from openjiuwen.core.foundation.llm.reasoning import (
 from openjiuwen.core.foundation.llm.schema.config import LLMApiMode, ModelClientConfig, ModelRequestConfig
 from openjiuwen.core.foundation.llm.schema.message import AssistantMessage, BaseMessage
 from openjiuwen.core.foundation.llm.schema.message_chunk import AssistantMessageChunk
+from openjiuwen.core.foundation.llm.utils.endpoint_profiles import resolve_responses_rules
 from openjiuwen.core.foundation.llm.utils.openai_urls import is_openai_api_host
 from openjiuwen.core.foundation.llm.utils.provider_error import format_provider_exception
 from openjiuwen.core.foundation.llm.utils.provider_utils import (
@@ -51,7 +52,11 @@ from openjiuwen.core.foundation.llm.utils.responses_transport import (
     OpenAIAccountResponsesTransport,
     SharedResponsesClients,
 )
-from openjiuwen.core.foundation.llm.utils.responses_utils import build_request_body, expand_nested_extra_body
+from openjiuwen.core.foundation.llm.utils.responses_utils import (
+    body_with_readable_reasoning,
+    build_request_body,
+    expand_nested_extra_body,
+)
 from openjiuwen.core.foundation.tool import ToolInfo
 from openjiuwen.core.runner.callback import trigger
 from openjiuwen.core.runner.callback.events import LLMCallEvents
@@ -129,11 +134,16 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
             retry_without_fields=TRIED_FIELDS,
             retry_without_disabled_reasoning=True,
             retry_without_reasoning_summary=True,
+            readable_reasoning=self._with_readable_reasoning,
         )
         # Set once this client has warned that KV-cache affinity is off.
         self._affinity_warning_logged = False
         # Settings this client has already warned it does not send.
         self._warned_settings: set[str] = set()
+
+    def _with_readable_reasoning(self, body: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+        """``body`` with its sealed reasoning copies sent as readable text, for a server that refused one."""
+        return body_with_readable_reasoning(body, resolve_responses_rules(self.model_client_config))
 
     def _get_client_name(self) -> str:
         """Get client name."""

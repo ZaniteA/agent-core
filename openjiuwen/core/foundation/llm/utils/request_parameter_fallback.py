@@ -74,6 +74,11 @@ _MAX_FIELD_CACHE_ENTRIES = 128
 _REASONING_SUMMARY_PARAM = "reasoning.summary"
 _REASONING_SUMMARY_TEXT = re.compile(r"\breasoning(?: summar(?:y|ies)\b|\.summary\b)")
 _MAX_REASONING_SUMMARY_CACHE_ENTRIES = 128
+# A refused sealed reasoning copy: OpenAI's code, or text naming encrypted content or a thinking signature.
+_SEALED_COPY_REFUSAL_CODE = "invalid_encrypted_content"
+_SEALED_COPY_REFUSAL_TEXT = re.compile(
+    r"\bencrypted[ _]content\b|\b(?:thinking|reasoning)\b.*\bsignature\b|\bsignature\b.*\b(?:thinking|reasoning)\b"
+)
 _TEMPERATURE_FIELD = re.compile(r"\btemperature\b")
 _UNSUPPORTED_TEMPERATURE = re.compile(
     r"\b(?:unsupported|unknown|unrecognized) (?:parameter|field)[:\s]+['\"`]?temperature\b"
@@ -105,7 +110,9 @@ class RequestParameterFallback:
     retries a refused ``reasoning.summary`` without it, so the request still gets its answer
     (with no readable summary), but only a summary the client added (``summary_added``): a value
     the caller set is sent, and refused, as given. Each refusal is remembered only once a retry
-    without the field works.
+    without the field works. ``readable_reasoning`` builds the request with readable text in
+    place of its sealed reasoning copies (None when it holds none); a request whose sealed copy
+    is refused is sent once more that way, and nothing is remembered.
     """
 
     def __init__(
@@ -119,6 +126,7 @@ class RequestParameterFallback:
         retry_without_fields: Iterable[str] = (),
         retry_without_disabled_reasoning: bool = False,
         retry_without_reasoning_summary: bool = False,
+        readable_reasoning: Optional[Callable[[Mapping[str, Any]], Optional[dict[str, Any]]]] = None,
     ) -> None:
         self._provider = provider
         self._api_label = api_label
@@ -128,6 +136,7 @@ class RequestParameterFallback:
         self._retry_fields = {name: self._field_pattern(name) for name in retry_without_fields}
         self._retry_without_disabled_reasoning = retry_without_disabled_reasoning
         self._retry_without_reasoning_summary = retry_without_reasoning_summary
+        self._readable_reasoning = readable_reasoning
         self._models_rejecting_reasoning_summary: OrderedDict[str, None] = OrderedDict()
         self._models_rejecting_disabled_thinking: OrderedDict[str, None] = OrderedDict()
         self._models_rejecting_stop: OrderedDict[str, None] = OrderedDict()
@@ -193,6 +202,7 @@ class RequestParameterFallback:
             and not self._retry_without_top_p
             and not self._retry_fields
             and not self._retry_without_reasoning_summary
+            and self._readable_reasoning is None
         ):
             return await create(**params)
 
@@ -204,8 +214,10 @@ class RequestParameterFallback:
         rejected_summary = False
         rejected_fields: list[str] = []
         rejected_disabled_thinking = False
+        sealed_copies_replaced = False
         # Each recovery removes the fields it matches, so it can run only once.
         while True:
+            retrying = "with model defaults"
             try:
                 result = await create(**request_params)
             except Exception as exc:
@@ -234,6 +246,16 @@ class RequestParameterFallback:
                     request_params = self._without_reasoning_summary(request_params)
                     rejected_summary = True
                     rejected_option = _REASONING_SUMMARY_PARAM
+                elif (
+                    self._readable_reasoning is not None
+                    and not sealed_copies_replaced
+                    and self._refuses_sealed_reasoning(exc)
+                    and (readable_params := self._readable_reasoning(request_params)) is not None
+                ):
+                    request_params = readable_params
+                    sealed_copies_replaced = True
+                    rejected_option = "a sealed reasoning copy"
+                    retrying = "with its readable text"
                 elif (rejected_field := self._refused_retry_field(request_params, exc)) is not None:
                     rejected_fields.append(rejected_field)
                     request_params = self._without_field(request_params, rejected_field)
@@ -251,7 +273,7 @@ class RequestParameterFallback:
                 else:
                     raise exc
                 llm_logger.warning(
-                    f"{self._api_label} model rejected {rejected_option}; retrying with model defaults.",
+                    f"{self._api_label} model rejected {rejected_option}; retrying {retrying}.",
                     event_type=LogEventType.LLM_CALL_ERROR,
                     model_name=model_key,
                     model_provider=self._provider,
@@ -341,6 +363,23 @@ class RequestParameterFallback:
         if param:
             return param == _REASONING_SUMMARY_PARAM
         return bool(_REASONING_SUMMARY_TEXT.search(cls._exception_text(exc).lower()))
+
+    @classmethod
+    def _refuses_sealed_reasoning(cls, exc: BaseException) -> bool:
+        """Whether ``exc`` refuses a sealed reasoning copy the request sent back.
+
+        OpenAI says so with the code ``invalid_encrypted_content``; a wrapped error, or another
+        provider, with text naming encrypted content or a thinking signature. A refused
+        ``include`` of the sealed copy is not one.
+        """
+        if cls._exception_status_code(exc) != 400:
+            return False
+        body = cls._exception_attr(exc, "body")
+        error = body.get("error", body) if isinstance(body, Mapping) else None
+        if isinstance(error, Mapping) and str(error.get("code") or "").strip().lower() == _SEALED_COPY_REFUSAL_CODE:
+            return True
+        text = cls._exception_text(exc).lower()
+        return "include" not in text and bool(_SEALED_COPY_REFUSAL_TEXT.search(text))
 
     @staticmethod
     def _without_stop(params: Mapping[str, Any]) -> dict[str, Any]:
