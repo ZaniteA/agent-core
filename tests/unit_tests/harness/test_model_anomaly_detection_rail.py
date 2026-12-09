@@ -726,6 +726,8 @@ def _broken_stream_error(message="Responses stream connection was lost.", detail
 
 @pytest.mark.asyncio
 async def test_broken_stream_is_retried_after_output_was_shown():
+    """Pins the default backoff: 0.5 s before the first retry, with output already shown
+    (when the transient rule would not retry). The end-to-end cases above cover the retry."""
     rail = ModelAnomalyDetectionRail()
     ctx = _retry_ctx(extra={MODEL_VISIBLE_OUTPUT_EMITTED_KEY: True})
     ctx.exception = _broken_stream_error()

@@ -4,7 +4,8 @@
 and the restart notice before a model call is asked again.
 
 The model is a real Responses-mode ``Model`` whose HTTP transport plays scripted SSE
-replies, one per request; PR 5's ``faulty_stream`` breaks them on purpose.
+replies, one per request; ``faulty_stream`` from ``tests.unit_tests.fixtures.fake_llm_servers``
+breaks them on purpose.
 """
 import asyncio
 import json
