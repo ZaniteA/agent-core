@@ -428,7 +428,7 @@ Message chunk base class, inheriting from `BaseMessage`, supports content merge 
 
 Streaming chunk of assistant message, inheriting from `AssistantMessage` and `BaseMessageChunk`. Supports merging with another `AssistantMessageChunk` (content, tool_calls merge fragments by id (Responses fragments by item id), usage_metadata, finish_reason, etc. take the latter or merge).
 
-`stream_events` (tuple[ModelStreamEvent, ...]) holds the typed updates a caller asked for with `Model.stream(stream_events=True)`. It is left out of `model_dump()` and `repr`, and adding two chunks drops it. `carries_only_stream_events()` returns `True` for a chunk that holds updates and nothing else.
+`stream_events` (tuple[ModelStreamEvent, ...]) holds the typed updates a caller asked for with `Model.stream(stream_events=True)`. It is left out of `model_dump()` and `repr`, and merging chunks with `+` drops it. `carries_only_stream_events()` returns `True` for a chunk that holds updates and nothing else.
 
 ---
 

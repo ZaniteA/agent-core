@@ -160,7 +160,7 @@ class BaseMessageChunk(BaseMessage):
 
 class AssistantMessageChunk(AssistantMessage, BaseMessageChunk):
     # Typed stream updates, only for a caller that asks (``Model.stream(stream_events=True)``).
-    # Left out of model_dump(), model_dump_json() and repr; adding two chunks drops them.
+    # Left out of model_dump(), model_dump_json() and repr; merging chunks with + drops them.
     stream_events: tuple[ModelStreamEvent, ...] = Field(default=(), exclude=True, repr=False)
 
     def __add__(self, other: Any) -> "AssistantMessageChunk":
