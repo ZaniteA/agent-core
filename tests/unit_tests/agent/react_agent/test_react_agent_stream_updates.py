@@ -317,6 +317,50 @@ async def test_instructions_held_back_for_later_calls_dont_stop_their_answers():
     assert answers == ["Answer number 1.", "Answer number 2."]
 
 
+class _InstructionArrivesBeforeTheAnswer(AgentRail):
+    """Queues one instruction after the steering drain, before the first answer streams: in a rail
+    that runs before the model call (as context compression does), or while a broken answer waits for its retry.
+    """
+
+    def __init__(self, arrives_in: str):
+        super().__init__()
+        self._arrives_in = arrives_in
+        self._sent = False
+
+    def _arrive(self, ctx, hook: str) -> None:
+        if hook == self._arrives_in and not self._sent:
+            self._sent = True
+            ctx.push_steering("answer in French")
+
+    async def before_model_call(self, ctx):
+        self._arrive(ctx, "before_model_call")
+
+    async def on_model_exception(self, ctx):
+        if ctx.retry_attempt == 0:
+            ctx.request_retry()
+        self._arrive(ctx, "before_retry")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arrives_in", ["before_model_call", "before_retry"])
+async def test_an_instruction_that_arrives_before_the_answer_streams_stops_it(arrives_in):
+    replies = [(_message("Sunny", " in Paris."), None), (_message("Noted."), None)]
+    if arrives_in == "before_retry":
+        # The first reply drops after "Sunny" was shown; the retried request gets the whole answer.
+        replies.insert(0, (_message("Sunny", " in Paris."), StreamFault.cut(after=3)))
+    model, bodies = _scripted_model(replies)
+    agent = _agent(model, interrupt_stream_on_steer=True)
+    await agent.register_rail(_InstructionArrivesBeforeTheAnswer(arrives_in))
+
+    result = await agent.invoke(_inputs("weather?", _steering_queue=asyncio.Queue()), _streaming=True)
+
+    assert result["output"] == "Noted."
+    assert len(bodies) == len(replies)
+    history = [(item.get("role"), _text_of(item.get("content"))) for item in bodies[-1]["input"] if item.get("role")]
+    assert ("assistant", "Sunny") in history
+    assert any("[STEERING] answer in French" in content for role, content in history if role == "user")
+
+
 @pytest.mark.asyncio
 async def test_each_model_call_numbers_its_retries_from_one_context_recovery_included():
     class _SecondCallOverflowsOnce:

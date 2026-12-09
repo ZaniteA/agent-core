@@ -383,8 +383,8 @@ class ReActAgentConfig(BaseModel):
         default=False,
         description=(
             "Stop a streaming model answer as soon as a user instruction (steer) arrives, so the turn "
-            "takes it at once instead of after the answer. Instructions already waiting when the answer "
-            "started (held back by a rail) are left for later model calls."
+            "takes it at once instead of after the answer. Instructions a rail holds back for later model "
+            "calls don't stop it."
         ),
     )
 
@@ -2178,8 +2178,9 @@ class ReActAgent(BaseAgent):
             await session.write_stream(_model_stream.stream_restart_frame(restart_reason, attempt))
         # A stop asked for while no answer streamed has nothing to stop.
         ctx.consume_model_stream_stop()
-        # Steers already waiting (a rail held them back) are for the next model calls.
-        steering_before = ctx.steering_pending_count()
+        # Steers the drain before this model call left waiting are for later calls; every attempt
+        # compares with that count, so a steer that came after the drain stops the answer.
+        steers_left = ctx.extra.get(_model_stream.STEERS_LEFT_KEY, 0)
         update_trail = _model_stream.StreamUpdateTrail() if self._config.stream_model_events else None
         if update_trail is not None:
             extra_kwargs["stream_events"] = True
@@ -2210,7 +2211,7 @@ class ReActAgent(BaseAgent):
                     if _model_stream.carries_only_stream_events(chunk):
                         chunk_index = await self._write_stream_updates(session, update_trail, chunk, chunk_index)
                         shown = shown or update_trail is not None
-                        if self._should_stop_stream(ctx, steering_before):
+                        if self._should_stop_stream(ctx, steers_left):
                             stop_reason = ctx.consume_model_stream_stop()
                             break
                         continue
@@ -2260,7 +2261,7 @@ class ReActAgent(BaseAgent):
                             )
                         )
                         chunk_index += 1
-                    if self._should_stop_stream(ctx, steering_before):
+                    if self._should_stop_stream(ctx, steers_left):
                         stop_reason = ctx.consume_model_stream_stop()
                         break
         except Exception as exc:
@@ -2372,13 +2373,13 @@ class ReActAgent(BaseAgent):
             )
         return ai_message
 
-    def _should_stop_stream(self, ctx: AgentCallbackContext, steering_before: int) -> bool:
-        """Whether the streaming answer stops here: a rail asked, or a steer came while it streamed.
+    def _should_stop_stream(self, ctx: AgentCallbackContext, steers_left: int) -> bool:
+        """Whether the streaming answer stops here: a rail asked, or a steer came during the model call.
 
-        ``steering_before`` is how many steers were waiting when the stream started; those
-        don't stop it.
+        ``steers_left`` is how many steers the steering drain before this model call left waiting;
+        those don't stop it.
         """
-        if self._config.interrupt_stream_on_steer and ctx.steering_pending_count() > steering_before:
+        if self._config.interrupt_stream_on_steer and ctx.steering_pending_count() > steers_left:
             ctx.request_model_stream_stop(_model_stream.STEERING_STOP_REASON)
         return ctx.has_model_stream_stop_request
 
@@ -3589,6 +3590,8 @@ class ReActAgent(BaseAgent):
                         # Inject the steering messages the rails let through
                         # before the next model call.
                         steering = await self._drain_steering_batch(ctx)
+                        # Steers still waiting were held back by a rail: they don't stop this call's answer.
+                        ctx.extra[_model_stream.STEERS_LEFT_KEY] = ctx.steering_pending_count()
                         if steering:
                             await self._admit_user_message(
                                 ctx,
