@@ -413,7 +413,8 @@ def _openai_responses_reasoning_plan(reasoning: ReasoningConfig, *, provider: st
     if reasoning.mode == "disabled" or _is_disabled_reasoning_effort(reasoning.effort):
         # A model the capability table lists without "off" always thinks, so it gets no reasoning.
         profile = find_reasoning_profile(provider, model)
-        if profile is not None and "off" not in profile.capability.options:
+        capability = profile_reasoning_capability(profile, LLMApiMode.Responses.value) if profile else None
+        if capability is not None and "off" not in capability.options:
             return ReasoningPlan(sdk_params={"reasoning": None})
         return ReasoningPlan(sdk_params={"reasoning": {"effort": "none"}})
     payload: dict[str, Any] = {}
