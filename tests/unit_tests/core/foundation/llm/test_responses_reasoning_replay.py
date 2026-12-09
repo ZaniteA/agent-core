@@ -245,6 +245,7 @@ def _request_body(client: dict[str, Any], *, model: str = _MODEL, configured: An
 
 
 _HIGH = ReasoningConfig(effort="high")
+_ON = ReasoningConfig(mode="enabled")
 _INCLUDE = ["reasoning.encrypted_content"]
 
 
@@ -263,6 +264,17 @@ _INCLUDE = ["reasoning.encrypted_content"]
                  {"effort": "low", "summary": "auto", "context": "all_turns"}, _INCLUDE,
                  id="reasoning_dict_in_the_extra_body"),
     pytest.param(_OPENAI, _MODEL, None, {}, None, None, id="no_reasoning_setting"),
+    # Thinking on with the model's own effort is a reasoning request too, however it is said.
+    pytest.param(_OPENAI, _MODEL, _ON, {}, {"summary": "auto", "context": "all_turns"}, _INCLUDE,
+                 id="thinking_on_without_effort"),
+    pytest.param(_OPENROUTER, f"openai/{_MODEL}", None, {"enable_thinking": True}, {"summary": "auto"}, _INCLUDE,
+                 id="enable_thinking_switch"),
+    pytest.param(_OPENAI, "gpt-5-mini", None, {"thinking": {"type": "enabled"}}, {"summary": "auto"}, _INCLUDE,
+                 id="thinking_enabled_switch"),
+    pytest.param(_OPENROUTER, f"openai/{_MODEL}", None,
+                 {"extra_body": {"chat_template_kwargs": {"enable_thinking": True}}}, {"summary": "auto"}, _INCLUDE,
+                 id="chat_template_switch"),
+    pytest.param(_DEEPSEEK, "deepseek-flash", _ON, {}, None, None, id="thinking_on_where_the_row_asks_nothing"),
     pytest.param(_OPENAI, _MODEL, None, {"reasoning": {"effort": "high", "summary": "detailed"}},
                  {"effort": "high", "summary": "detailed", "context": "all_turns"}, _INCLUDE, id="caller_summary_wins"),
     # A switch on the call replaces the config's dict whole; the summary asked is this request's own.
@@ -288,9 +300,13 @@ def test_the_chatgpt_login_asks_for_a_summary_with_an_explicit_effort_too():
         explicit = _request_body(client, configured=_HIGH, client_class=OpenAIAccountModelClient)
         default = _request_body(client, client_class=OpenAIAccountModelClient)
 
+        enabled = _request_body(client, configured=_ON, client_class=OpenAIAccountModelClient)
+
         assert explicit["reasoning"] == {"effort": "high", "summary": "auto"}
         assert default["reasoning"] == {"effort": "medium", "summary": "auto"}
-        assert explicit["include"] == default["include"] == _INCLUDE
+        # Thinking on with no effort keeps the summary the login asks for by default.
+        assert enabled["reasoning"] == {"summary": "auto"}
+        assert explicit["include"] == default["include"] == enabled["include"] == _INCLUDE
 
 
 _LOGIN = {**_CHATGPT_BY_PROVIDER, "openai_account_auth_manager": _AccountLogin()}
@@ -384,6 +400,17 @@ async def test_a_refused_summary_is_retried_without_it_and_left_out_for_that_mod
     sent = [request.body["reasoning"] for request in fake_model_server.requests]
     assert [reasoning.get("summary") for reasoning in sent] == ["auto", None, None]
     assert {reasoning["effort"] for reasoning in sent} == {"high"}
+
+
+@pytest.mark.asyncio
+async def test_a_refused_summary_that_was_all_the_reasoning_leaves_no_empty_reasoning(fake_model_server):
+    """Thinking on with no effort sends only the summary; without it the request goes as before, with no ``{}``."""
+    fake_model_server.add_error(400, _SUMMARY_REFUSAL)
+    model = Model(_config(_OPENROUTER), ModelRequestConfig(model=f"openai/{_MODEL}", reasoning=_ON))
+
+    await model.invoke("hello")
+
+    assert [request.body.get("reasoning") for request in fake_model_server.requests] == [{"summary": "auto"}, None]
 
 
 @pytest.mark.asyncio

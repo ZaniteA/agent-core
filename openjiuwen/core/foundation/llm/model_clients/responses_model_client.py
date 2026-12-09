@@ -45,6 +45,7 @@ from openjiuwen.core.foundation.llm.utils.responses_settings import (
     choose_reasoning,
     take_chat_only_settings,
     turns_thinking_off,
+    turns_thinking_on_without_effort,
 )
 from openjiuwen.core.foundation.llm.utils.responses_transport import (
     OpenAIAccountResponsesTransport,
@@ -364,7 +365,11 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         sent_reasoning = sent_extra_body["reasoning"] if reasoning_in_extra_body else reasoning
         # A summary added here (this backend's default, or the asks below), not one the caller set.
         summary_added = default_reasoning and not reasoning_in_extra_body and "summary" in sent_reasoning
-        if _asks_for_reasoning_items(plan, sent_reasoning):
+        thinking_on = turns_thinking_on_without_effort(planned_reasoning)
+        if sent_reasoning is None and thinking_on:
+            # Thinking on with the model's own effort sends no reasoning dict; the asks start one.
+            sent_reasoning = {}
+        if _asks_for_reasoning_items(plan, sent_reasoning, thinking_on=thinking_on):
             # Ask for what later turns send back (design 5.4). A setting the caller made wins.
             sent_reasoning = dict(sent_reasoning)
             if "summary" not in sent_reasoning:
@@ -751,13 +756,14 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         )
 
 
-def _asks_for_reasoning_items(plan: ResponsesRequestPlan, reasoning: Any) -> bool:
+def _asks_for_reasoning_items(plan: ResponsesRequestPlan, reasoning: Any, *, thinking_on: bool) -> bool:
     """Whether a request asks for the reasoning items later turns send back.
 
-    Only a reasoning request does: thinking off (``effort: "none"``, or a raw dict such as
-    ``{"enabled": False}``) and no reasoning setting don't count. The endpoint's row must take
-    the asks, and ``reasoning_replay`` must be on.
+    Only a reasoning request does: a ``reasoning`` dict that doesn't turn thinking off, or thinking
+    on with no effort (``thinking_on``, which sends an empty dict). Thinking off (``effort:
+    "none"``, or a raw dict such as ``{"enabled": False}``) and no reasoning setting don't count.
+    The endpoint's row must take the asks, and ``reasoning_replay`` must not be ``"off"``.
     """
     if plan.options.reasoning_replay == "off" or not plan.rules.request_reasoning_items:
         return False
-    return isinstance(reasoning, Mapping) and bool(reasoning) and not turns_thinking_off(reasoning)
+    return isinstance(reasoning, Mapping) and (bool(reasoning) or thinking_on) and not turns_thinking_off(reasoning)

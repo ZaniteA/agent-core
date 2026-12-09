@@ -321,8 +321,13 @@ class RequestParameterFallback:
 
     @staticmethod
     def _without_reasoning_summary(params: Mapping[str, Any]) -> dict[str, Any]:
+        """``params`` without ``reasoning.summary``; a ``reasoning`` left empty is left out too."""
         cleaned = dict(params)
-        cleaned["reasoning"] = {key: value for key, value in params["reasoning"].items() if key != "summary"}
+        reasoning = {key: value for key, value in params["reasoning"].items() if key != "summary"}
+        if reasoning:
+            cleaned["reasoning"] = reasoning
+        else:
+            del cleaned["reasoning"]
         return cleaned
 
     @classmethod
