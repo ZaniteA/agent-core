@@ -20,11 +20,11 @@ from openjiuwen.harness.cli.ui.renderer import (
     CHUNK_ANSWER,
     CHUNK_LLM_OUTPUT,
     CHUNK_LLM_STREAM_RESTART,
-    _AnswerStart,
     _extract_content,
     _write_terminal,
     render_stream,
 )
+from openjiuwen.harness.stream_restart import AnswerStart
 
 
 async def run_once(
@@ -83,7 +83,7 @@ async def _output_json(
     chunk_count = 0
     has_llm_output = False
     # Drops the text of a model answer that restarts, as the text renderer does.
-    answer_start = _AnswerStart()
+    answer_start = AnswerStart()
     async for chunk in stream:
         chunk_count += 1
         chunk_type = getattr(chunk, "type", "")

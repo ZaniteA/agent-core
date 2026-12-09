@@ -42,6 +42,7 @@ from openjiuwen.harness.subagent_lifecycle import (
     cleanup_subagent_task_resources,
     prepare_subagent_task_resources,
 )
+from openjiuwen.harness.stream_restart import AnswerStart
 from openjiuwen.harness.tools.base_tool import ToolOutput
 
 try:
@@ -135,6 +136,8 @@ async def _run_subagent_with_observable_stream(
         return await subagent.invoke(inputs, **invoke_kwargs)
 
     output_parts: list[str] = []
+    # Drops the text of a model answer that restarts from output_parts.
+    answer_start = AnswerStart()
     terminal_result: dict[str, Any] | None = None
     chunks = stream(inputs, **invoke_kwargs)
     stream_context = aclosing(chunks) if callable(getattr(chunks, "aclose", None)) else nullcontext(chunks)
@@ -145,6 +148,7 @@ async def _run_subagent_with_observable_stream(
             if isinstance(chunk, dict):
                 chunk_type = chunk.get("type", chunk_type)
                 payload = chunk.get("payload", payload)
+            answer_start.see(chunk_type, output_parts)
             if not isinstance(payload, dict):
                 continue
             if chunk_type == "llm_output":
