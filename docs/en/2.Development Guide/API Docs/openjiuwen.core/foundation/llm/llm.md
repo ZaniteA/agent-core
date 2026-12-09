@@ -130,7 +130,7 @@ Asynchronously stream LLM invocation, returning assistant messages chunk by chun
 * **model** (str, optional): Model name, takes precedence over model_name in model_config. Default value: `None`.
 * **output_parser** (BaseOutputParser, optional): Output parser for parsing model-returned content. Default value: `None`.
 * **timeout** (float, optional): Request timeout in seconds. Default value: `None`.
-* **stream_events** (bool, optional): When `True`, the chunks also carry typed updates (`ModelStreamEvent`) in `AssistantMessageChunk.stream_events`, and chunks that hold only updates come too. Code that counts or times output chunks (a first token, a count of chunks passed on) must skip those (`carries_only_stream_events()`). OpenAI Responses API mode only: `ResponsesModelClient`, `OpenAIAccountModelClient`, and `OpenAIModelClient` with `api_mode="responses"`, which hands its calls to `ResponsesModelClient`. For any other client, `Model.stream` drops the option and logs one warning per model. It is never sent to the provider, and with `False` the chunks are unchanged. Default value: `False`.
+* **stream_events** (bool, optional): When `True`, the chunks also carry typed updates (`ModelStreamEvent`) in `AssistantMessageChunk.stream_events`, and some chunks hold only updates: skip those when counting or timing output (`carries_only_stream_events()`). OpenAI Responses API mode only (`ResponsesModelClient`, `OpenAIAccountModelClient`, and `OpenAIModelClient` with `api_mode="responses"`); with any other client, `Model.stream` drops it and logs one warning per model. It is never sent to the provider. Default value: `False`.
 * **kwargs**: Variadic parameters, passed through to ModelClient.
 
 **Returns**:
@@ -434,9 +434,9 @@ Streaming chunk of assistant message, inheriting from `AssistantMessage` and `Ba
 
 ## class openjiuwen.core.foundation.llm.schema.stream_event.ModelStreamEvent
 
-A typed stream update (frozen; a `provider_event` update can't be hashed, since its `data` is a dict). `Model.stream(..., stream_events=True)` puts them in `AssistantMessageChunk.stream_events`, in OpenAI Responses API mode only. The updates of a provider event ride on its chunk; an event that adds no text, reasoning or tool call gets a chunk that holds only updates. Such chunks don't start or extend the stream timeouts, and traces skip them. The other fields of every chunk are the same as without the option.
+A typed stream update (frozen, but a `provider_event` update can't be hashed). With `Model.stream(..., stream_events=True)`, a provider event's updates ride on its chunk, in `AssistantMessageChunk.stream_events`; an event that adds no text, reasoning or tool call gets a chunk that holds only updates. Such chunks don't count as output for the stream timeouts, and traces skip them. The chunks' other fields are the same as without the option.
 
-The updates carry the provider's output as received. An `LLM_STREAM_OUTPUT` transform gets each chunk with its updates: a transform that changes a chunk's text must change or drop the matching deltas too, and one that builds a new chunk from `model_dump()` must copy `stream_events` over, since the dump leaves it out.
+The updates carry the provider's output as received: an `LLM_STREAM_OUTPUT` transform that changes a chunk's text must also change or drop its deltas, and one that builds a new chunk from `model_dump()` must copy `stream_events` over.
 
 * **kind** (ModelStreamEventKind): What happened; see below.
 * **response_id**, **model** (str, optional): The response's id and model.
@@ -447,7 +447,18 @@ The updates carry the provider's output as received. An `LLM_STREAM_OUTPUT` tran
 * **open_item_ids** (tuple[str, ...]): The items started but not done when the stream failed.
 * **event_type**, **data**: For `provider_event`, the event's type and the event as received.
 
-`ModelStreamEventKind` values, in the order they come: `response_started` once; for each output item `item_started`, its `reasoning_delta`, `text_delta` or `arguments_delta` updates, and `item_done`; last, one of `response_done` (on the chunk of `response.completed` or `response.incomplete`), `response_failed` (`response.failed`, `error` or `response.cancelled`) or `stream_interrupted` (with the `reason` of `ResponsesStreamInterruptedError`). A failure's update comes on its own chunk once the error is reported (the `LLM_CALL_ERROR` callback and the error log), and then the error is raised; a reader that stops at this update gets no exception. A `Model.stream` timeout, or a reader that stops early, ends with no closing update. Text, reasoning and arguments that arrive only when their item closes, or only in the output list of `response.completed` or `response.incomplete`, come as one delta before `item_done`, so the joined deltas equal what the merged chunks hold; a reasoning delta keeps the newline between parts. `item_done` carries no content: the whole items are in the closing chunk's `metadata["responses_items"]`. `provider_event` carries the events the parser doesn't read, such as `response.metadata` and hosted-tool events; `content_part.*`, `reasoning_summary_part.*` and the `.done` events of text, reasoning and arguments give no update.
+`ModelStreamEventKind` values, in the order they come:
+
+* `response_started`, once.
+* For each output item:
+  * `item_started`.
+  * Its `reasoning_delta`, `text_delta` or `arguments_delta` updates. Text, reasoning or arguments that arrive only when the item closes, or only in the closing event's output list, come as one delta, so the joined deltas equal what the merged chunks hold.
+  * `item_done`, with no content: the whole items are in the closing chunk's `metadata["responses_items"]`.
+* Last, one closing update:
+  * `response_done`, on the chunk of `response.completed` or `response.incomplete`.
+  * `response_failed` (`response.failed`, `error` or `response.cancelled`) or `stream_interrupted` (with the `reason` of `ResponsesStreamInterruptedError`), on a chunk of its own once the error is reported (the `LLM_CALL_ERROR` callback and the error log). Then the error is raised; a reader that stops at this update gets no exception.
+
+A `Model.stream` timeout, or a reader that stops early, ends with no closing update. `provider_event` carries, in stream order, the events the parser doesn't read, such as `response.metadata` and hosted-tool events; `content_part.*`, `reasoning_summary_part.*` and the `.done` events of text, reasoning and arguments give no update.
 
 ---
 
