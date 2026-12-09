@@ -69,12 +69,13 @@ def _earlier_reasoning(text: str) -> dict[str, Any]:
 
 
 def _reply(*items: dict[str, Any], origin: dict[str, str], content: str = "", call_ids: tuple[str, ...] = ("call_1",),
-           version: int = 1) -> AssistantMessage:
-    """A stored reply with tool calls and the items saved with it."""
+           version: int = 1, answered: str | None = None) -> AssistantMessage:
+    """A stored reply with tool calls and the items saved with it; ``answered`` is the model that answered."""
     calls = [ToolCall(id=call_id, type="function", name="get_weather", arguments='{"city": "Paris"}', index=number)
              for number, call_id in enumerate(call_ids)]
     saved = {"version": version, "origin": origin, "reasoning_tokens": 40, "items": list(items)}
-    return AssistantMessage(content=content, tool_calls=calls, metadata={"responses_items": saved})
+    return AssistantMessage(content=content, tool_calls=calls, metadata={"responses_items": saved},
+                            response_model=answered)
 
 
 def _call(call_id: str = "call_1") -> dict[str, Any]:
@@ -157,6 +158,30 @@ def test_a_sealed_copy_goes_only_to_the_model_that_wrote_it(saved_origin, client
 
     assert items[:-1] == sent
     assert items[-1]["call_id"] == "call_1"
+
+
+@pytest.mark.parametrize(("client", "requested", "answered", "model", "whole"), [
+    # Behind a router the model that answered decides, not the name that was asked for.
+    pytest.param(_OPENROUTER, "openrouter/auto", "z-ai/glm-5.4", "openrouter/auto", False,
+                 id="router_alias_answered_by_another_model"),
+    pytest.param(_OPENROUTER, "openrouter/auto", f"openai/{_MODEL}", f"openai/{_MODEL}", True,
+                 id="router_alias_then_the_model_that_answered"),
+    pytest.param(_OPENROUTER, f"openai/{_MODEL}", "openai/gpt-5-mini", f"openai/{_MODEL}", False,
+                 id="fallback_model_answered"),
+    # A snapshot date on the answering model's name doesn't make it another model.
+    pytest.param(_OPENAI, "gpt-4.1", "gpt-4.1-2025-04-14", "gpt-4.1", True, id="answered_under_a_dated_name"),
+    pytest.param(_OPENAI, "gpt-4.1-2025-04-14", "gpt-4.1-2025-04-14", "gpt-4.1-2025-04-14", True,
+                 id="dated_name_asked_for"),
+    pytest.param(_OPENAI, _MODEL, None, _MODEL, True, id="reply_without_an_answering_model"),
+])
+def test_a_sealed_copy_goes_only_to_the_model_that_answered(client, requested, answered, model, whole):
+    origin = request_origin(_config(client), model=requested)
+    history = [_reply(_sealed("Plan."), _call(), origin=origin, answered=answered),
+               ToolMessage(content="Sunny.", tool_call_id="call_1")]
+
+    items = _reasoning_and_calls(_sent_input(history, client, model=model))
+
+    assert items[0] == (_sealed("Plan.") if whole else _earlier_reasoning("Plan."))
 
 
 def test_a_text_row_never_gets_a_sealed_copy_even_from_its_own_model():
