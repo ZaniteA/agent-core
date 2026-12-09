@@ -106,7 +106,7 @@ Updated: `llm.md` (en and zh), the LLM protocol consolidation pages and the `llm
 
 | Item | Nature | Impact and handling | Follow-up |
 | --- | --- | --- | --- |
-| Affinity fields passed by hand to `invoke` / `stream` still reach the Responses body | not done yet | OpenAI refuses such a request; nothing in the repository passes them | removed by the provider-settings change |
+| Affinity fields passed by hand to `invoke` / `stream` reached the Responses body | done in a later phase | OpenAI refused such a request; nothing in the repository passes them | removed by the provider-settings change; see `F_20261208_1130_responses-shared-building-blocks` |
 | The `OpenAIModelClient` hand-off has no removal release | on purpose | one warning per process | remove in a later release |
 | Subclass overrides do not apply to Responses calls through the hand-off | behaviour change, documented in `llm.md` | — | put the overrides in a `ResponsesModelClient` subclass |
 | The hand-off client is built without a lock | accepted | threads that share one client can build two at once: at most one extra refused request; answers are never wrong | none planned |
