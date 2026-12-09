@@ -330,3 +330,25 @@ async def test_a_refused_summary_is_retried_without_it_and_left_out_for_that_mod
         {"effort": "high", "context": "all_turns"},
         {"effort": "high", "context": "all_turns"},
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("refusals", "first_call"), [
+    pytest.param(("top_p", "summary"), [(True, True), (False, True), (False, False)], id="top_p_first"),
+    pytest.param(("summary", "top_p"), [(True, True), (True, False), (False, False)], id="summary_first"),
+])
+async def test_a_model_refusing_top_p_and_the_summary_settles_to_one_request(fake_model_server, refusals, first_call):
+    """Both refusals are remembered with the request that worked, so the next call takes one request."""
+    errors = {"top_p": "Unsupported parameter: 'top_p' is not supported with this model.",
+              "summary": "Your organization must be verified to generate reasoning summaries."}
+    for name in refusals:
+        fake_model_server.add_error(400, errors[name])
+    fake_model_server.add_reply(text="First.")
+    fake_model_server.add_reply(text="Second.")
+    model = Model(_config(_OPENAI), ModelRequestConfig(model=_MODEL, top_p=0.9, reasoning=_HIGH))
+
+    await model.invoke("hello")
+    await model.invoke("hello")
+
+    sent = [("top_p" in request.body, "summary" in request.body["reasoning"]) for request in fake_model_server.requests]
+    assert sent == [*first_call, (False, False)]
