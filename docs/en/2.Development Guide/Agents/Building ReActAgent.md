@@ -496,7 +496,8 @@ error or a stop), the agent writes one `stream_interrupted` update. Its `reason`
 `open_item_ids` lists the items left unfinished.
 
 When a model call is asked again after its stream failed partway, every caller first gets an `llm_stream_restart`
-frame, with options on or off: `payload` is `{"reason": ..., "retry": n}`. Drop the answer shown so far; the next
+frame, with options on or off: `payload` is `{"reason": ..., "retry": n}`, where `n` counts the call's retries from
+`1`, a retry after context recovery included. Drop the answer shown so far; the next
 attempt streams it again. The partial answer never reaches the stored conversation. The CLI prints one line, such as
 "connection lost, retrying". Harness's `ModelAnomalyDetectionRail` retries a broken Responses stream up to
 `stream_interrupt_max_retries` times (default `2`), whatever it showed, with its own counter and backoff; a cancelled

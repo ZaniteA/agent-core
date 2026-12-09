@@ -316,6 +316,35 @@ async def test_instructions_held_back_for_later_calls_dont_stop_their_answers():
     assert answers == ["Answer number 1.", "Answer number 2."]
 
 
+@pytest.mark.asyncio
+async def test_each_model_call_numbers_its_retries_from_one_context_recovery_included():
+    class _SecondCallOverflowsOnce:
+        def __init__(self):
+            self.calls = 0
+
+        async def stream(self, **kwargs):
+            self.calls += 1
+            if self.calls == 2:
+                started = ModelStreamEvent(kind=ModelStreamEventKind.RESPONSE_STARTED)
+                yield AssistantMessageChunk(stream_events=(started,))
+                raise build_error(StatusCode.MODEL_CALL_FAILED, error_msg="maximum context length exceeded")
+            yield AssistantMessageChunk(content=f"Answer {self.calls}.", usage_metadata=_USAGE)
+
+    # One instruction per model call: a first answer, then a call that overflows and is recovered.
+    agent = _agent(_SecondCallOverflowsOnce(), stream_model_events=True)
+    await agent.register_rail(_OneInstructionPerCall())
+    agent.context_engine.recover_from_model_exception = AsyncMock(return_value=True)
+    queue = asyncio.Queue()
+    for instruction in ("one", "two"):
+        queue.put_nowait(instruction)
+
+    frames = await _frames(agent, _inputs("start", _steering_queue=queue))
+
+    restarts = [frame.payload for frame in frames if frame.type == "llm_stream_restart"]
+    assert restarts == [{"reason": "model_error", "retry": 1, "result_type": "answer"}]
+    assert _final(frames)["output"] == "Answer 3."
+
+
 def _text_of(content: Any) -> str:
     if isinstance(content, str):
         return content

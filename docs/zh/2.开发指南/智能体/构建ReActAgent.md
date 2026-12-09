@@ -487,7 +487,8 @@ rail 可在模型调用的回调上下文上调用 `ctx.request_model_stream_sto
 `garbled_event`）、`timeout`、`model_error` 或 `stream_stopped`，`open_item_ids` 列出尚未完成的条目。
 
 模型调用在流中途失败后重新发起时，无论上述配置是否开启，每个调用方都会先收到一个 `llm_stream_restart` 帧，
-`payload` 为 `{"reason": ..., "retry": n}`。调用方应丢弃已显示的回答，下一次尝试会重新输出。
+`payload` 为 `{"reason": ..., "retry": n}`，`n` 从 `1` 开始计算本次调用的重试次数，上下文恢复后的重试也计入。
+调用方应丢弃已显示的回答，下一次尝试会重新输出。
 不完整的回答不会写入保存的对话。CLI 只打印一行提示，例如 "connection lost, retrying"。
 Harness 的 `ModelAnomalyDetectionRail` 对中断的 Responses 流最多重试 `stream_interrupt_max_retries` 次（默认 `2`），
 无论已输出什么，使用独立的计数和退避；被取消的流不会重试。
