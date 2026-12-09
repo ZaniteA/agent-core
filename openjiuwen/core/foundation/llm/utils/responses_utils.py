@@ -36,6 +36,7 @@ from openjiuwen.core.foundation.llm.utils.responses_items import (
 from openjiuwen.core.foundation.tool import ToolInfo
 
 if TYPE_CHECKING:
+    from openjiuwen.core.foundation.llm.utils.endpoint_profiles import ResponsesEndpointRules
     from openjiuwen.core.foundation.llm.utils.responses_plan import ResponsesRequestPlan
 
 # Cap for provider error metadata copied into error text (e.g. OpenRouter's error.metadata.raw).
@@ -1222,16 +1223,16 @@ class _ReasoningReplay:
     the others as a reasoning item holding the text (with an ``id`` where the row asks for one).
     """
 
-    def __init__(self, plan: ResponsesRequestPlan) -> None:
-        self._shape = plan.rules.reasoning_replay
-        self._item_ids = plan.rules.reasoning_item_ids
-        self._origin = dict(plan.origin) if plan.origin is not None else None
+    def __init__(self, rules: ResponsesEndpointRules, origin: Optional[Mapping[str, str]]) -> None:
+        self._shape = rules.reasoning_replay
+        self._item_ids = rules.reasoning_item_ids
+        self._origin = dict(origin) if origin is not None else None
 
     @classmethod
     def for_plan(cls, plan: Optional[ResponsesRequestPlan]) -> Optional[_ReasoningReplay]:
         if plan is None or plan.options.reasoning_replay == "off" or plan.rules.reasoning_replay == "none":
             return None
-        return cls(plan)
+        return cls(plan.rules, plan.origin)
 
     def placed_reasoning(
         self,
@@ -1294,6 +1295,10 @@ class _ReasoningReplay:
         answered = str(answered_model or saved_key[2])
         return answered == key[2] or _SNAPSHOT_DATE.sub("", answered) == key[2]
 
+    def replayed_elsewhere(self, item: dict[str, Any]) -> list[dict[str, Any]]:
+        """What a reasoning item becomes when it goes to a model that didn't write it."""
+        return self._replayed([item], same_origin=False)
+
     def _replayed(self, reasoning: list[dict[str, Any]], *, same_origin: bool) -> list[dict[str, Any]]:
         replayed: list[dict[str, Any]] = []
         for item in reasoning:
@@ -1320,6 +1325,31 @@ class _ReasoningReplay:
             readable["id"] = saved_id if isinstance(saved_id, str) and saved_id else f"rs_{uuid.uuid4().hex}"
         readable.update({"summary": [], "content": [{"type": "reasoning_text", "text": text}]})
         return readable
+
+
+def body_with_readable_reasoning(body: Mapping[str, Any], rules: ResponsesEndpointRules) -> Optional[dict[str, Any]]:
+    """``body`` with each sealed reasoning copy in its input replaced by its readable text.
+
+    For a server that refuses a sealed copy it would otherwise take, for example one saved under
+    another account: the text goes in the form it takes after a model switch on the ``rules``
+    row (see :class:`_ReasoningReplay`), and a sealed item with no readable text is left out.
+    Returns None when the input holds no sealed copy.
+    """
+    items = body.get("input")
+    if not isinstance(items, list) or not any(_is_sealed_input_item(item) for item in items):
+        return None
+    replay = _ReasoningReplay(rules, origin=None)
+    readable: list[Any] = []
+    for item in items:
+        if _is_sealed_input_item(item):
+            readable.extend(replay.replayed_elsewhere(item))
+        else:
+            readable.append(item)
+    return {**body, "input": readable}
+
+
+def _is_sealed_input_item(item: Any) -> bool:
+    return isinstance(item, Mapping) and item.get("type") == "reasoning" and is_sealed_reasoning(item)
 
 
 def _origin_key(origin: Any) -> Optional[tuple[str, str, str]]:
