@@ -956,9 +956,9 @@ class _StreamUpdates:
         """The updates of an item that an ``output_item.done`` event closed, or that was read from the closing list.
 
         The item is the one the parser paired the event with (``pieces``, its list of what was
-        streamed for the item, or the chunk's call), else an open item the event names (by id
-        only for a listed item), else a new one. What the deltas didn't deliver comes first as
-        one delta, then ``item done``. A listed item's output index is its place in the list.
+        streamed for the item, or the chunk's call), else an open item the event names, else a
+        new one. What the deltas didn't deliver comes first as one delta, then ``item done``.
+        A listed item's output index is its place in the list.
         """
         item = event["item"]
         item_id, item_type = _text_or_none(item.get("id")), _text_or_none(item.get("type"))
@@ -968,13 +968,7 @@ class _StreamUpdates:
             output_index = _optional_int(event.get("output_index"))
         else:
             output_index = next((index for index, listed in enumerate(listed_in) if listed is item), None)
-        open_item = self._tied_item(pieces, call) or self._match(
-            item_type,
-            item_id,
-            output_index if listed_in is None else None,
-            item.get("call_id"),
-            by_ids_only=listed_in is not None,
-        )
+        open_item = self._tied_item(pieces, call) or self._match(item_type, item_id, output_index, item.get("call_id"))
         if open_item is None:
             # The parser reads the event as a new item. An item still open with the same id and type
             # is the one the provider closed with this event, which the parser kept apart from it
@@ -1145,14 +1139,12 @@ class _StreamUpdates:
         item_id: Any,
         output_index: Optional[int],
         call_id: Any = None,
-        *,
-        by_ids_only: bool = False,
     ) -> Optional[_OpenItem]:
         """The open item of ``item_type`` with no record in the parser yet that an event names.
 
         When the event and the item both have an item id, the ids decide; else both call ids
-        decide. Else the item's output index must not differ from the event's; ``by_ids_only``
-        skips this looser match. An id match wins over a looser one.
+        decide. Else the item's output index must not differ from the event's. An id match wins
+        over a looser one.
         """
         item_type, item_id, call_id = _text_or_none(item_type), _text_or_none(item_id), _text_or_none(call_id)
         loose = None
@@ -1165,7 +1157,7 @@ class _StreamUpdates:
             elif call_id and open_item.call_id:
                 if open_item.call_id == call_id:
                     return open_item
-            elif not by_ids_only and (output_index is None or open_item.output_index in (None, output_index)):
+            elif output_index is None or open_item.output_index in (None, output_index):
                 loose = loose or open_item
         return loose
 
