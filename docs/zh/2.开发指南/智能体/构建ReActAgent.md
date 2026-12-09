@@ -470,7 +470,9 @@ Harness continuation 的预算语义保持不变。取消仍向外传播，rail 
 
 ## 模型流式更新、停止与重新开始
 
-以下配置作用于流式运行，默认关闭。`DeepAgentConfig` 有同名的两个字段，并会复制到内层 ReActAgent。
+以下配置作用于流式运行，默认关闭。`DeepAgentConfig` 有同名的两个字段，在创建内层 ReActAgent 时
+以及模型热重载重新配置它时复制过去。不更换模型的热重配置保留内层智能体原有的值，与 `max_iterations_hard_limit`
+相同。子代理不继承这两个配置。
 
 | 配置 | 行为 |
 |---|---|
@@ -482,13 +484,14 @@ rail 可在模型调用的回调上下文上调用 `ctx.request_model_stream_sto
 随后本轮接收等待中的引导指令，或执行 rail 的强制结束，否则以 `termination_reason="stream_stopped"` 结束，
 `output` 为已输出的文本。没有回答在流式输出时请求的停止，会在下一次模型调用开始时丢弃。
 
-更新已经开始、但流在收尾更新之前结束时（流中断、流超时、模型错误或停止），智能体会写出一条
-`stream_interrupted` 更新。其 `reason` 为流中断的原因（`connection_lost`、`missing_closing_event`、
-`garbled_event`）、`timeout`、`model_error` 或 `stream_stopped`，`open_item_ids` 列出尚未完成的条目。
+流中断时，流读取器自己写出 `stream_interrupted` 更新收尾，其 `reason` 为 `connection_lost`、
+`missing_closing_event` 或 `garbled_event`。更新已经开始、但流因其他原因在收尾更新之前结束时，由智能体写出
+这条更新：流超时后 `reason` 为 `timeout`，其他模型错误后为 `model_error`，停止后为 `stream_stopped`。
+两种情况下 `open_item_ids` 都列出尚未完成的条目。
 
 模型调用在流中途失败后重新发起时，无论上述配置是否开启，每个调用方都会先收到一个 `llm_stream_restart` 帧，
 `payload` 为 `{"reason": ..., "retry": n}`，`n` 从 `1` 开始计算本次调用的重试次数，上下文恢复后的重试也计入。
 调用方应丢弃已显示的回答，下一次尝试会重新输出。
 不完整的回答不会写入保存的对话。CLI 只打印一行提示，例如 "connection lost, retrying"。
 Harness 的 `ModelAnomalyDetectionRail` 对中断的 Responses 流最多重试 `stream_interrupt_max_retries` 次（默认 `2`），
-无论已输出什么，使用独立的计数和退避；被取消的流不会重试。
+无论已输出什么，使用独立的计数（按会话）和退避；被取消的流不会重试。
