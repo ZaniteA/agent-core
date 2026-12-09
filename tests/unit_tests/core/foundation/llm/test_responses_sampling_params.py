@@ -766,3 +766,28 @@ async def test_model_refusing_effort_none_and_top_p_settles_to_one_request():
         (False, False),
         (False, False),
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "field, refusal", [("top_p", _TOP_P_ERROR), ("temperature", _TEMPERATURE_ERROR)], ids=["top_p", "temperature"]
+)
+async def test_model_refusing_top_p_or_temperature_before_effort_none_settles_to_one_request(field, refusal):
+    """The refused value is remembered with the reasoning settings of the request that worked, not "none"."""
+    sent_bodies: list[dict] = []
+    model = _refusing_model(
+        sent_bodies,
+        {field: refusal, "reasoning": _REASONING_MANDATORY_ERROR},
+        model_name="gpt-5.6-luna",
+        reasoning=ReasoningConfig(mode="disabled"),
+    )
+
+    await model.invoke("hello")
+    await model.invoke("hello again")
+
+    assert [("reasoning" in body, field in body) for body in sent_bodies] == [
+        (True, True),
+        (True, False),
+        (False, False),
+        (False, False),
+    ]

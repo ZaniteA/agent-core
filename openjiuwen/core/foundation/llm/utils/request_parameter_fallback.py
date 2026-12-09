@@ -135,8 +135,8 @@ class RequestParameterFallback:
         if scoped or self._retry_without_disabled_reasoning:
             if model_key in self._models_rejecting_disabled_thinking and self._has_disabled_thinking_params(params):
                 params = self._without_disabled_thinking_params(params)
-        # A refused top_p or temperature is keyed on the reasoning setting sent with it, so it is
-        # looked up after the remembered "thinking off" refusal has been applied.
+        # A refused top_p or temperature is keyed on the reasoning settings of the request that worked,
+        # so it is looked up after the remembered "thinking off" refusal has been applied.
         if (
             self._retry_without_top_p
             and self._has_field(params, "top_p")
@@ -169,8 +169,8 @@ class RequestParameterFallback:
 
         request_params = self.apply_cached(params)
         model_key = self._model_key(request_params)
-        rejected_temperature = None
-        rejected_top_p = None
+        # A refused temperature or top_p, with the value sent; remembered once the retry works.
+        rejected_sampling: dict[str, Any] = {}
         rejected_stop = False
         rejected_fields: list[str] = []
         rejected_disabled_thinking = False
@@ -186,13 +186,13 @@ class RequestParameterFallback:
                 elif retry_temperature and self._rejects_temperature(exc):
                     if self._exception_status_code(exc) != 400 or not self._has_field(request_params, "temperature"):
                         raise exc
-                    rejected_temperature = self._sampling_cache_key(request_params, "temperature")
+                    rejected_sampling["temperature"] = self._sent_value(request_params, "temperature")
                     request_params = self._without_field(request_params, "temperature")
                     rejected_option = "temperature"
                 elif (
                     self._retry_without_top_p and self._has_field(request_params, "top_p") and self._rejects_top_p(exc)
                 ):
-                    rejected_top_p = self._sampling_cache_key(request_params, "top_p")
+                    rejected_sampling["top_p"] = self._sent_value(request_params, "top_p")
                     request_params = self._without_field(request_params, "top_p")
                     rejected_option = "top_p"
                 elif (rejected_field := self._refused_retry_field(request_params, exc)) is not None:
@@ -223,14 +223,15 @@ class RequestParameterFallback:
                     self._models_rejecting_stop[model_key] = None
                     if len(self._models_rejecting_stop) > _MAX_STOP_CACHE_ENTRIES:
                         self._models_rejecting_stop.popitem(last=False)
-                if rejected_temperature is not None:
-                    self._rejected_temperatures[rejected_temperature] = None
-                    if len(self._rejected_temperatures) > _MAX_TEMPERATURE_CACHE_ENTRIES:
-                        self._rejected_temperatures.popitem(last=False)
-                if rejected_top_p is not None:
-                    self._rejected_top_p[rejected_top_p] = None
-                    if len(self._rejected_top_p) > _MAX_TOP_P_CACHE_ENTRIES:
-                        self._rejected_top_p.popitem(last=False)
+                # Keyed on the request that worked, with the refused value put back (see apply_cached).
+                for name, value in rejected_sampling.items():
+                    key = self._sampling_cache_key({**request_params, name: value}, name)
+                    if key is None:
+                        continue
+                    if name == "temperature":
+                        self._remember(self._rejected_temperatures, key, _MAX_TEMPERATURE_CACHE_ENTRIES)
+                    else:
+                        self._remember(self._rejected_top_p, key, _MAX_TOP_P_CACHE_ENTRIES)
                 if model_key:
                     for name in rejected_fields:
                         self._remember(self._rejected_fields, (model_key, name), _MAX_FIELD_CACHE_ENTRIES)
@@ -324,6 +325,14 @@ class RequestParameterFallback:
     def _has_field(params: Mapping[str, Any], name: str) -> bool:
         extra_body = params.get("extra_body")
         return name in params or (isinstance(extra_body, Mapping) and name in extra_body)
+
+    @staticmethod
+    def _sent_value(params: Mapping[str, Any], name: str) -> Any:
+        """Return the value of ``name`` as sent: an ``extra_body`` value wins, as in the outgoing JSON payload."""
+        extra_body = params.get("extra_body")
+        if isinstance(extra_body, Mapping) and name in extra_body:
+            return extra_body[name]
+        return params[name]
 
     @staticmethod
     def _without_field(params: Mapping[str, Any], name: str) -> dict[str, Any]:
