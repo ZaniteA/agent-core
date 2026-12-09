@@ -544,6 +544,8 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
             stop=stop,
             **kwargs,
         )
+        # Refusals remembered from earlier calls first, so the trace shows what is sent.
+        body = self._responses_request_fallback.apply_cached(body)
         if tracer_record_data:
             await tracer_record_data(llm_params=body_without_sealed_reasoning(body))
 
@@ -635,6 +637,8 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
             stop=stop,
             **kwargs,
         )
+        # Refusals remembered from earlier calls first, so the trace shows what is sent.
+        body = self._responses_request_fallback.apply_cached(body)
         if tracer_record_data:
             await tracer_record_data(llm_params=body_without_sealed_reasoning(body))
 
