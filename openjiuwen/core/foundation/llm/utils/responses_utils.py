@@ -1214,12 +1214,14 @@ class _ReasoningReplay:
     Its shape follows the rules row's ``reasoning_replay``. A sealed copy goes only to the
     provider, host and model that wrote it; elsewhere the readable text goes instead: on a
     ``"sealed"`` row as a short assistant message marked as earlier reasoning (the endpoint
-    takes no reasoning item without a sealed copy), on the others as a reasoning item holding
-    the text.
+    takes no reasoning item without a sealed copy, as far as its docs say), on a
+    ``"sealed_or_own_text"`` row the same unless the model that wrote it gets it back, and on
+    the others as a reasoning item holding the text (with an ``id`` where the row asks for one).
     """
 
     def __init__(self, plan: ResponsesRequestPlan) -> None:
         self._shape = plan.rules.reasoning_replay
+        self._item_ids = plan.rules.reasoning_item_ids
         self._origin = dict(plan.origin) if plan.origin is not None else None
 
     @classmethod
@@ -1280,16 +1282,23 @@ class _ReasoningReplay:
             text = "\n\n".join(reasoning_texts(item))
             if not text:
                 _log_dropped_reasoning(1, "it has no readable text and its sealed copy can't go to this model")
-            elif self._shape == "sealed":
+            elif self._shape == "sealed" or (self._shape == "sealed_or_own_text" and not same_origin):
                 logger.debug("Reasoning sent back as text: its sealed copy can't go to this model.")
                 replayed.append(
                     {"role": "assistant", "content": [{"type": "output_text", "text": _EARLIER_REASONING + text}]}
                 )
             else:
-                replayed.append(
-                    {"type": "reasoning", "summary": [], "content": [{"type": "reasoning_text", "text": text}]}
-                )
+                replayed.append(self._readable_item(item, text, same_origin=same_origin))
         return replayed
+
+    def _readable_item(self, item: Mapping[str, Any], text: str, *, same_origin: bool) -> dict[str, Any]:
+        """A reasoning item holding only the readable text, with an ``id`` where the row asks for one."""
+        readable: dict[str, Any] = {"type": "reasoning"}
+        if self._item_ids:
+            saved_id = item.get("id") if same_origin else None
+            readable["id"] = saved_id if isinstance(saved_id, str) and saved_id else f"rs_{uuid.uuid4().hex}"
+        readable.update({"summary": [], "content": [{"type": "reasoning_text", "text": text}]})
+        return readable
 
 
 def _origin_key(origin: Any) -> Optional[tuple[str, str, str]]:
