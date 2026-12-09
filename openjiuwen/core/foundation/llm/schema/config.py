@@ -58,14 +58,23 @@ class ResponsesExtensionConfig(BaseModel):
     fails the same way. An empty block (``None``) sets no switch.
 
     Attributes:
-        reasoning_replay: ``"on"`` (the default) sends each earlier reply's reasoning back with
+        reasoning_replay: ``"auto"`` (the default) sends each earlier reply's reasoning back with
             its tool calls, in the shape the endpoint takes, and asks reasoning requests for
-            what later turns send back. ``"off"`` builds the request as before either does.
+            what later turns send back. ``"off"`` stops both. YAML's bare ``on`` and ``off``
+            (read as true and false) mean ``"auto"`` and ``"off"``.
     """
 
     model_config = {"extra": "forbid"}
 
-    reasoning_replay: Literal["on", "off"] = "on"
+    reasoning_replay: Literal["auto", "off"] = "auto"
+
+    @field_validator("reasoning_replay", mode="before")
+    @classmethod
+    def _yaml_switch(cls, value: Any) -> Any:
+        # YAML reads an unquoted on/off as a boolean.
+        if isinstance(value, bool):
+            return "auto" if value else "off"
+        return value
 
 
 class LLMExtensionsConfig(BaseModel):
