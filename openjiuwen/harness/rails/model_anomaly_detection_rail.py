@@ -325,8 +325,9 @@ class ModelAnomalyDetectionRail(DeepAgentRail):
       - broken Responses streams (``ResponsesStreamInterruptedError``): retried up to
         ``stream_interrupt_max_retries`` times with the ``backoff_seconds`` schedule, even
         after part of the answer was shown (the agent tells callers to drop it). Its
-        counter starts again with each model call. Cancelled streams and failures carrying
-        a "don't retry" marker or a context-length message are not retried.
+        counter is kept per session and starts again with each model call. Cancelled
+        streams and failures carrying a "don't retry" marker or a context-length message
+        are not retried.
       - transient provider failures (429, 408, 409, 5xx, connection drops)
       - consecutive identical tool-call/args loops (compact or bail out)
     """
@@ -395,12 +396,13 @@ class ModelAnomalyDetectionRail(DeepAgentRail):
         self.stream_timeout_retry_count = 0
         self.transient_retry_count = 0
         self.stream_interrupt_max_retries = stream_interrupt_max_retries
-        self.stream_interrupt_retry_count = 0
 
         self._tool_loop_compact = self._normalize_tool_loop_compact_config(tool_loop_compact)
         # Per-session, per-invoke counters. Keyed by session id because the same
         # rail instance may be shared across concurrent sessions.
         self._tool_loop_compact_counts: Dict[str, int] = {}
+        # Broken-stream retries of each session's current model call, keyed the same way.
+        self._stream_interrupt_retry_counts: Dict[str, int] = {}
 
     @staticmethod
     def _normalize_tool_loop_compact_config(
@@ -431,17 +433,18 @@ class ModelAnomalyDetectionRail(DeepAgentRail):
         self.repeat_retry_count = 0
         self.stream_timeout_retry_count = 0
         self.transient_retry_count = 0
-        self.stream_interrupt_retry_count = 0
+        self._stream_interrupt_retry_counts.pop(self._session_key(ctx), None)
         self._reset_tool_loop_compact_counter(ctx)
 
     async def after_invoke(self, ctx: AgentCallbackContext) -> None:
+        self._stream_interrupt_retry_counts.pop(self._session_key(ctx), None)
         self._reset_tool_loop_compact_counter(ctx)
 
     async def before_model_call(self, ctx: AgentCallbackContext) -> None:
         """Compact tool loops (if needed) and install a stream chunk inspector."""
         if ctx.retry_attempt == 0:
             # A new model call: its broken streams get their own retries.
-            self.stream_interrupt_retry_count = 0
+            self._stream_interrupt_retry_counts.pop(self._session_key(ctx), None)
         self._maybe_compact_or_bailout_tool_loop(ctx)
         ctx.extra[_MODEL_ANOMALY_STATE_KEY] = {
             "reasoning_content": "",
@@ -623,12 +626,13 @@ class ModelAnomalyDetectionRail(DeepAgentRail):
         """Retry a broken stream from the start, whatever it showed, up to ``stream_interrupt_max_retries``."""
         if not _classify_transient_failure(ctx.exception).retryable:
             return
-        current = self.stream_interrupt_retry_count
+        key = self._session_key(ctx)
+        current = self._stream_interrupt_retry_counts.get(key, 0)
         if current >= self.stream_interrupt_max_retries:
-            self.stream_interrupt_retry_count = 0
+            self._stream_interrupt_retry_counts.pop(key, None)
             return
         delay = self.backoff_delay(current)
-        self.stream_interrupt_retry_count = current + 1
+        self._stream_interrupt_retry_counts[key] = current + 1
         logger.warning(
             "[ModelAnomalyDetectionRail] retrying model call after broken stream reason=%s "
             "(%d/%d) after %.2fs backoff",
@@ -662,7 +666,8 @@ class ModelAnomalyDetectionRail(DeepAgentRail):
         return any(marker in message for marker in _STREAM_TIMEOUT_MARKERS)
 
     @staticmethod
-    def _tool_loop_compact_session_key(ctx: AgentCallbackContext) -> str:
+    def _session_key(ctx: AgentCallbackContext) -> str:
+        """The key of the per-session counters: the session id, or the session object's identity."""
         session = ctx.session
         if session is None:
             return ""
@@ -681,13 +686,13 @@ class ModelAnomalyDetectionRail(DeepAgentRail):
 
     def _get_tool_loop_compact_count(self, ctx: AgentCallbackContext) -> int:
         return self._tool_loop_compact_counts.get(
-            self._tool_loop_compact_session_key(ctx), 0
+            self._session_key(ctx), 0
         )
 
     def _set_tool_loop_compact_count(
         self, ctx: AgentCallbackContext, count: int
     ) -> None:
-        key = self._tool_loop_compact_session_key(ctx)
+        key = self._session_key(ctx)
         if count <= 0:
             self._tool_loop_compact_counts.pop(key, None)
         else:

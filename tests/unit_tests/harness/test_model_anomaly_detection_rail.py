@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from unittest.mock import MagicMock
 
@@ -675,6 +676,49 @@ async def test_each_model_call_gets_its_own_broken_stream_retries(monkeypatch):
     assert len(requests) == 4
 
 
+@pytest.mark.asyncio
+async def test_each_session_keeps_its_own_broken_stream_retries(monkeypatch):
+    """Session B's model call starts while session A retries a broken stream; A's count stays."""
+    agent = _make_agent()
+    await agent.register_rail(ModelAnomalyDetectionRail(stream_interrupt_max_retries=1, backoff_seconds=[0.0]))
+    model, _ = _responses_model(monkeypatch, "", drop=False)
+    a_retries, b_asks = asyncio.Event(), asyncio.Event()
+    a_requests = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        headers = {"content-type": "text/event-stream"}
+        if "session B" in request.content.decode():
+            b_asks.set()
+            return httpx.Response(200, content=_ANSWER_BODY.encode(), headers=headers)
+        a_requests.append(request)
+        if len(a_requests) == 2:
+            # A's retry breaks too, once B's model call has started.
+            a_retries.set()
+            await asyncio.wait_for(b_asks.wait(), timeout=5)
+        if len(a_requests) <= 2:
+            return httpx.Response(200, stream=_DroppedBody(_RESPONSES_TEXT % "partial"), headers=headers)
+        return httpx.Response(200, content=_ANSWER_BODY.encode(), headers=headers)
+
+    monkeypatch.setattr(
+        OpenAIAccountResponsesTransport,
+        "_make_client",
+        lambda _: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    agent.set_llm(model)
+
+    async def session_b() -> dict:
+        await a_retries.wait()
+        return await agent.invoke({"query": "session B", "conversation_id": "b"}, _streaming=True)
+
+    b_result = asyncio.create_task(session_b())
+    with pytest.raises(BaseError, match="lost or timed out"):
+        await agent.invoke({"query": "session A", "conversation_id": "a"}, _streaming=True)
+
+    assert (await b_result)["output"] == "recovered"
+    # A's model call got its one retry, no more.
+    assert len(a_requests) == 2
+
+
 def _broken_stream_error(message="Responses stream connection was lost.", details=None):
     cause = ResponsesStreamInterruptedError(message, reason=ResponsesStreamInterruptedError.CONNECTION_LOST)
     return build_error(StatusCode.MODEL_CALL_FAILED, error_msg=message, cause=cause, details=details)
@@ -689,7 +733,6 @@ async def test_broken_stream_is_retried_after_output_was_shown():
     await rail.on_model_exception(ctx)
 
     ctx.request_retry.assert_called_once_with(delay_seconds=0.5)
-    assert rail.stream_interrupt_retry_count == 1
 
 
 @pytest.mark.asyncio
@@ -709,7 +752,6 @@ async def test_broken_stream_with_a_dont_retry_sign_is_not_retried(message, deta
     await rail.on_model_exception(ctx)
 
     ctx.request_retry.assert_not_called()
-    assert rail.stream_interrupt_retry_count == 0
 
 
 def test_stream_interrupt_max_retries_must_not_be_negative():
