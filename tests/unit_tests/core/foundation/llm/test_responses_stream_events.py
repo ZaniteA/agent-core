@@ -299,9 +299,11 @@ _THINKING = {
 }
 _SECOND_CALL = {**_CALL, "id": "fc_2", "call_id": "call_2", "name": "get_time", "arguments": '{"zone": "CET"}'}
 _ANSWER_WITHOUT_ID = {key: value for key, value in _ANSWER.items() if key != "id"}
+_THINKING_WITHOUT_ID = {key: value for key, value in _THINKING.items() if key != "id"}
 # The stream reader's own gateway cases (reused or missing item ids and output indexes,
 # repeated done events), then gateways that put several open items at one output index,
-# then gateways that leave ids out around an item's added event.
+# then gateways that leave ids out around an item's added event, or out of an item whose
+# output comes only in the closing event's list.
 _GATEWAY_CASES = [
     *(pytest.param(events, id=f"reader-{case_id}") for case_id, events, _, _ in _ITEM_END_CASES),
     *(pytest.param(events, id=f"reader-calls-{case_id}") for case_id, events, _ in _TOOL_CALL_ID_CASES),
@@ -373,13 +375,22 @@ _GATEWAY_CASES = [
         ],
         id="added-event-repeated-after-a-delta-without-id",
     ),
+    pytest.param(
+        [
+            _at_0("response.output_item.added", item={**_THINKING_WITHOUT_ID, "content": []}),
+            {**_COMPLETED, "response": {**_COMPLETED["response"], "output": [_THINKING_WITHOUT_ID]}},
+        ],
+        id="reasoning-without-id-whose-text-comes-only-in-the-closing-list",
+    ),
 ]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("events", _GATEWAY_CASES)
 async def test_updates_pair_with_items_as_the_chunks_do(events):
-    model = _replaying_model(_blocks([_CREATED, *events, _COMPLETED]))
+    # A case that ends with its own closing event brings the reply's output list.
+    closing = [] if events[-1]["type"] == "response.completed" else [_COMPLETED]
+    model = _replaying_model(_blocks([_CREATED, *events, *closing]))
 
     chunks = [chunk async for chunk in model.stream("Hello.", stream_events=True)]
 
