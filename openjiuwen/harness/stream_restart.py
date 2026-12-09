@@ -1,6 +1,7 @@
 # coding: utf-8
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Drop the text of a model answer that restarts, for readers that join a stream's text.
+"""Drop the text of a model answer that restarts, for readers that join a stream's text,
+and the one line that tells a user the answer restarts.
 
 ``ReActAgent`` writes an ``llm_stream_restart`` frame when a model call is asked again after
 its stream showed something; the answer shown so far is then streamed again from the start.
@@ -13,6 +14,14 @@ from typing import Any
 LLM_STREAM_RESTART = "llm_stream_restart"
 # Chunks a model answer streams, one after another.
 _MODEL_ANSWER_CHUNKS = frozenset({"llm_output", "llm_reasoning", "llm_stream_event"})
+
+
+def restart_notice(payload: Any) -> str:
+    """The one line that says a model answer restarts, from an ``llm_stream_restart`` payload."""
+    reason = payload.get("reason") if isinstance(payload, dict) else None
+    if reason == "connection_lost":
+        return "connection lost, retrying"
+    return "answer interrupted, retrying"
 
 
 class AnswerStart:
