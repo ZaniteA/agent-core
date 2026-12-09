@@ -233,14 +233,8 @@ class RequestParameterFallback:
 
     @staticmethod
     def _field_pattern(name: str) -> re.Pattern:
-        """Match ``name`` in error text.
-
-        A name under three letters (``n``) matches only when quoted, so "(n/a)" does not count.
-        """
-        escaped = re.escape(name.lower())
-        if len(name) < 3:
-            return re.compile(rf"['\"`]{escaped}['\"`]")
-        return re.compile(rf"(?<![a-z0-9_]){escaped}(?![a-z0-9_])")
+        """Match ``name`` as a whole word in error text."""
+        return re.compile(rf"(?<![a-z0-9_]){re.escape(name.lower())}(?![a-z0-9_])")
 
     def _refused_retry_field(self, params: Mapping[str, Any], exc: BaseException) -> Optional[str]:
         for name, pattern in self._retry_fields.items():

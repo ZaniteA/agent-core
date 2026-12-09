@@ -146,6 +146,7 @@ _OFF = {"effort": "none"}
         ),
         ({"thinking_budget": 1024}, {}, "thinking_budget"),
         ({"thinking_strategy": "auto"}, {}, "thinking_strategy"),
+        ({"n": 2}, {}, "n"),
         ({"max_completion_tokens": 64}, {"max_output_tokens": 64}, None),
         *[({field: "x"}, {}, None) for field in (*AFFINITY_FIELDS, "route_hint")],
     ],
