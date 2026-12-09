@@ -144,6 +144,7 @@ _OFF = {"effort": "none"}
             {"reasoning": _OFF, "chat_template_kwargs": {"k": 1}},
             None,
         ),
+        ({"enable_thinking": 0}, {}, "enable_thinking"),
         ({"thinking_budget": 1024}, {}, "thinking_budget"),
         ({"thinking_strategy": "auto"}, {}, "thinking_strategy"),
         ({"n": 2}, {}, "n"),
@@ -185,11 +186,19 @@ _RAW_REASONING = {"effort": "high", "summary": "auto"}
         (None, {"reasoning": _RAW_REASONING, "thinking": {"type": "disabled"}}, _RAW_REASONING, False),
         (ReasoningConfig(effort="high"), {"thinking": {"type": "disabled"}}, _OFF, True),
         (ReasoningConfig(effort="high"), {"thinking": {"type": "enabled"}}, None, True),
+        (_RAW_REASONING, {"thinking": {"type": "disabled"}}, _OFF, True),
     ],
-    ids=["raw_dict_beats_switch", "switch_beats_reasoning_config", "enabled_switch_means_provider_default"],
+    ids=[
+        "raw_dict_beats_switch",
+        "switch_beats_reasoning_config",
+        "enabled_switch_means_provider_default",
+        "call_switch_beats_configured_raw_dict",
+    ],
 )
 def test_reasoning_precedence_between_raw_dict_switch_and_config(configured, call, sent, overridden):
-    """A raw ``reasoning`` dict beats an old switch, which beats a ``ReasoningConfig`` with today's warning."""
+    """A raw ``reasoning`` dict on the call beats the call's old switches. A switch on the call beats the
+    model config's reasoning setting, a raw dict included, with today's warning; the dict's ``summary`` is not kept.
+    """
     logger = MagicMock()
 
     with patch("openjiuwen.core.foundation.llm.reasoning.logger", logger):
@@ -208,6 +217,45 @@ def test_chatgpt_login_default_yields_to_an_off_switch():
 
     assert _build(client, reasoning_effort="none")["reasoning"] == _OFF
     assert _build(client)["reasoning"] == {"effort": "medium", "summary": "auto"}
+
+
+@pytest.mark.parametrize(
+    "configured, call, sent",
+    [
+        ({"enable_thinking": False}, {"reasoning_effort": "high"}, {"effort": "high"}),
+        ({"thinking": {"type": "disabled"}}, {"enable_thinking": True}, None),
+        ({"enable_thinking": False}, {"enable_thinking": 1}, _OFF),
+    ],
+    ids=["call_effort_beats_config_off", "call_on_beats_config_off", "unread_call_value_leaves_config_off"],
+)
+@pytest.mark.parametrize("call_place", ["keyword", "extra_body"])
+def test_call_switches_replace_the_config_switches(configured, call, sent, call_place):
+    """The call's thinking switches replace the model config's as a group; a value not understood takes no part."""
+    client = ResponsesModelClient(ModelRequestConfig(model="gpt-5.6-luna", **configured), _client_config())
+
+    body = _build(client, **(call if call_place == "keyword" else {"extra_body": call}))
+
+    assert body.get("reasoning") == sent
+    assert not (configured.keys() | call.keys()) & body.keys()
+
+
+@pytest.mark.parametrize("login", [False, True], ids=["api_key", "chatgpt_login"])
+def test_max_completion_tokens_warning_only_when_an_output_limit_is_sent(login):
+    """``max_tokens`` beats ``max_completion_tokens``; the warning says so only when the client sends a limit."""
+    client = ResponsesModelClient(
+        ModelRequestConfig(model="gpt-5.6-luna", max_tokens=100, max_completion_tokens=50), _client_config()
+    )
+    if login:
+        client._request_defaults = lambda: _ACCOUNT_REQUEST_DEFAULTS
+    logger = MagicMock()
+
+    with patch.object(client, "_logger", return_value=logger):
+        body = _build(client)
+
+    assert body.get("max_output_tokens") == (None if login else 100)
+    assert "max_completion_tokens" not in body
+    warned = [logged.args[1:] for logged in logger.warning.call_args_list]
+    assert warned == ([] if login else [(50, 100)])
 
 
 @pytest.mark.parametrize(

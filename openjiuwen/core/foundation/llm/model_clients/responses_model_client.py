@@ -300,12 +300,14 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         )
         for name in settings.dropped:
             self._warn_once(name, "%s is not sent: the Responses API has no such setting.", name)
+        for name in settings.unread_switches:
+            self._warn_once(f"{name} value", "%s is not sent: its value is not understood.", name)
         if settings.affinity_fields_removed:
             self._warn_affinity_off()
         if settings.max_completion_tokens is not None:
             if configured_max_tokens is None:
                 configured_max_tokens = settings.max_completion_tokens
-            elif configured_max_tokens != settings.max_completion_tokens:
+            elif send_max_output_tokens and configured_max_tokens != settings.max_completion_tokens:
                 self._warn_once(
                     "max_completion_tokens",
                     "max_completion_tokens (%s) is not sent: max_tokens (%s) sets the output limit.",

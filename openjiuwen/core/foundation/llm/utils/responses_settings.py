@@ -55,6 +55,7 @@ _THINKING_SWITCHES = ("reasoning_effort", "thinking", "enable_thinking")
 _TEMPLATE_SWITCH = "chat_template_kwargs.enable_thinking"
 # Responses returns one answer per request, so ``n`` has no Responses setting either.
 _NO_RESPONSES_SETTING = ("thinking_budget", "thinking_strategy", "n")
+_THINKING_TYPES = {"disabled", "enabled", "adaptive"}
 _DISABLED_EFFORTS = {"none", "off"}
 _TRUE_FLAGS = {"true", "1", "yes"}
 _FALSE_FLAGS = {"false", "0", "no"}
@@ -70,8 +71,12 @@ class ChatOnlySettings:
             is left as it is.
         config_extra: The model config's extra fields, its nested ``extra_body`` included,
             without them.
-        switches: Thinking-switch values from the model config and the call; the call's win.
-        call_switches: The thinking-switch values the call set.
+        config_switches: The thinking-switch values the model config set; its extra fields win
+            over its ``extra_body``.
+        call_switches: The thinking-switch values the call set; its ``extra_body`` wins over its
+            keywords.
+        unread_switches: Thinking switches removed with a value that is not understood. They
+            ask for nothing and are in neither group above.
         max_completion_tokens: The ``max_completion_tokens`` value; the call's wins.
         dropped: Settings removed because Responses has no such setting.
         affinity_fields_removed: Whether a KV-cache affinity field was removed.
@@ -80,8 +85,9 @@ class ChatOnlySettings:
     call_kwargs: dict[str, Any]
     call_extra_body: Any
     config_extra: dict[str, Any]
-    switches: dict[str, Any]
+    config_switches: dict[str, Any]
     call_switches: dict[str, Any]
+    unread_switches: tuple[str, ...]
     max_completion_tokens: Any
     dropped: tuple[str, ...]
     affinity_fields_removed: bool
@@ -111,18 +117,24 @@ def take_chat_only_settings(
     call_body = dict(call_extra_body) if isinstance(call_extra_body, Mapping) else None
     affinity_fields = {*AFFINITY_FIELDS, *([affinity_field] if affinity_field else [])}
 
-    switches: dict[str, Any] = {}
+    config_switches: dict[str, Any] = {}
     call_switches: dict[str, Any] = {}
+    unread: list[str] = []
     dropped: list[str] = []
     affinity_fields_removed = False
     max_completion_tokens = None
-    for place, from_call in ((config_body, False), (config, False), (kwargs, True), (call_body, True)):
+    for place, switches in (
+        (config_body, config_switches),
+        (config, config_switches),
+        (kwargs, call_switches),
+        (call_body, call_switches),
+    ):
         if place is None:
             continue
         found = _take_switches(place)
-        switches.update(found)
-        if from_call:
-            call_switches.update(found)
+        # A value that is not understood asks for nothing, so it takes no part in the precedence.
+        unread.extend(key for key, value in found.items() if not _understood(key, value))
+        switches.update((key, value) for key, value in found.items() if _understood(key, value))
         thinking = found.get("thinking")
         if isinstance(thinking, Mapping) and thinking.get("budget_tokens") is not None:
             dropped.append("thinking.budget_tokens")
@@ -137,8 +149,9 @@ def take_chat_only_settings(
         call_kwargs=kwargs,
         call_extra_body=call_body if call_body is not None else call_extra_body,
         config_extra=config,
-        switches=switches,
+        config_switches=config_switches,
         call_switches=call_switches,
+        unread_switches=tuple(dict.fromkeys(unread)),
         max_completion_tokens=max_completion_tokens,
         dropped=tuple(dict.fromkeys(dropped)),
         affinity_fields_removed=affinity_fields_removed,
@@ -148,18 +161,23 @@ def take_chat_only_settings(
 def choose_reasoning(call_reasoning: Any, config_reasoning: Any, settings: ChatOnlySettings) -> tuple[Any, bool]:
     """Pick the reasoning setting a Responses request plans.
 
-    Strongest first: a raw ``reasoning`` dict, an old thinking switch, a ``ReasoningConfig``.
-    The call's ``reasoning`` keyword beats the model config's, so when the call sets one only
-    the call's switches count. Returns the setting, and whether a ``ReasoningConfig`` gave way
-    to a switch.
+    The call beats the model config. Within each, strongest first: a raw ``reasoning`` dict, the
+    old thinking switches, a ``ReasoningConfig``. So a switch on the call beats any reasoning
+    setting in the model config, a raw dict included, and the call's switches replace the
+    config's as a group. Returns the setting, and whether a reasoning setting gave way to a switch.
     """
-    if call_reasoning is not UNSET_REASONING:
-        reasoning, switches = call_reasoning, settings.call_switches
-    else:
-        reasoning, switches = config_reasoning, settings.switches
-    if not switches or (isinstance(reasoning, Mapping) and not is_reasoning_config_intent(reasoning)):
-        return reasoning, False
-    return switch_reasoning(switches), is_reasoning_config_intent(reasoning)
+    call_set = call_reasoning is not UNSET_REASONING
+    if call_set and _is_raw_reasoning(call_reasoning):
+        return call_reasoning, False
+    if settings.call_switches:
+        overridden = call_reasoning if call_set else config_reasoning
+        ignored = isinstance(overridden, Mapping) or is_reasoning_config_intent(overridden)
+        return switch_reasoning(settings.call_switches), ignored
+    if call_set:
+        return call_reasoning, False
+    if not settings.config_switches or _is_raw_reasoning(config_reasoning):
+        return config_reasoning, False
+    return switch_reasoning(settings.config_switches), is_reasoning_config_intent(config_reasoning)
 
 
 def switch_reasoning(switches: Mapping[str, Any]) -> ReasoningConfig:
@@ -185,6 +203,20 @@ def switch_reasoning(switches: Mapping[str, Any]) -> ReasoningConfig:
     if off or effort in _DISABLED_EFFORTS:
         return ReasoningConfig(mode="disabled")
     return ReasoningConfig(mode="enabled" if on else "auto", effort=effort)
+
+
+def _is_raw_reasoning(value: Any) -> bool:
+    """Whether ``value`` is a ``reasoning`` dict sent as given, not read as a ``ReasoningConfig``."""
+    return isinstance(value, Mapping) and not is_reasoning_config_intent(value)
+
+
+def _understood(key: str, value: Any) -> bool:
+    """Whether a thinking switch's value asks for something that :func:`switch_reasoning` reads."""
+    if key == "thinking":
+        return isinstance(value, Mapping) and str(value.get("type") or "").strip().lower() in _THINKING_TYPES
+    if key == "reasoning_effort":
+        return isinstance(value, str) and bool(value.strip())
+    return _flag(value) is not None
 
 
 def _take_switches(place: dict[str, Any]) -> dict[str, Any]:
