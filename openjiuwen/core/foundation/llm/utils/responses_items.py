@@ -36,6 +36,7 @@ from typing import Any, Iterable, Mapping, Optional
 from urllib.parse import urlparse
 
 from openjiuwen.core.foundation.llm.schema.message import BaseMessage
+from openjiuwen.core.foundation.llm.utils.endpoint_profiles import responses_rules_for_origin
 
 RESPONSES_ITEMS_KEY = "responses_items"
 RESPONSES_ITEMS_VERSION = 1
@@ -151,23 +152,34 @@ def is_sealed_reasoning(item: Mapping[str, Any]) -> bool:
 def saved_reasoning_budget(metadata: Any) -> tuple[str, int]:
     """What a reply's saved reasoning adds to the context when it is sent back.
 
-    Returns the readable text of its reasoning items, and the reply's ``reasoning_tokens``
-    when one of them holds only a sealed copy (its size is known only as a token count).
+    Where the next request goes is not known here, so the count assumes it goes back to the
+    endpoint the reply came from (its saved origin), as it usually does. That endpoint's row of
+    the Responses rules table decides:
+
+    - A row that sends nothing back gives ``("", 0)``.
+    - A ``"text"`` row gives the readable text of the reasoning items, and 0.
+    - A row that sends sealed copies gives the readable text too, and the reply's
+      ``reasoning_tokens`` when one of its items holds a sealed copy: the whole sealed copy
+      goes back, and its size is known only as that token count. The counter takes the
+      larger of the two, since the summary in the same item is far shorter.
+
     Metadata without readable saved items gives ``("", 0)``.
     """
     saved = saved_items_value(metadata)
     if saved is None:
         return "", 0
+    shape = responses_rules_for_origin(saved.get("origin")).reasoning_replay
+    if shape == "none":
+        return "", 0
     texts: list[str] = []
-    sealed_only = False
+    sealed = False
     for item in saved["items"]:
         if not isinstance(item, Mapping) or item.get("type") != "reasoning":
             continue
-        item_texts = reasoning_texts(item)
-        texts.extend(item_texts)
-        sealed_only = sealed_only or (not item_texts and is_sealed_reasoning(item))
+        texts.extend(reasoning_texts(item))
+        sealed = sealed or (shape != "text" and is_sealed_reasoning(item))
     tokens = saved.get("reasoning_tokens")
-    sealed_tokens = tokens if sealed_only and isinstance(tokens, int) and tokens > 0 else 0
+    sealed_tokens = tokens if sealed and isinstance(tokens, int) and tokens > 0 else 0
     return "\n\n".join(texts), sealed_tokens
 
 

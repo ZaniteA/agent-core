@@ -60,13 +60,16 @@ class TokenCounter(ABC):
         )
 
     def count_saved_reasoning(self, message: BaseMessage, *, model: str = "", **kwargs) -> int:
-        """Tokens a reply's saved Responses reasoning adds when it is sent back.
+        """Tokens a reply's saved Responses reasoning adds when it is sent back (see ``saved_reasoning_budget``).
 
-        Its readable text is counted; a reply whose reasoning is only sealed adds its saved
-        ``reasoning_tokens``. A message without saved reasoning adds nothing.
+        Its readable text is counted. Where a sealed copy goes back, the reply's saved
+        ``reasoning_tokens`` are counted when they are more. Saved reasoning the reply's own
+        endpoint never takes back, and a message without saved reasoning, add nothing. The count
+        assumes the next request goes to the endpoint that wrote the reply, and doesn't read the
+        model's ``reasoning_replay`` switch.
         """
         text, sealed_tokens = saved_reasoning_budget(getattr(message, "metadata", None))
-        return (self.count(text, model=model, **kwargs) if text else 0) + sealed_tokens
+        return max(self.count(text, model=model, **kwargs) if text else 0, sealed_tokens)
 
     @abstractmethod
     def count(self, text: str, *, model: str = "", **kwargs) -> int:

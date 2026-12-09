@@ -1,7 +1,7 @@
 # coding: utf-8
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Reasoning saved with a Responses reply is sent back, so every token counter counts it."""
+"""Reasoning saved with a Responses reply is sent back, so every token counter counts what goes back."""
 
 from __future__ import annotations
 
@@ -49,26 +49,48 @@ _COUNTERS = [
 ]
 
 
-def _reply(*reasoning: dict, reasoning_tokens: int = 500) -> AssistantMessage:
-    saved = {"version": 1, "origin": {}, "reasoning_tokens": reasoning_tokens, "items": list(reasoning)}
+def _reply(*reasoning: dict, origin: dict, reasoning_tokens: int = 500) -> AssistantMessage:
+    saved = {"version": 1, "origin": origin, "reasoning_tokens": reasoning_tokens, "items": list(reasoning)}
     return AssistantMessage(content="Done.", metadata={"responses_items": saved})
 
 
+# Origins as saved with each reply: provider key, API host, model.
+_OPENAI = {"provider": "openai", "host": "api.openai.com", "model": "gpt-5.6-luna"}
+_CHATGPT = {"provider": "openaiaccount", "host": "chatgpt.com", "model": "gpt-5.6-luna"}
+_DEEPSEEK = {"provider": "deepseek", "host": "api.deepseek.com", "model": "deepseek-flash"}
+_SELF_HOSTED = {"provider": "openai", "host": "localhost:8000", "model": "local-model"}
 _TEXT = "Check the weather in Paris first. " * 5
-_READABLE = {"type": "reasoning", "summary": [{"type": "summary_text", "text": _TEXT}]}
+_SUMMARY = {"type": "summary_text", "text": _TEXT}
+_READABLE = {"type": "reasoning", "summary": [_SUMMARY]}
+_SEALED_WITH_SUMMARY = {"type": "reasoning", "summary": [_SUMMARY], "encrypted_content": "gAAAA-sealed"}
 _SEALED_ONLY = {"type": "reasoning", "summary": [], "encrypted_content": "gAAAA-sealed"}
 
 
 @pytest.mark.parametrize("make_counter", _COUNTERS)
-def test_counters_add_the_readable_reasoning_and_the_tokens_of_sealed_only_reasoning(make_counter):
+@pytest.mark.parametrize(("reply", "added"), [
+    pytest.param(_reply(_READABLE, origin=_DEEPSEEK), "text", id="readable_text"),
+    # The whole sealed copy goes back, so its tokens count even when a short summary came with it.
+    pytest.param(_reply(_SEALED_WITH_SUMMARY, origin=_OPENAI), 500, id="sealed_with_a_summary"),
+    pytest.param(_reply(_SEALED_ONLY, origin=_CHATGPT), 500, id="sealed_only"),
+    pytest.param(_reply(_SEALED_WITH_SUMMARY, origin=_OPENAI, reasoning_tokens=5), "text",
+                 id="summary_longer_than_the_reasoning_tokens"),
+    # A text row never gets the sealed copy.
+    pytest.param(_reply(_SEALED_WITH_SUMMARY, origin=_DEEPSEEK), "text", id="sealed_copy_to_a_text_row"),
+    # The endpoint that wrote these takes no reasoning back.
+    pytest.param(_reply(_SEALED_WITH_SUMMARY, origin=_SELF_HOSTED), 0, id="server_that_takes_nothing_back"),
+    pytest.param(_reply(_SEALED_WITH_SUMMARY, origin={}), 0, id="no_origin"),
+])
+def test_counters_add_the_reasoning_that_goes_back_to_the_endpoint_that_wrote_it(make_counter, reply, added):
     counter = make_counter()
     plain = counter.count_messages([AssistantMessage(content="Done.")])
 
-    readable = counter.count_messages([_reply(_READABLE)])
-    sealed_only = counter.count_messages([_reply(_SEALED_ONLY)])
+    expected = counter.count(_TEXT) if added == "text" else added
+    assert counter.count_messages([reply]) - plain == expected
 
-    assert readable - plain == counter.count(_TEXT)
-    assert sealed_only - plain == 500
-    # A value of a version agent-core doesn't read adds nothing.
+
+@pytest.mark.parametrize("make_counter", _COUNTERS)
+def test_a_saved_value_of_an_unknown_version_adds_nothing(make_counter):
+    counter = make_counter()
     unknown = AssistantMessage(content="Done.", metadata={"responses_items": {"version": 2, "items": [_READABLE]}})
-    assert counter.count_messages([unknown]) == plain
+
+    assert counter.count_messages([unknown]) == counter.count_messages([AssistantMessage(content="Done.")])
