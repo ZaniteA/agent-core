@@ -382,8 +382,9 @@ class ReActAgentConfig(BaseModel):
     interrupt_stream_on_steer: bool = Field(
         default=False,
         description=(
-            "Stop a streaming model answer as soon as a user instruction (steer) is waiting, so the turn "
-            "takes it at once instead of after the answer."
+            "Stop a streaming model answer as soon as a user instruction (steer) arrives, so the turn "
+            "takes it at once instead of after the answer. Instructions already waiting when the answer "
+            "started (held back by a rail) are left for later model calls."
         ),
     )
 
@@ -2172,6 +2173,8 @@ class ReActAgent(BaseAgent):
             await session.write_stream(_model_stream.stream_restart_frame(restart_reason, ctx.retry_attempt))
         # A stop asked for while no answer streamed has nothing to stop.
         ctx.consume_model_stream_stop()
+        # Steers already waiting (a rail held them back) are for the next model calls.
+        steering_before = ctx.steering_pending_count()
         update_trail = _model_stream.StreamUpdateTrail() if self._config.stream_model_events else None
         if update_trail is not None:
             extra_kwargs["stream_events"] = True
@@ -2202,7 +2205,7 @@ class ReActAgent(BaseAgent):
                     if _model_stream.carries_only_stream_events(chunk):
                         chunk_index = await self._write_stream_updates(session, update_trail, chunk, chunk_index)
                         shown = shown or update_trail is not None
-                        if self._should_stop_stream(ctx):
+                        if self._should_stop_stream(ctx, steering_before):
                             stop_reason = ctx.consume_model_stream_stop()
                             break
                         continue
@@ -2252,7 +2255,7 @@ class ReActAgent(BaseAgent):
                             )
                         )
                         chunk_index += 1
-                    if self._should_stop_stream(ctx):
+                    if self._should_stop_stream(ctx, steering_before):
                         stop_reason = ctx.consume_model_stream_stop()
                         break
         except Exception as exc:
@@ -2364,9 +2367,13 @@ class ReActAgent(BaseAgent):
             )
         return ai_message
 
-    def _should_stop_stream(self, ctx: AgentCallbackContext) -> bool:
-        """Whether the streaming answer stops here: a rail asked, or a waiting steer may stop it."""
-        if self._config.interrupt_stream_on_steer and ctx.has_pending_steering():
+    def _should_stop_stream(self, ctx: AgentCallbackContext, steering_before: int) -> bool:
+        """Whether the streaming answer stops here: a rail asked, or a steer came while it streamed.
+
+        ``steering_before`` is how many steers were waiting when the stream started; those
+        don't stop it.
+        """
+        if self._config.interrupt_stream_on_steer and ctx.steering_pending_count() > steering_before:
             ctx.request_model_stream_stop(_model_stream.STEERING_STOP_REASON)
         return ctx.has_model_stream_stop_request
 
