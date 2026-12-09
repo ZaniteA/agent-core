@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import functools
 import json
+import re
 import uuid
 from typing import TYPE_CHECKING, Any, Iterable, Mapping, Optional, Union
 
@@ -46,6 +47,8 @@ _MAX_GARBLED_EVENT_SAMPLE_CHARS = 200
 _FUNCTION_CALL_ITEM_ID_PREFIX = "fc_"
 # Marks reasoning sent back as an assistant message, when its sealed copy can't go.
 _EARLIER_REASONING = "[Earlier reasoning]\n"
+# A snapshot date a provider adds to the model that answered: "gpt-4.1" answers as "gpt-4.1-2025-04-14".
+_SNAPSHOT_DATE = re.compile(r"-\d{4}-\d{2}-\d{2}$")
 
 
 class OpenAIAccountResponsesError(Exception):
@@ -1248,7 +1251,7 @@ class _ReasoningReplay:
             return before_text, before_call
 
         call_ids = {item["call_id"] for item in call_items}
-        same_origin = self._origin is not None and _origin_key(saved.get("origin")) == _origin_key(self._origin)
+        same_origin = self._same_origin(saved.get("origin"), message.get("response_model"))
         pending: list[dict[str, Any]] = []
         for item in saved["items"]:
             if not isinstance(item, dict):
@@ -1272,6 +1275,20 @@ class _ReasoningReplay:
         if pending:
             _log_dropped_reasoning(len(pending), "it led to no text or tool call")
         return before_text, before_call
+
+    def _same_origin(self, saved_origin: Any, answered_model: Any) -> bool:
+        """Whether a saved reply came from this request's provider, host and model.
+
+        The model is the one that answered (the reply's ``response_model``), so behind a router
+        alias such as ``openrouter/auto``, or a list of fallback models, a reply another model
+        wrote doesn't count. An answering model named with a snapshot date counts as the name
+        without it. A reply without ``response_model`` is taken from its saved requested model.
+        """
+        saved_key, key = _origin_key(saved_origin), _origin_key(self._origin)
+        if saved_key is None or key is None or saved_key[:2] != key[:2]:
+            return False
+        answered = str(answered_model or saved_key[2])
+        return answered == key[2] or _SNAPSHOT_DATE.sub("", answered) == key[2]
 
     def _replayed(self, reasoning: list[dict[str, Any]], *, same_origin: bool) -> list[dict[str, Any]]:
         replayed: list[dict[str, Any]] = []
