@@ -38,7 +38,7 @@ from openjiuwen.harness.cli.ui.todo_render import (
     parse_todo_tool_args,
     render_todo_list,
 )
-from openjiuwen.harness.stream_restart import AnswerStart
+from openjiuwen.harness.stream_restart import AnswerStart, restart_notice
 
 
 def _write_terminal(text: str, *, utf8_redirect: bool = False) -> None:
@@ -77,14 +77,6 @@ CHUNK_TOOL_RESULT = "tool_result"
 CHUNK_TODO_UPDATED = "todo.updated"
 CHUNK_CONTROLLER_OUTPUT = "controller_output"
 CHUNK_LLM_STREAM_RESTART = "llm_stream_restart"
-
-
-def _restart_line(payload: Any) -> str:
-    """The one line shown when a model answer restarts."""
-    reason = payload.get("reason") if isinstance(payload, dict) else None
-    if reason == "connection_lost":
-        return "connection lost, retrying"
-    return "answer interrupted, retrying"
 
 
 @dataclass
@@ -333,7 +325,7 @@ async def render_stream(
         elif chunk_type == CHUNK_LLM_STREAM_RESTART:
             # The answer shown so far was dropped above; the next attempt streams it again.
             has_llm_output = bool(result_parts)
-            console.print(f"[dim]  \u26a0 {_restart_line(chunk.payload)}[/dim]")
+            console.print(f"[dim]  \u26a0 {restart_notice(chunk.payload)}[/dim]")
             visible_chunk_seen = True
 
         elif chunk_type == CHUNK_ANSWER:
