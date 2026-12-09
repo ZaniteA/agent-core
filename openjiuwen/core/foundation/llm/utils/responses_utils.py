@@ -844,7 +844,9 @@ class _OpenItem:
 
     ``pieces`` (the parser's list of the item's streamed text or reasoning) or ``tool_call_index``
     (a call's position, by which the parser keeps its calls apart) ties the item to the parser's
-    own record of it, once the parser has one.
+    own record of it, once the parser has one. ``announced`` is set once an ``output_item.added``
+    event named the item, and ``announced_id`` is the item id it gave, which the item's updates
+    may not carry (they keep the id the first one had).
     """
 
     item_id: Optional[str]
@@ -854,6 +856,8 @@ class _OpenItem:
     name: Optional[str] = None
     tool_call_index: Optional[int] = None
     pieces: Optional[list[str]] = None
+    announced: bool = False
+    announced_id: Optional[str] = None
 
     @property
     def tied(self) -> bool:
@@ -873,10 +877,11 @@ class _StreamUpdates:
     An update goes to the item the parser put the event's output in: the parser's list of an
     item's streamed text, or a call's position, decides. So deltas and done events pair as
     they do in the chunks, also when a gateway leaves out, reuses or changes item ids and
-    output indexes. An event the parser keeps no record of (``output_item.added``, a hosted
-    tool's item, a done event with nothing streamed before it) goes to an open item of its
-    type that has no record either (see :meth:`_match`). Every update of an item keeps the
-    item id and output index its first update had.
+    output indexes. An event the parser keeps no record of (a hosted tool's item, a done event
+    with nothing streamed before it) goes to an open item of its type that has no record either
+    (see :meth:`_match`). An ``output_item.added`` event starts no item while the item it names
+    is open (see :meth:`_announced_item`). Every update of an item keeps the item id and output
+    index its first update had.
     """
 
     def __init__(self) -> None:
@@ -1068,16 +1073,50 @@ class _StreamUpdates:
             )
             if call.arguments:
                 self._push_item(ModelStreamEventKind.ARGUMENTS_DELTA, open_item, delta=call.arguments)
-            return
-        # An item already open under this id (its deltas came first) does not start again.
-        if not any(item_id and (found.item_id, found.item_type) == (item_id, item_type) for found in self._open_items):
-            self._start(
-                item_id=item_id,
-                item_type=item_type,
-                output_index=output_index,
-                call_id=item.get("call_id"),
-                name=item.get("name"),
-            )
+        else:
+            call_id = _text_or_none(item.get("call_id"))
+            open_item = self._announced_item(item_type, item_id, output_index, call_id)
+            if open_item is None:
+                open_item = self._start(
+                    item_id=item_id,
+                    item_type=item_type,
+                    output_index=output_index,
+                    call_id=call_id,
+                    name=item.get("name"),
+                )
+            else:
+                # Already open: it keeps the item id its first update had, and gets the call id and name it lacked.
+                open_item.call_id = open_item.call_id or call_id
+                open_item.name = open_item.name or _text_or_none(item.get("name"))
+        open_item.announced = True
+        open_item.announced_id = open_item.announced_id or item_id
+
+    def _announced_item(
+        self, item_type: Optional[str], item_id: Optional[str], output_index: Optional[int], call_id: Optional[str]
+    ) -> Optional[_OpenItem]:
+        """The open item named by an ``output_item.added`` event the parser keeps no record of.
+
+        Item ids decide when the event and the item both have one (the item's own, or the one an
+        added event gave it); else both call ids decide. Else, when ids can't tell the two apart,
+        the item's output index must not differ from the event's. Ids can't tell them apart when
+        neither has an id (the event came twice, say), or when only one has and no added event
+        named the item yet (its deltas came first). An id match wins over a looser one.
+        """
+        loose = None
+        for found in self._open_items:
+            if found.item_type != item_type:
+                continue
+            known_id = found.item_id or found.announced_id
+            if item_id and known_id:
+                if item_id in (found.item_id, found.announced_id):
+                    return found
+            elif call_id and found.call_id:
+                if found.call_id == call_id:
+                    return found
+            elif not (found.announced and (item_id or known_id)):
+                if output_index is None or found.output_index in (None, output_index):
+                    loose = loose or found
+        return loose
 
     def _streamed_item(self, event: dict[str, Any], item_type: str, pieces: list[str]) -> _OpenItem:
         """The item a text or reasoning delta belongs to: the one tied to ``pieces``, the parser's list for it."""

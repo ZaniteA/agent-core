@@ -298,8 +298,10 @@ _THINKING = {
     "content": [{"type": "reasoning_text", "text": "Think."}],
 }
 _SECOND_CALL = {**_CALL, "id": "fc_2", "call_id": "call_2", "name": "get_time", "arguments": '{"zone": "CET"}'}
+_ANSWER_WITHOUT_ID = {key: value for key, value in _ANSWER.items() if key != "id"}
 # The stream reader's own gateway cases (reused or missing item ids and output indexes,
-# repeated done events), then gateways that put several open items at one output index.
+# repeated done events), then gateways that put several open items at one output index,
+# then gateways that leave ids out around an item's added event.
 _GATEWAY_CASES = [
     *(pytest.param(events, id=f"reader-{case_id}") for case_id, events, _, _ in _ITEM_END_CASES),
     *(pytest.param(events, id=f"reader-calls-{case_id}") for case_id, events, _ in _TOOL_CALL_ID_CASES),
@@ -334,6 +336,42 @@ _GATEWAY_CASES = [
             {"type": "response.output_item.done", "output_index": 1, "item": _ANSWER},
         ],
         id="reasoning-and-text-deltas-without-ids",
+    ),
+    pytest.param(
+        [
+            _at_0("response.output_text.delta", delta="Sunny "),
+            _at_0("response.output_item.added", item={**_ANSWER, "content": []}),
+            _at_0("response.output_text.delta", delta="in Paris."),
+            _at_0("response.output_item.done", item=_ANSWER),
+        ],
+        id="text-delta-without-id-before-its-added-event",
+    ),
+    pytest.param(
+        [
+            _at_0("response.output_text.delta", delta="Sunny in Paris."),
+            _at_0("response.output_item.added", item={**_ANSWER_WITHOUT_ID, "content": []}),
+            _at_0("response.output_item.done", item=_ANSWER_WITHOUT_ID),
+        ],
+        id="no-ids-and-a-delta-before-the-added-event",
+    ),
+    pytest.param(
+        [
+            _at_0("response.output_item.added", item={**_ANSWER_WITHOUT_ID, "content": []}),
+            _at_0("response.output_item.added", item={**_ANSWER_WITHOUT_ID, "content": []}),
+            _at_0("response.output_text.delta", delta="Sunny in Paris."),
+            _at_0("response.output_item.done", item=_ANSWER_WITHOUT_ID),
+        ],
+        id="added-event-repeated-for-an-item-without-id",
+    ),
+    pytest.param(
+        [
+            _at_0("response.output_text.delta", delta="Sunny "),
+            _at_0("response.output_item.added", item={**_ANSWER, "content": []}),
+            _at_0("response.output_item.added", item={**_ANSWER, "content": []}),
+            _at_0("response.output_text.delta", item_id="msg_1", delta="in Paris."),
+            _at_0("response.output_item.done", item=_ANSWER),
+        ],
+        id="added-event-repeated-after-a-delta-without-id",
     ),
 ]
 
