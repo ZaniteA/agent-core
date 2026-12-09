@@ -25,6 +25,8 @@ MODEL_ERROR_REASON = "model_error"
 # ctx.extra keys of the streaming path, and the reason a waiting steer stops an answer with.
 RESTART_REASON_KEY = "_model_stream_restart_reason"
 ATTEMPT_KEY = "_model_stream_attempt"
+# How many steers the steering drain before a model call left waiting (a rail held them back).
+STEERS_LEFT_KEY = "_model_stream_steers_left"
 STOP_REASON_KEY = "_model_stream_stop_reason"
 STEERING_STOP_REASON = "steering"
 

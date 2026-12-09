@@ -484,7 +484,7 @@ Subagents don't inherit the two options.
 | Option | Behavior |
 |---|---|
 | `stream_model_events=True` | Asks the model for typed stream updates and writes each one as an `llm_stream_event` frame. `payload["event"]` is a [ModelStreamEvent](../API%20Docs/openjiuwen.core/foundation/llm/llm.md#class-openjiuwencorefoundationllmschemastream_eventmodelstreamevent) as JSON, rebuilt with `ModelStreamEvent.model_validate`. An update comes before the `llm_output` or `llm_reasoning` frame with the same text, and carries the provider's output as received. Only OpenAI Responses API mode gives updates. |
-| `interrupt_stream_on_steer=True` | A steering instruction that arrives while an answer streams stops that answer, as described below; the turn then takes the instruction. |
+| `interrupt_stream_on_steer=True` | A steering instruction that arrives during a model call, before or while its answer streams, stops that answer, as described below; the turn then takes the instruction. Instructions a rail holds back for later model calls don't. |
 
 A rail stops the answer now streaming with `ctx.request_model_stream_stop(reason)` on the model call's callback
 context. The stream closes at its next chunk. The text shown so far is kept in the conversation; the answer's tool

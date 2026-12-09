@@ -477,7 +477,7 @@ Harness continuation 的预算语义保持不变。取消仍向外传播，rail 
 | 配置 | 行为 |
 |---|---|
 | `stream_model_events=True` | 向模型请求类型化流式更新，每条更新写成一个 `llm_stream_event` 帧。`payload["event"]` 是 JSON 形式的 [ModelStreamEvent](../API文档/openjiuwen.core/foundation/llm/llm.md#class-openjiuwencorefoundationllmschemastream_eventmodelstreamevent)，可用 `ModelStreamEvent.model_validate` 还原。更新先于含相同文本的 `llm_output` 或 `llm_reasoning` 帧到达，内容是 provider 原样返回的输出。仅 OpenAI Responses API 模式提供更新。 |
-| `interrupt_stream_on_steer=True` | 回答流式输出期间到达的引导（steering）指令会按下文方式停止该回答，随后本轮接收这条指令。 |
+| `interrupt_stream_on_steer=True` | 模型调用期间（回答流式输出之前或期间）到达的引导（steering）指令会按下文方式停止该回答，随后本轮接收这条指令。rail 留给后续模型调用的指令不会停止回答。 |
 
 rail 可在模型调用的回调上下文上调用 `ctx.request_model_stream_stop(reason)`，停止正在流式输出的回答。
 流在下一个块处关闭。已输出的文本保留在对话中；该回答的工具调用全部丢弃、不会执行，参数仍在写入的调用也一样。
