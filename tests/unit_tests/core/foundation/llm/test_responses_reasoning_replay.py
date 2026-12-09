@@ -27,6 +27,7 @@ from openjiuwen.core.foundation.llm.model_clients.openai_account_model_client im
 from openjiuwen.core.foundation.llm.model_clients.responses_model_client import ResponsesModelClient
 from openjiuwen.core.foundation.llm.schema.config import ReasoningConfig
 from openjiuwen.core.foundation.llm.utils import responses_utils
+from openjiuwen.core.foundation.llm.utils.responses_items import saved_reply_items
 from openjiuwen.core.foundation.llm.utils.responses_plan import request_origin, resolve_request_plan
 from openjiuwen.core.foundation.llm.utils.responses_utils import convert_messages
 from tests.unit_tests.fixtures.fake_llm_servers import FakeToolCall, fake_model_server  # noqa: F401  (a fixture)
@@ -264,6 +265,36 @@ def test_each_reply_s_reasoning_is_matched_to_that_reply_s_own_tool_calls():
     ]
 
 
+def test_reasoning_that_led_to_a_built_in_tool_step_is_dropped_with_a_log():
+    """Built-in tool steps aren't sent back, so the reasoning before one isn't carried on to the next item."""
+    history = [
+        _reply(_sealed("Search first.", item_id="rs_1"), {"type": "web_search_call", "id": "ws_1"},
+               _sealed("Then answer.", item_id="rs_2"), {"type": "message", "role": "assistant"},
+               origin=_SAVED_ON_OPENAI, content="Sunny.", call_ids=()),
+    ]
+
+    with patch.object(responses_utils, "logger", MagicMock()) as logger:
+        items = _reasoning_and_calls(_sent_input(history, _OPENAI))
+
+    assert [item.get("id") or item.get("role") for item in items] == ["rs_2", "assistant"]
+    assert "built-in tool step" in " ".join(str(call.args) for call in logger.debug.call_args_list)
+
+
+def test_an_empty_message_is_not_saved_so_its_reasoning_goes_before_the_next_call():
+    """Saved, an always-empty message would look like one whose text was removed, and take the reasoning."""
+    output = [_sealed("Plan."), {"type": "message", "role": "assistant", "status": "completed",
+                                 "content": [{"type": "output_text", "text": ""}]},
+              {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "get_weather", "arguments": "{}"}]
+    saved = saved_reply_items(output, origin=_SAVED_ON_OPENAI, reasoning_tokens=40)
+    reply = AssistantMessage(content="", metadata={"responses_items": saved}, tool_calls=[
+        ToolCall(id="call_1", type="function", name="get_weather", arguments="{}", index=0)])
+
+    items = _reasoning_and_calls(_sent_input([reply, ToolMessage(content="Sunny.", tool_call_id="call_1")], _OPENAI))
+
+    assert [item["type"] for item in saved["items"]] == ["reasoning", "function_call"]
+    assert [item.get("id") or item["type"] for item in items] == ["rs_1", "function_call"]
+
+
 def test_reasoning_goes_before_the_text_or_the_call_it_led_to():
     """Saved order ``reasoning, message, reasoning, function_call``: each piece goes before its own item."""
     history = [
@@ -282,13 +313,15 @@ def test_reasoning_goes_before_the_text_or_the_call_it_led_to():
 @pytest.mark.parametrize(("history", "reason"), [
     # An extension replaced the reply's tool calls, so the saved call names one the message no longer has.
     pytest.param([_reply(_sealed("Plan."), _call("call_1"), origin=_SAVED_ON_OPENAI, call_ids=("call_9",)),
-                  ToolMessage(content="Sunny.", tool_call_id="call_9")], "tool call", id="tool_call_replaced"),
+                  ToolMessage(content="Sunny.", tool_call_id="call_9")], "the message no longer has its tool call",
+                 id="tool_call_replaced"),
     pytest.param([_reply(_sealed("Plan."), {"type": "message", "role": "assistant"}, origin=_SAVED_ON_OPENAI,
-                         call_ids=())], "text", id="text_gone"),
-    pytest.param([_reply(_sealed("Plan."), origin=_SAVED_ON_OPENAI, call_ids=())], "no text or tool call",
+                         call_ids=())], "the message no longer has its text", id="text_gone"),
+    pytest.param([_reply(_sealed("Plan."), origin=_SAVED_ON_OPENAI, call_ids=())], "it led to no text or tool call",
                  id="led_to_nothing"),
     pytest.param([_reply(_sealed("Plan."), _call(), origin=_SAVED_ON_OPENAI, version=2),
-                  ToolMessage(content="Sunny.", tool_call_id="call_1")], "version", id="unknown_version"),
+                  ToolMessage(content="Sunny.", tool_call_id="call_1")], "of a version agent-core doesn't read",
+                 id="unknown_version"),
 ])
 def test_reasoning_whose_text_or_call_is_gone_is_dropped_with_a_log(history, reason):
     with patch.object(responses_utils, "logger", MagicMock()) as logger:

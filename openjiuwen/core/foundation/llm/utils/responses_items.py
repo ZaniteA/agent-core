@@ -56,12 +56,17 @@ def saved_reply_items(
     origin: Mapping[str, str],
     reasoning_tokens: int,
 ) -> dict[str, Any]:
-    """The ``responses_items`` value for a reply's output items (anything but a dict is skipped)."""
+    """The ``responses_items`` value for a reply's output items.
+
+    Anything but a dict is skipped, and so is a message item with no text: saved, it would look
+    like a message whose text was removed later, and the reasoning before it would be dropped
+    instead of going before the next item.
+    """
     return {
         "version": RESPONSES_ITEMS_VERSION,
         "origin": dict(origin),
         "reasoning_tokens": reasoning_tokens,
-        "items": [_saved_item(item) for item in items if isinstance(item, dict)],
+        "items": [_saved_item(item) for item in items if isinstance(item, dict) and not _is_empty_message(item)],
     }
 
 
@@ -222,6 +227,17 @@ def _without_items(message: Any) -> Any:
     if isinstance(message, dict):
         return {**message, "metadata": rest}
     return message.model_copy(update={"metadata": rest})
+
+
+def _is_empty_message(item: Mapping[str, Any]) -> bool:
+    """Whether an output item is a message with no text in any part (``output_text`` or ``refusal``)."""
+    if item.get("type") != "message":
+        return False
+    content = item.get("content")
+    if isinstance(content, str):
+        return not content
+    parts = content if isinstance(content, list) else []
+    return not any(isinstance(part, Mapping) and (part.get("text") or part.get("refusal")) for part in parts)
 
 
 def _saved_item(item: dict[str, Any]) -> dict[str, Any]:

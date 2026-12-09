@@ -1211,8 +1211,8 @@ class _ReasoningReplay:
     item, before the tool call with the same ``call_id`` for a ``function_call``. Only the
     reply's own saved items are matched, since some providers number call ids per reply. A
     reasoning item whose text or tool call the message no longer has (compressed away, or
-    replaced by an extension) is dropped, with a debug log. So is one with nothing readable
-    that can't go sealed.
+    replaced by an extension) is dropped, with a debug log. So is one that led to a built-in
+    tool step (which isn't sent back), and one with nothing readable that can't go sealed.
 
     Its shape follows the rules row's ``reasoning_replay``. A sealed copy goes only to the
     provider, host and model that wrote it; elsewhere the readable text goes instead: on a
@@ -1271,6 +1271,10 @@ class _ReasoningReplay:
                     before_call.setdefault(call_id, []).extend(self._replayed(pending, same_origin=same_origin))
                 else:
                     _log_dropped_reasoning(len(pending), "the message no longer has its tool call")
+                pending = []
+            elif pending:
+                # A built-in tool step (web_search_call, mcp_call, ...) isn't sent back, so neither is its reasoning.
+                _log_dropped_reasoning(len(pending), "it led to a built-in tool step, which isn't sent back")
                 pending = []
         if pending:
             _log_dropped_reasoning(len(pending), "it led to no text or tool call")
