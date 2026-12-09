@@ -9,8 +9,8 @@ can carry settings that only Chat Completions knows. Before the body is built:
 - the old thinking switches (``reasoning_effort``, ``thinking``, ``enable_thinking`` and
   ``chat_template_kwargs.enable_thinking``) are read as a reasoning setting;
 - ``max_completion_tokens`` is read as the output limit;
-- ``thinking_budget``, ``thinking_strategy`` and ``thinking.budget_tokens`` are dropped,
-  since Responses has no such setting;
+- ``thinking_budget``, ``thinking_strategy``, ``thinking.budget_tokens`` and ``n`` are
+  dropped, since Responses has no such setting;
 - KV-cache affinity fields and Chat mode's internal KV-cache keywords are never sent.
 
 The fields in :data:`TRIED_FIELDS` are sent as given. The request fallback drops one for a
@@ -29,7 +29,6 @@ from openjiuwen.core.foundation.llm.schema.config import ReasoningConfig
 # Sent as given, then dropped for a model after it refuses them.
 TRIED_FIELDS = (
     "seed",
-    "n",
     "logit_bias",
     "presence_penalty",
     "frequency_penalty",
@@ -54,7 +53,8 @@ _CHAT_KV_KEYWORDS = (
 )
 _THINKING_SWITCHES = ("reasoning_effort", "thinking", "enable_thinking")
 _TEMPLATE_SWITCH = "chat_template_kwargs.enable_thinking"
-_NO_RESPONSES_SETTING = ("thinking_budget", "thinking_strategy")
+# Responses returns one answer per request, so ``n`` has no Responses setting either.
+_NO_RESPONSES_SETTING = ("thinking_budget", "thinking_strategy", "n")
 _DISABLED_EFFORTS = {"none", "off"}
 _TRUE_FLAGS = {"true", "1", "yes"}
 _FALSE_FLAGS = {"false", "0", "no"}

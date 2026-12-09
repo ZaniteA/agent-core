@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 from typing import Any
+from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
@@ -522,7 +523,6 @@ def _unknown_parameter_error(field: str) -> dict[str, Any]:
 
 _TRIED_VALUES = {
     "seed": 7,
-    "n": 2,
     "logit_bias": {"50256": -100},
     "presence_penalty": 0.5,
     "frequency_penalty": 0.5,
@@ -555,27 +555,20 @@ async def test_refused_chat_only_field_is_dropped_for_that_model_only(field):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "refusal, retried",
-    [
-        ({"error": {"message": "Unknown parameter.", "param": "n", "code": "unknown_parameter"}}, True),
-        ({"error": {"message": "Unknown parameter: 'n'."}}, True),
-        ({"error": {"message": "Unsupported parameter value (n/a) for this model."}}, False),
-    ],
-    ids=["param", "quoted_name", "guard_unquoted_letter"],
-)
-async def test_short_field_name_needs_a_param_or_a_quoted_name(refusal, retried):
-    """A one-letter name such as ``n`` counts only when the error names it in ``param`` or in quotes."""
+@pytest.mark.parametrize("chatgpt_login", [False, True], ids=["api_key", "chatgpt_login"])
+async def test_n_is_never_sent(chatgpt_login):
+    """Responses returns one answer per request, so ``n`` is left out with one warning. The login refuses it."""
     sent_bodies: list[dict] = []
-    model = _refusing_model(sent_bodies, {"n": refusal})
+    model = _refusing_model(sent_bodies, {"n": {"detail": "Unsupported parameter: n"}}, chatgpt_login=chatgpt_login)
+    logger = MagicMock()
 
-    if retried:
+    with patch.object(model._client, "_logger", return_value=logger):
+        first = await model.invoke("hello", n=2)
         await model.invoke("hello", n=2)
-    else:
-        with pytest.raises(BaseError):
-            await model.invoke("hello", n=2)
 
-    assert ["n" in body for body in sent_bodies] == ([True, False] if retried else [True])
+    assert first.content == "ok"
+    assert ["n" in body for body in sent_bodies] == [False, False]
+    assert [logged.args[1:] for logged in logger.warning.call_args_list] == [("n",)]
 
 
 # Thinking-off refusals. Only OpenRouter's wording was seen live; the other two follow OpenAI's error shape.
