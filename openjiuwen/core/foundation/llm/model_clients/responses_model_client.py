@@ -57,6 +57,10 @@ from openjiuwen.core.runner.callback import trigger
 from openjiuwen.core.runner.callback.events import LLMCallEvents
 
 
+# What a request lists in ``include`` to get each reasoning item's sealed copy back.
+_SEALED_COPY_INCLUDE = "reasoning.encrypted_content"
+
+
 @dataclass(frozen=True)
 class ResponsesRequestDefaults:
     """What a Responses client sends for the request-body settings a call leaves out.
@@ -383,6 +387,15 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
                 reasoning = sent_reasoning
             if not include_reasoning_set:
                 include_reasoning = True
+        caller_include = sent_extra_body.get("include")
+        if (
+            include_reasoning
+            and plan.options.reasoning_replay != "off"
+            and isinstance(caller_include, list)
+            and _SEALED_COPY_INCLUDE not in caller_include
+        ):
+            # The caller's own include list would replace the ask for the sealed copy; it joins it instead.
+            resolved_extra_body["include"] = [*caller_include, _SEALED_COPY_INCLUDE]
 
         body = build_request_body(
             model=final_model,

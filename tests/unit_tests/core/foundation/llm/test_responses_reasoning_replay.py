@@ -247,6 +247,7 @@ def _request_body(client: dict[str, Any], *, model: str = _MODEL, configured: An
 _HIGH = ReasoningConfig(effort="high")
 _ON = ReasoningConfig(mode="enabled")
 _INCLUDE = ["reasoning.encrypted_content"]
+_SOURCES = "web_search_call.action.sources"
 
 
 @pytest.mark.parametrize(("client", "model", "configured", "call", "sent", "include"), [
@@ -283,6 +284,14 @@ _INCLUDE = ["reasoning.encrypted_content"]
                  id="call_switch_beats_the_config_summary"),
     pytest.param(_OPENAI, _MODEL, _HIGH, {"include_reasoning_encrypted_content": False},
                  {"effort": "high", "summary": "auto", "context": "all_turns"}, None, id="caller_include_wins"),
+    # The caller's own include list joins the ask, unless the caller turned the sealed copy off.
+    pytest.param(_OPENROUTER, f"openai/{_MODEL}", _HIGH, {"include": [_SOURCES]}, {"effort": "high", "summary": "auto"},
+                 [_SOURCES, *_INCLUDE], id="caller_include_list_joins_the_ask"),
+    pytest.param(_OPENAI, _MODEL, _HIGH, {"include": [_SOURCES], "include_reasoning_encrypted_content": False},
+                 {"effort": "high", "summary": "auto", "context": "all_turns"}, [_SOURCES],
+                 id="caller_include_list_with_the_sealed_copy_off"),
+    pytest.param(_OPENAI, _MODEL, None, {"include": [_SOURCES]}, None, [_SOURCES],
+                 id="caller_include_list_no_reasoning"),
     pytest.param(_OPENAI, _MODEL, _HIGH, {"config_fields": {"extensions": {"responses": {"reasoning_replay": "off"}}}},
                  {"effort": "high"}, None, id="off_switch"),
     pytest.param(_SELF_HOSTED, _MODEL, _HIGH, {}, {"effort": "high"}, None, id="unknown_server"),
