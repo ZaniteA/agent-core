@@ -197,6 +197,11 @@ def get_provider_reasoning_rules(
 ) -> list[dict[str, Any]]:
     """Return provider-scoped pattern rules for frontend capability matching.
 
+    Each rule's ``"openai"`` capability describes Chat Completions requests
+    and its ``"anthropic"`` capability Anthropic Messages requests. Responses
+    mode can offer other options for some models: use
+    ``get_reasoning_capability()`` with ``protocol="responses"`` for it.
+
     Order matters: callers must apply the first matching rule, mirroring
     ``find_reasoning_profile``. Models not matched by any rule should fall
     back to the cross-provider model fallbacks and protocol defaults from
@@ -228,7 +233,13 @@ def get_provider_reasoning_rules(
 
 
 def get_reasoning_capability_catalog() -> dict[str, Any]:
-    """Return the compact frontend catalog for custom-model resolution."""
+    """Return the compact frontend catalog for custom-model resolution.
+
+    As in ``get_provider_reasoning_rules()``, ``"openai"`` describes Chat
+    Completions requests and ``"anthropic"`` Anthropic Messages requests.
+    Responses mode can offer other options for some models: use
+    ``get_reasoning_capability()`` with ``protocol="responses"`` for it.
+    """
 
     return {
         "protocol_defaults": {
