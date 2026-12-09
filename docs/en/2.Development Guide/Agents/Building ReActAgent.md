@@ -477,7 +477,9 @@ DeepAgent's outer task-loop configuration is unchanged.
 ## Model stream updates, stops and restarts
 
 These options apply to streamed runs and are off by default. `DeepAgentConfig` has the same two fields
-and copies them to its inner ReActAgent.
+and copies them to its inner ReActAgent when it creates that agent and when a model hot reload reconfigures it.
+A hot reconfigure without a new model keeps the inner agent's values, as with `max_iterations_hard_limit`.
+Subagents don't inherit the two options.
 
 | Option | Behavior |
 |---|---|
@@ -490,15 +492,16 @@ calls are dropped and never run, even one whose arguments were still being writt
 steering instruction, honours a rail's force-finish, or ends with `termination_reason="stream_stopped"` and the text
 shown so far as `output`. A stop requested while no answer streams is dropped when the next model call starts.
 
-When updates started and the stream ends without its closing update (a broken stream, a stream timeout, a model
-error or a stop), the agent writes one `stream_interrupted` update. Its `reason` is the broken stream's reason
-(`connection_lost`, `missing_closing_event`, `garbled_event`), `timeout`, `model_error` or `stream_stopped`, and
-`open_item_ids` lists the items left unfinished.
+A broken stream ends with the stream reader's own `stream_interrupted` update, whose `reason` is
+`connection_lost`, `missing_closing_event` or `garbled_event`. When updates started and the stream ends without a
+closing update for another cause, the agent writes that update: its `reason` is `timeout` after a stream timeout,
+`model_error` after another model error, or `stream_stopped` after a stop. Either way `open_item_ids` lists the
+items left unfinished.
 
 When a model call is asked again after its stream failed partway, every caller first gets an `llm_stream_restart`
 frame, with options on or off: `payload` is `{"reason": ..., "retry": n}`, where `n` counts the call's retries from
 `1`, a retry after context recovery included. Drop the answer shown so far; the next
 attempt streams it again. The partial answer never reaches the stored conversation. The CLI prints one line, such as
 "connection lost, retrying". Harness's `ModelAnomalyDetectionRail` retries a broken Responses stream up to
-`stream_interrupt_max_retries` times (default `2`), whatever it showed, with its own counter and backoff; a cancelled
-stream is not retried.
+`stream_interrupt_max_retries` times (default `2`), whatever it showed, with its own counter (per session) and
+backoff; a cancelled stream is not retried.
