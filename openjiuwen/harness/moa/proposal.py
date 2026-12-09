@@ -56,6 +56,11 @@ def _request_extras(model_config: Any) -> dict[str, Any]:
     return dict(extras)
 
 
+def _without_unset_limit(place: Mapping[str, Any]) -> dict[str, Any]:
+    """``place`` without a ``max_completion_tokens`` of None: the Responses client counts it as not set."""
+    return {key: value for key, value in place.items() if key != "max_completion_tokens" or value is not None}
+
+
 def _anthropic_output_tokens(
     client_config: Any, model_config: Any, extras: dict[str, Any], kwargs: dict[str, Any], requested: Any,
 ) -> int | None:
@@ -139,15 +144,17 @@ def _output_budget(model: Any, kwargs: dict[str, Any]) -> _OutputBudget:
             if configured_body is not None and not isinstance(configured_body, Mapping):
                 return _OutputBudget("unresolved", reason="invalid_extra_body")
             effective = {
-                **extras,
-                **{key: value for key, value in kwargs.items() if key not in {"max_tokens", "extra_body"}},
+                **_without_unset_limit(extras),
+                **_without_unset_limit(
+                    {key: value for key, value in kwargs.items() if key not in {"max_tokens", "extra_body"}}
+                ),
             }
             if "extra_body" in kwargs and kwargs["extra_body"] is not None:
-                effective.update(kwargs["extra_body"])
+                effective.update(_without_unset_limit(kwargs["extra_body"]))
             nested = effective.pop("extra_body", None)
             if nested is not None and not isinstance(nested, Mapping):
                 return _OutputBudget("unresolved", reason="invalid_extra_body")
-            effective = {**(nested or {}), **effective}
+            effective = {**_without_unset_limit(nested or {}), **effective}
             if "max_tokens" in effective:
                 return _OutputBudget("unresolved", reason="unsupported_output_alias")
             if "max_output_tokens" in effective:
