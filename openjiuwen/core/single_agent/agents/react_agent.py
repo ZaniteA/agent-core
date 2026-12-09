@@ -1150,6 +1150,8 @@ class ReActAgent(BaseAgent):
 
         finalizing = bool(ctx.extra.get("_finalizing_max_iterations"))
         rail_attempt_cap = {"_rail_max_attempts": 1} if finalizing else {}
+        # A new model call: its streamed attempts are counted from 0 again.
+        ctx.extra.pop(_model_stream.ATTEMPT_KEY, None)
         try:
             ai_message = await self._railed_model_call(ctx, **rail_attempt_cap)
         except Exception as exc:
@@ -2167,10 +2169,13 @@ class ReActAgent(BaseAgent):
             return ai_message
 
         # Streaming path: accumulate chunks via __add__, write to session in real-time
+        # This call's attempt, counted across the rails' retries and context recovery.
+        attempt = ctx.extra.get(_model_stream.ATTEMPT_KEY, -1) + 1
+        ctx.extra[_model_stream.ATTEMPT_KEY] = attempt
         # A previous attempt of this call showed part of an answer: tell every caller to drop it.
         restart_reason = ctx.extra.pop(_model_stream.RESTART_REASON_KEY, None)
         if restart_reason is not None:
-            await session.write_stream(_model_stream.stream_restart_frame(restart_reason, ctx.retry_attempt))
+            await session.write_stream(_model_stream.stream_restart_frame(restart_reason, attempt))
         # A stop asked for while no answer streamed has nothing to stop.
         ctx.consume_model_stream_stop()
         # Steers already waiting (a rail held them back) are for the next model calls.
