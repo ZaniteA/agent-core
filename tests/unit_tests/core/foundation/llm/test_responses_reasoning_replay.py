@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from openjiuwen.core.common.exception.errors import BaseError
 from openjiuwen.core.foundation.llm import (
     AssistantMessage,
     Model,
@@ -359,20 +360,48 @@ async def test_trace_frames_record_the_body_with_remembered_refusals_applied(fak
 
 
 @pytest.mark.asyncio
-async def test_a_refused_summary_is_retried_without_it_and_left_out_for_that_model_after(fake_model_server):
+@pytest.mark.parametrize("stream", _BOTH_PATHS)
+@pytest.mark.parametrize("client", _BOTH_CLIENTS)
+@pytest.mark.parametrize("refusal", [
+    pytest.param({"message": _SUMMARY_REFUSAL}, id="text"),
+    pytest.param({"message": "Organization not verified.", "param": "reasoning.summary"}, id="param"),
+    # A router passes the provider's error on wrapped, without a param.
+    pytest.param({"message": "Provider returned error: Unsupported parameter: 'reasoning.summary'."},
+                 id="wrapped_text"),
+])
+async def test_a_refused_summary_is_retried_without_it_and_left_out_for_that_model_after(
+    fake_model_server, refusal, client, stream
+):
     """OpenAI refuses summaries until the organisation is verified; the answer must still come."""
-    fake_model_server.add_error(400, "Your organization must be verified to generate reasoning summaries.")
+    fake_model_server.add_error(400, **refusal)
     fake_model_server.add_reply(text="First.")
     fake_model_server.add_reply(text="Second.")
-    model = Model(_config(_OPENAI), ModelRequestConfig(model=_MODEL, reasoning=_HIGH))
+    model = Model(_config(client), ModelRequestConfig(model=_MODEL, reasoning=_HIGH))
 
-    answers = [(await model.invoke("hello")).content, (await model.invoke("hello")).content]
+    answers = [(await _answer(model, "hello", stream=stream)).content for _ in range(2)]
 
     assert answers == ["First.", "Second."]
-    assert [request.body["reasoning"] for request in fake_model_server.requests] == [
-        {"effort": "high", "summary": "auto", "context": "all_turns"},
-        {"effort": "high", "context": "all_turns"},
-        {"effort": "high", "context": "all_turns"},
+    sent = [request.body["reasoning"] for request in fake_model_server.requests]
+    assert [reasoning.get("summary") for reasoning in sent] == ["auto", None, None]
+    assert {reasoning["effort"] for reasoning in sent} == {"high"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client", _BOTH_CLIENTS)
+async def test_a_summary_the_caller_set_is_sent_as_given_even_when_refused(fake_model_server, client):
+    """Only a summary agent-core added is retried or left out; the caller's own value fails as before."""
+    fake_model_server.add_error(400, _SUMMARY_REFUSAL)
+    fake_model_server.add_reply(text="First.")
+    fake_model_server.add_error(400, "Invalid value: 'concise'.", param="reasoning.summary")
+    model = Model(_config(client), ModelRequestConfig(model=_MODEL, reasoning=_HIGH))
+    await model.invoke("hello")
+
+    with pytest.raises(BaseError, match="concise"):
+        await model.invoke("hello", reasoning={"effort": "high", "summary": "concise"})
+
+    # The refusal of agent-core's summary is remembered, but the caller's value still went out, once.
+    assert [request.body["reasoning"].get("summary") for request in fake_model_server.requests] == [
+        "auto", None, "concise"
     ]
 
 

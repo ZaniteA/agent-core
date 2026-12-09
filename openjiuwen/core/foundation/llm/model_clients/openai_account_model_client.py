@@ -248,6 +248,7 @@ class OpenAIAccountModelClient(ResponsesModelClient):
         timeout: Optional[float],
         session_id: Optional[str],
         extra_headers: dict[str, str],
+        summary_added: bool = False,
     ) -> AssistantMessage:
         """Send the request; after a 401/403, refresh the token once and resend, then ask for a new login."""
         access_token = await self._access_token()
@@ -260,6 +261,7 @@ class OpenAIAccountModelClient(ResponsesModelClient):
                 session_id=session_id,
                 extra_headers=extra_headers,
                 reply_origin=self._reply_origin(body),
+                summary_added=summary_added,
             )
         except OpenAIAccountResponsesError as exc:
             if exc.status_code not in _AUTH_RETRY_STATUS_CODES:
@@ -273,6 +275,7 @@ class OpenAIAccountModelClient(ResponsesModelClient):
                     session_id=session_id,
                     extra_headers=extra_headers,
                     reply_origin=self._reply_origin(body),
+                    summary_added=summary_added,
                 )
             except OpenAIAccountResponsesError as retry_exc:
                 if retry_exc.status_code in _AUTH_RETRY_STATUS_CODES:
@@ -288,6 +291,7 @@ class OpenAIAccountModelClient(ResponsesModelClient):
         timeout: Optional[float],
         session_id: Optional[str],
         extra_headers: dict[str, str],
+        summary_added: bool = False,
     ) -> AsyncIterator[AssistantMessageChunk]:
         """Stream the reply; after a 401/403, refresh the token once and resend, then ask for a new login."""
         access_token = await self._access_token()
@@ -302,6 +306,7 @@ class OpenAIAccountModelClient(ResponsesModelClient):
                 session_id=session_id,
                 extra_headers=extra_headers,
                 reply_origin=self._reply_origin(body),
+                summary_added=summary_added,
             )) as chunks:
                 async for chunk in chunks:
                     yield chunk
@@ -317,6 +322,7 @@ class OpenAIAccountModelClient(ResponsesModelClient):
                     session_id=session_id,
                     extra_headers=extra_headers,
                     reply_origin=self._reply_origin(body),
+                    summary_added=summary_added,
                 )) as chunks:
                     async for chunk in chunks:
                         yield chunk

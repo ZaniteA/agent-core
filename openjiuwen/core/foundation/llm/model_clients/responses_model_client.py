@@ -229,7 +229,11 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
             self._warned_settings.add(name)
             self._logger().warning(message, *args)
 
-    def _build_responses_request_body(
+    def _build_responses_request_body(self, **kwargs) -> dict[str, Any]:
+        """Build a Responses API request body from OpenAI client parameters (see :meth:`_build_responses_request`)."""
+        return self._build_responses_request(**kwargs)[0]
+
+    def _build_responses_request(
             self,
             *,
             messages: Union[str, List[BaseMessage], List[dict]],
@@ -240,12 +244,15 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
             max_tokens: Optional[int],
             stop: Union[Optional[str], None],
             **kwargs
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], bool]:
         """Build a Responses API request body from OpenAI client parameters.
 
         Chat-only settings are handled first (see ``responses_settings``): the old thinking
         switches become the reasoning setting, ``max_completion_tokens`` the output limit, and
         settings Responses has no use for are left out.
+
+        Returns the body, and whether its ``reasoning.summary`` was added here (this client's
+        default, or the ask for what later turns send back) rather than set by the caller.
         """
         final_model = model or self.model_config.model_name
         if not final_model:
@@ -337,12 +344,13 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         reasoning_params: dict[str, Any] = {}
         apply_reasoning_plan(reasoning_params, reasoning_plan)
         reasoning = reasoning_params.get("reasoning")
-        if (
+        default_reasoning = (
             "reasoning" not in reasoning_params
             and defaults.reasoning is not None
             and explicit_reasoning is UNSET_REASONING
             and getattr(self.model_config, "reasoning", None) is None
-        ):
+        )
+        if default_reasoning:
             # Neither the call nor the model config sets reasoning: send this backend's default.
             reasoning = dict(defaults.reasoning)
         plan = resolve_request_plan(self.model_client_config, model=final_model)
@@ -354,10 +362,14 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         sent_extra_body = expand_nested_extra_body(resolved_extra_body)
         reasoning_in_extra_body = "reasoning" in sent_extra_body
         sent_reasoning = sent_extra_body["reasoning"] if reasoning_in_extra_body else reasoning
+        # A summary added here (this backend's default, or the asks below), not one the caller set.
+        summary_added = default_reasoning and not reasoning_in_extra_body and "summary" in sent_reasoning
         if _asks_for_reasoning_items(plan, sent_reasoning):
             # Ask for what later turns send back (design 5.4). A setting the caller made wins.
             sent_reasoning = dict(sent_reasoning)
-            sent_reasoning.setdefault("summary", "auto")
+            if "summary" not in sent_reasoning:
+                sent_reasoning["summary"] = "auto"
+                summary_added = True
             if final_model.lower().startswith(plan.rules.all_turns_models):
                 sent_reasoning.setdefault("context", "all_turns")
             if reasoning_in_extra_body:
@@ -367,7 +379,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
             if not include_reasoning_set:
                 include_reasoning = True
 
-        return build_request_body(
+        body = build_request_body(
             model=final_model,
             messages=messages,
             tools=tools,
@@ -382,6 +394,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
             extra_body=resolved_extra_body or None,
             plan=plan,
         )
+        return body, summary_added
 
     def _make_responses_transport(self, *, timeout: Optional[float]) -> OpenAIAccountResponsesTransport:
         """Build a per-call Responses transport.
@@ -450,6 +463,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
             timeout: Optional[float],
             session_id: Optional[str],
             extra_headers: dict[str, str],
+            summary_added: bool = False,
     ) -> AssistantMessage:
         """Send the request body and read the whole reply."""
         transport = self._make_responses_transport(timeout=timeout)
@@ -461,6 +475,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
                 session_id=session_id,
                 extra_headers=extra_headers,
                 reply_origin=self._reply_origin(body),
+                summary_added=summary_added,
             )
         finally:
             # Closes only a client the transport owns (fallback path); a
@@ -474,6 +489,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
             timeout: Optional[float],
             session_id: Optional[str],
             extra_headers: dict[str, str],
+            summary_added: bool = False,
     ) -> AsyncIterator[AssistantMessageChunk]:
         """Send the request body and yield the reply's chunks as they arrive."""
         transport = self._make_responses_transport(timeout=timeout)
@@ -485,6 +501,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
                 session_id=session_id,
                 extra_headers=extra_headers,
                 reply_origin=self._reply_origin(body),
+                summary_added=summary_added,
             )) as chunks:
                 async for chunk in chunks:
                     yield chunk
@@ -534,7 +551,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         kwargs.pop("request_purpose", None)
         kwargs.pop("context_operation_id", None)
 
-        body = self._build_responses_request_body(
+        body, summary_added = self._build_responses_request(
             messages=messages,
             tools=tools,
             temperature=temperature,
@@ -545,7 +562,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
             **kwargs,
         )
         # Refusals remembered from earlier calls first, so the trace shows what is sent.
-        body = self._responses_request_fallback.apply_cached(body)
+        body = self._responses_request_fallback.apply_cached(body, summary_added=summary_added)
         if tracer_record_data:
             await tracer_record_data(llm_params=body_without_sealed_reasoning(body))
 
@@ -569,6 +586,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
                 timeout=timeout,
                 session_id=session_id if self._forward_session_headers() else None,
                 extra_headers=request_headers,
+                summary_added=summary_added,
             )
         except Exception as exc:
             await self._emit_responses_error(body, messages, tools, exc, is_stream=False)
@@ -627,7 +645,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         kwargs.pop("request_purpose", None)
         kwargs.pop("context_operation_id", None)
 
-        body = self._build_responses_request_body(
+        body, summary_added = self._build_responses_request(
             messages=messages,
             tools=tools,
             temperature=temperature,
@@ -638,7 +656,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
             **kwargs,
         )
         # Refusals remembered from earlier calls first, so the trace shows what is sent.
-        body = self._responses_request_fallback.apply_cached(body)
+        body = self._responses_request_fallback.apply_cached(body, summary_added=summary_added)
         if tracer_record_data:
             await tracer_record_data(llm_params=body_without_sealed_reasoning(body))
 
@@ -666,6 +684,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
                 timeout=timeout,
                 session_id=session_id if self._forward_session_headers() else None,
                 extra_headers=request_headers,
+                summary_added=summary_added,
             )) as chunks:
                 async for chunk in chunks:
                     await trigger(
