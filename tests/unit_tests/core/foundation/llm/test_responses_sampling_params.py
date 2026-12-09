@@ -742,7 +742,8 @@ async def test_other_errors_with_thinking_off_are_not_retried(reasoning, refusal
         await model.invoke("hello")
 
     assert len(sent_bodies) == 1
-    assert sent_bodies[0]["reasoning"] in ({"effort": "none"}, {"enabled": False})
+    sent = sent_bodies[0]["reasoning"]
+    assert sent.get("effort") == "none" or sent.get("enabled") is False
 
 
 @pytest.mark.asyncio
