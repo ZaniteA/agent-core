@@ -38,6 +38,7 @@ from openjiuwen.harness.cli.ui.todo_render import (
     parse_todo_tool_args,
     render_todo_list,
 )
+from openjiuwen.harness.stream_restart import AnswerStart
 
 
 def _write_terminal(text: str, *, utf8_redirect: bool = False) -> None:
@@ -76,33 +77,6 @@ CHUNK_TOOL_RESULT = "tool_result"
 CHUNK_TODO_UPDATED = "todo.updated"
 CHUNK_CONTROLLER_OUTPUT = "controller_output"
 CHUNK_LLM_STREAM_RESTART = "llm_stream_restart"
-# Chunks a model answer streams, one after another.
-_MODEL_ANSWER_CHUNKS = frozenset({CHUNK_LLM_OUTPUT, CHUNK_LLM_REASONING, "llm_stream_event"})
-
-
-class _AnswerStart:
-    """Where the text of the latest model answer starts in a list of text parts.
-
-    A model answer streams its chunks one after another. Other chunks (usage reports, tool
-    calls, messages) come between answers, and also between a failed answer and its
-    restart, so a restart drops the text added since the latest answer's first chunk.
-    """
-
-    def __init__(self) -> None:
-        self._start = 0
-        self._in_answer = False
-
-    def see(self, chunk_type: str, parts: list[str]) -> None:
-        """Note a chunk before its text goes into ``parts``; on a restart, drop the answer's text."""
-        if chunk_type == CHUNK_LLM_STREAM_RESTART:
-            del parts[self._start:]
-            self._in_answer = False
-        elif chunk_type in _MODEL_ANSWER_CHUNKS:
-            if not self._in_answer:
-                self._start = len(parts)
-            self._in_answer = True
-        else:
-            self._in_answer = False
 
 
 def _restart_line(payload: Any) -> str:
@@ -330,7 +304,7 @@ async def render_stream(
     visible_chunk_seen = False
     seen_chunk_types: set[str] = set()
     # Drops the text of a model answer that restarts from result_parts.
-    answer_start = _AnswerStart()
+    answer_start = AnswerStart()
 
     async for chunk in stream:
         chunk_count += 1
