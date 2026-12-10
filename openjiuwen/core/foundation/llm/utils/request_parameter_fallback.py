@@ -158,6 +158,17 @@ class RequestParameterFallback:
         self._refused_sealed_copies: OrderedDict[tuple[str, str], None] = OrderedDict()
         self._refused_sealed_copies_lock = threading.Lock()
 
+    def __getstate__(self) -> dict[str, Any]:
+        # A lock can't be copied or pickled, and a model is deep-copied (the prompt-tune tools copy an
+        # agent's model calls); a copy gets a lock of its own instead (see __setstate__).
+        state = self.__dict__.copy()
+        del state["_refused_sealed_copies_lock"]
+        return state
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__dict__.update(state)
+        self._refused_sealed_copies_lock = threading.Lock()
+
     def use_readable_reasoning(self, readable_reasoning: Optional[ReadableReasoning]) -> None:
         """Build readable bodies with ``readable_reasoning`` from now on, for a client taking this policy over."""
         self._readable_reasoning = readable_reasoning
