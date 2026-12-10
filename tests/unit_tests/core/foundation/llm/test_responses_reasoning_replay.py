@@ -5,6 +5,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import sys
+import threading
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -27,6 +30,7 @@ from openjiuwen.core.foundation.llm.model_clients.openai_account_model_client im
 from openjiuwen.core.foundation.llm.model_clients.responses_model_client import ResponsesModelClient
 from openjiuwen.core.foundation.llm.schema.config import ReasoningConfig
 from openjiuwen.core.foundation.llm.utils import responses_utils
+from openjiuwen.core.foundation.llm.utils.request_parameter_fallback import RequestParameterFallback
 from openjiuwen.core.foundation.llm.utils.responses_items import saved_reply_items
 from openjiuwen.core.foundation.llm.utils.responses_plan import request_origin, resolve_request_plan
 from openjiuwen.core.foundation.llm.utils.responses_utils import convert_messages
@@ -552,6 +556,51 @@ async def test_after_a_refused_summary_and_sealed_copy_the_copies_written_since_
     sent = [("summary" in request.body["reasoning"], _sent_reasoning(request))
             for request in fake_model_server.requests]
     assert sent == [(True, ["sealed-elsewhere"]), (True, []), (False, []), (False, ["sealed-own-2"])]
+
+
+class _SealedCopyRefusal(Exception):
+    status_code = 400
+    body = {"error": {"code": "invalid_encrypted_content", "message": "Encrypted content could not be verified."}}
+
+
+def _copies_as_text(params: dict[str, Any], refused: Any) -> Any:
+    """Stands in for the clients' text builder; ``params["copies"]`` names the sealed copies a body carries."""
+    replaced = [key for key in params["copies"] if refused is None or key in refused]
+    kept = [key for key in params["copies"] if key not in replaced]
+    return ({**params, "copies": kept}, replaced) if replaced else None
+
+
+def test_threads_sharing_a_client_send_its_remembered_copies_as_text_at_once():
+    """Threads may share a client, each with its own event loop: one reads the memory while another writes it."""
+    fallback = RequestParameterFallback("OpenAI", "OpenAI Responses", readable_reasoning=_copies_as_text)
+    copies = [f"rs_{number}" for number in range(64)]
+
+    async def refuse_sealed_copies(**params: Any) -> str:
+        if params["copies"]:
+            raise _SealedCopyRefusal()
+        return "ok"
+
+    asyncio.run(fallback.call(refuse_sealed_copies, {"model": _MODEL, "copies": copies}, is_stream=False))
+    errors: list[BaseException] = []
+
+    def send(own: list[str]) -> None:
+        try:
+            for _ in range(1000):
+                assert fallback.apply_cached({"model": _MODEL, "copies": own})["copies"] == []
+        except BaseException as exc:  # noqa: BLE001  (reported below)
+            errors.append(exc)
+
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-5)
+    try:
+        threads = [threading.Thread(target=send, args=(copies[start::2],)) for start in (0, 1)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    finally:
+        sys.setswitchinterval(interval)
+    assert errors == []
 
 
 @pytest.mark.asyncio
