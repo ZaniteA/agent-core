@@ -153,6 +153,10 @@ class RequestParameterFallback:
         # (model, sealed copy key) of the sealed copies sent as text since a refusal.
         self._refused_sealed_copies: OrderedDict[tuple[str, str], None] = OrderedDict()
 
+    def use_readable_reasoning(self, readable_reasoning: Optional[ReadableReasoning]) -> None:
+        """Build readable bodies with ``readable_reasoning`` from now on, for a client taking this policy over."""
+        self._readable_reasoning = readable_reasoning
+
     def apply_cached(self, params: dict[str, Any], *, summary_added: bool = False) -> dict[str, Any]:
         """``params`` without the fields refused before (see the class docstring).
 
