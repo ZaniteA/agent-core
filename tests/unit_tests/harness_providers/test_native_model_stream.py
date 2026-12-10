@@ -4,8 +4,8 @@
 
 Chunk-level tests feed ``_consume_chunk`` the frames ReActAgent writes (built with its own
 frame helpers). End-to-end tests drive ``DeepAgentHarness.start / send / turn_events`` with a
-real DeepAgent whose Responses ``Model`` plays scripted SSE replies; PR 5's
-``faulty_stream`` breaks one on purpose.
+real DeepAgent whose Responses ``Model`` plays scripted SSE replies; the fake servers'
+``faulty_stream`` (``tests/unit_tests/fixtures/fake_llm_servers.py``) breaks one on purpose.
 """
 
 from __future__ import annotations
