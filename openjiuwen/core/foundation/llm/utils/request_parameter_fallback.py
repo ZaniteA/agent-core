@@ -119,9 +119,10 @@ class RequestParameterFallback:
     the caller set is sent, and refused, as given. Each refusal is remembered only once a retry
     without the field works. ``readable_reasoning`` builds the request with readable text in
     place of its sealed reasoning copies (see ``ReadableReasoning``). A request whose sealed copy
-    is refused is sent once more with every sealed copy it carries replaced; once that works,
-    those copies are remembered for that model, in memory only, and later requests send them as
-    text up front. Sealed copies the refused request didn't carry still go whole.
+    is refused is sent once more with every sealed copy it carries replaced; once that works, the
+    copy the refusal names by its item id (every copy the request carried, when it names none) is
+    remembered for that model, in memory only, and later requests send it as text up front. Other
+    sealed copies still go whole.
     """
 
     def __init__(
@@ -238,8 +239,8 @@ class RequestParameterFallback:
         rejected_summary = False
         rejected_fields: list[str] = []
         rejected_disabled_thinking = False
-        # Keys of the sealed copies a refusal had sent as text; remembered once that request works.
-        replaced_sealed_copies: list[str] = []
+        # Keys of the refused sealed copies, sent as text by the retry; remembered once that request works.
+        refused_sealed_copies: list[str] = []
         # Each recovery removes the fields it matches, so it can run only once.
         while True:
             retrying = "with model defaults"
@@ -273,11 +274,12 @@ class RequestParameterFallback:
                     rejected_option = _REASONING_SUMMARY_PARAM
                 elif (
                     self._readable_reasoning is not None
-                    and not replaced_sealed_copies
+                    and not refused_sealed_copies
                     and self._refuses_sealed_reasoning(exc)
                     and (readable := self._readable_reasoning(request_params, None)) is not None
                 ):
-                    request_params, replaced_sealed_copies = readable
+                    request_params, replaced = readable
+                    refused_sealed_copies = self._named_sealed_copies(exc, replaced) or replaced
                     rejected_option = "a sealed reasoning copy"
                     retrying = "with its readable text"
                 elif (rejected_field := self._refused_retry_field(request_params, exc)) is not None:
@@ -328,13 +330,19 @@ class RequestParameterFallback:
                         self._remember(
                             self._models_rejecting_reasoning_summary, model_key, _MAX_REASONING_SUMMARY_CACHE_ENTRIES
                         )
-                    self._remember_sealed_copies(model_key, replaced_sealed_copies)
+                    self._remember_sealed_copies(model_key, refused_sealed_copies)
                 return result
 
     def _remember_sealed_copies(self, model_key: str, keys: Iterable[str]) -> None:
         with self._refused_sealed_copies_lock:
             for key in keys:
                 self._remember(self._refused_sealed_copies, (model_key, key), _MAX_REFUSED_SEALED_COPY_ENTRIES)
+
+    @classmethod
+    def _named_sealed_copies(cls, exc: BaseException, keys: list[str]) -> list[str]:
+        """The keys among ``keys`` that the refusal names, as the ChatGPT login does ("...for item rs_...")."""
+        text = cls._exception_text(exc)
+        return [key for key in keys if re.search(rf"(?<![A-Za-z0-9_]){re.escape(key)}(?![A-Za-z0-9_])", text)]
 
     @staticmethod
     def _remember(cache: OrderedDict, key: Any, max_entries: int) -> None:
