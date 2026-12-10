@@ -227,7 +227,8 @@ class FakeModelServer:
 
         ``reasoning`` goes out as Chat ``reasoning_content`` (the DeepSeek
         style) or as a Responses reasoning summary. ``sealed_reasoning`` is
-        the Responses reasoning item's ``encrypted_content``, in its done event.
+        the Responses reasoning item's ``encrypted_content``, in its done event;
+        without ``reasoning`` the item has no summary, as when none is asked for.
         """
         self._replies.append(
             _Reply(
@@ -471,19 +472,20 @@ def _responses_events(reply: _Reply, model: str, number: int) -> list[bytes]:
         events.append({"type": "response.output_item.done", "output_index": index, "item": done})
         output.append(done)
 
-    if reply.reasoning:
+    if reply.reasoning or reply.sealed_reasoning:
         part = {"type": "summary_text", "text": reply.reasoning}
         item = {"id": f"rs_fake_{number}", "type": "reasoning", "summary": []}
         sealed = {"encrypted_content": reply.sealed_reasoning} if reply.sealed_reasoning else {}
+        summary_events = [
+            {"type": "response.reasoning_summary_part.added", "summary_index": 0, "part": {**part, "text": ""}},
+            {"type": "response.reasoning_summary_text.delta", "summary_index": 0, "delta": reply.reasoning},
+            {"type": "response.reasoning_summary_text.done", "summary_index": 0, "text": reply.reasoning},
+            {"type": "response.reasoning_summary_part.done", "summary_index": 0, "part": part},
+        ]
         add_item(
             item,
-            [
-                {"type": "response.reasoning_summary_part.added", "summary_index": 0, "part": {**part, "text": ""}},
-                {"type": "response.reasoning_summary_text.delta", "summary_index": 0, "delta": reply.reasoning},
-                {"type": "response.reasoning_summary_text.done", "summary_index": 0, "text": reply.reasoning},
-                {"type": "response.reasoning_summary_part.done", "summary_index": 0, "part": part},
-            ],
-            {**item, "summary": [part], **sealed},
+            summary_events if reply.reasoning else [],
+            {**item, "summary": [part] if reply.reasoning else [], **sealed},
         )
     if reply.text:
         part = {"type": "output_text", "text": reply.text, "annotations": []}

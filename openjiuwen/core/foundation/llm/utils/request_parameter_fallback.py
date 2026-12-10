@@ -6,7 +6,7 @@ import inspect
 import json
 import re
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Container, Iterable, Mapping
 from copy import deepcopy
 from typing import Any, Optional
 
@@ -79,6 +79,11 @@ _SEALED_COPY_REFUSAL_CODE = "invalid_encrypted_content"
 _SEALED_COPY_REFUSAL_TEXT = re.compile(
     r"\bencrypted[ _]content\b|\b(?:thinking|reasoning)\b.*\bsignature\b|\bsignature\b.*\b(?:thinking|reasoning)\b"
 )
+# Per model, the refused sealed copies a client remembers. One request can carry many, so more than the rest.
+_MAX_REFUSED_SEALED_COPY_ENTRIES = 1024
+# Builds a request with readable text in place of its sealed copies (all, or those keyed in the set), and
+# returns it with the keys of the copies it replaced, or None when it replaced none.
+ReadableReasoning = Callable[[Mapping[str, Any], Optional[Container[str]]], Optional[tuple[dict[str, Any], list[str]]]]
 _TEMPERATURE_FIELD = re.compile(r"\btemperature\b")
 _UNSUPPORTED_TEMPERATURE = re.compile(
     r"\b(?:unsupported|unknown|unrecognized) (?:parameter|field)[:\s]+['\"`]?temperature\b"
@@ -111,8 +116,10 @@ class RequestParameterFallback:
     (with no readable summary), but only a summary the client added (``summary_added``): a value
     the caller set is sent, and refused, as given. Each refusal is remembered only once a retry
     without the field works. ``readable_reasoning`` builds the request with readable text in
-    place of its sealed reasoning copies (None when it holds none); a request whose sealed copy
-    is refused is sent once more that way, and nothing is remembered.
+    place of its sealed reasoning copies (see ``ReadableReasoning``). A request whose sealed copy
+    is refused is sent once more with every sealed copy it carries replaced; once that works,
+    those copies are remembered for that model, in memory only, and later requests send them as
+    text up front. Sealed copies the refused request didn't carry still go whole.
     """
 
     def __init__(
@@ -126,7 +133,7 @@ class RequestParameterFallback:
         retry_without_fields: Iterable[str] = (),
         retry_without_disabled_reasoning: bool = False,
         retry_without_reasoning_summary: bool = False,
-        readable_reasoning: Optional[Callable[[Mapping[str, Any]], Optional[dict[str, Any]]]] = None,
+        readable_reasoning: Optional[ReadableReasoning] = None,
     ) -> None:
         self._provider = provider
         self._api_label = api_label
@@ -143,6 +150,8 @@ class RequestParameterFallback:
         self._rejected_temperatures: OrderedDict[tuple[str, str], None] = OrderedDict()
         self._rejected_top_p: OrderedDict[tuple[str, str], None] = OrderedDict()
         self._rejected_fields: OrderedDict[tuple[str, str], None] = OrderedDict()
+        # (model, sealed copy key) of the sealed copies sent as text since a refusal.
+        self._refused_sealed_copies: OrderedDict[tuple[str, str], None] = OrderedDict()
 
     def apply_cached(self, params: dict[str, Any], *, summary_added: bool = False) -> dict[str, Any]:
         """``params`` without the fields refused before (see the class docstring).
@@ -177,6 +186,12 @@ class RequestParameterFallback:
         retry_temperature = scoped or self._retry_without_temperature
         if retry_temperature and self._sampling_cache_key(params, "temperature") in self._rejected_temperatures:
             params = self._without_field(params, "temperature")
+        if self._readable_reasoning is not None and model_key:
+            refused = {key for model, key in self._refused_sealed_copies if model == model_key}
+            readable = self._readable_reasoning(params, refused) if refused else None
+            if readable is not None:
+                params, replaced = readable
+                self._remember_sealed_copies(model_key, replaced)
         return params
 
     async def call(
@@ -214,7 +229,8 @@ class RequestParameterFallback:
         rejected_summary = False
         rejected_fields: list[str] = []
         rejected_disabled_thinking = False
-        sealed_copies_replaced = False
+        # Keys of the sealed copies a refusal had sent as text; remembered once that request works.
+        replaced_sealed_copies: list[str] = []
         # Each recovery removes the fields it matches, so it can run only once.
         while True:
             retrying = "with model defaults"
@@ -248,12 +264,11 @@ class RequestParameterFallback:
                     rejected_option = _REASONING_SUMMARY_PARAM
                 elif (
                     self._readable_reasoning is not None
-                    and not sealed_copies_replaced
+                    and not replaced_sealed_copies
                     and self._refuses_sealed_reasoning(exc)
-                    and (readable_params := self._readable_reasoning(request_params)) is not None
+                    and (readable := self._readable_reasoning(request_params, None)) is not None
                 ):
-                    request_params = readable_params
-                    sealed_copies_replaced = True
+                    request_params, replaced_sealed_copies = readable
                     rejected_option = "a sealed reasoning copy"
                     retrying = "with its readable text"
                 elif (rejected_field := self._refused_retry_field(request_params, exc)) is not None:
@@ -304,7 +319,12 @@ class RequestParameterFallback:
                         self._remember(
                             self._models_rejecting_reasoning_summary, model_key, _MAX_REASONING_SUMMARY_CACHE_ENTRIES
                         )
+                    self._remember_sealed_copies(model_key, replaced_sealed_copies)
                 return result
+
+    def _remember_sealed_copies(self, model_key: str, keys: Iterable[str]) -> None:
+        for key in keys:
+            self._remember(self._refused_sealed_copies, (model_key, key), _MAX_REFUSED_SEALED_COPY_ENTRIES)
 
     @staticmethod
     def _remember(cache: OrderedDict, key: Any, max_entries: int) -> None:
