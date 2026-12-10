@@ -160,6 +160,28 @@ async def test_done_items_are_saved_in_output_order_when_the_closing_event_lists
     )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delta_item_id", [pytest.param("msg_1", id="delta_names_the_item"),
+                                           pytest.param(None, id="delta_without_an_item_id")])
+@pytest.mark.parametrize("closing_lists", [pytest.param(False, id="closing_output_empty"),
+                                           pytest.param(True, id="closing_lists_it_without_text")])
+@pytest.mark.parametrize("with_call", [pytest.param(True, id="text_then_call"),
+                                       pytest.param(False, id="final_answer")])
+async def test_a_message_whose_text_came_only_as_deltas_is_saved(with_call, closing_lists, delta_item_id):
+    """The done event and the closing list may leave the text out; the reasoning must still go before it."""
+    call = _call(1, "search", "{}")
+    no_text = _message("", "msg_1")
+    events = [_done(_REASONING, 0), _text("Let me check.", 1, delta_item_id), _done(no_text, 1),
+              *([_done(call, 2)] if with_call else [])]
+    output = [_REASONING, no_text, *([call] if with_call else [])] if closing_lists else []
+
+    chunks = await _chunks(events + [_completed(output)], reply_origin=_ORIGIN)
+
+    assert _merged(chunks).content == "Let me check."
+    saved = chunks[-1].metadata["responses_items"]["items"]
+    assert [item["type"] for item in saved] == ["reasoning", "message", *(["function_call"] if with_call else [])]
+
+
 _TEXT_DELTAS = [
     {"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0, "delta": "H"},
     {"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0, "delta": "i"},
