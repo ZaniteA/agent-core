@@ -33,15 +33,18 @@ from openjiuwen.core.single_agent import AgentCard
 from openjiuwen.core.single_agent.agents._model_stream import stream_event_frame, stream_restart_frame
 from openjiuwen.harness.rails.model_anomaly_detection_rail import ModelAnomalyDetectionRail
 from openjiuwen.harness_protocol import (
+    AbortMode,
     DeliveryMode,
     HarnessContext,
     HarnessInput,
     HostCapability,
     ItemEventKind,
     ItemLifecycleEvent,
+    OutputChannel,
     OutputEvent,
     OutputOperation,
     ProviderEvent,
+    TurnEventKind,
     TurnLifecycleEvent,
     json_value_to_builtin,
 )
@@ -77,6 +80,10 @@ def _update(kind: ModelStreamEventKind, **fields: Any) -> OutputSchema:
 
 def _text(content: str) -> OutputSchema:
     return OutputSchema(type="llm_output", index=0, payload={"content": content, "result_type": "answer"})
+
+
+def _reasoning(content: str) -> OutputSchema:
+    return OutputSchema(type="llm_reasoning", index=0, payload={"content": content, "result_type": "answer"})
 
 
 def _call(item_id: str = "fc_1", **fields: Any) -> dict:
@@ -283,11 +290,12 @@ async def test_a_closing_update_completes_every_open_item(closing, status, reaso
 
 @pytest.mark.asyncio
 @pytest.mark.level0
-async def test_a_restart_closes_what_is_left_open_and_restates_the_answer_with_the_capability_on():
+async def test_a_restart_closes_what_is_left_open_and_restates_each_changed_block_with_the_capability_on():
     frames = [
         _text("Earlier reply."),
         OutputSchema(type="todo.updated", index=0, payload={}),
         _update(Kind.RESPONSE_STARTED, response_id="resp_2"),
+        _reasoning("Checking."),
         _update(Kind.ITEM_STARTED, **_message()),
         _update(Kind.TEXT_DELTA, **_message(), delta="Sunny"),
         _text("Sunny"),
@@ -302,6 +310,7 @@ async def test_a_restart_closes_what_is_left_open_and_restates_the_answer_with_t
     emitted, state, _harness, _turn = await _consume(frames, observed=True)
 
     assert state.answer_parts == ["Earlier reply.", "Sunny."]
+    assert state.reasoning_parts == []
     items = _items(emitted)
     _assert_every_item_closed(items)
     assert [(kind, item_id, data.get("status")) for kind, _type, item_id, data in items] == [
@@ -313,12 +322,16 @@ async def test_a_restart_closes_what_is_left_open_and_restates_the_answer_with_t
     ]
     assert items[1][3]["reason"] == "connection_lost"
     assert items[2][3]["provider_item_id"] == "msg_1"
-    # Closed item, then the kept answer restated, then the announcement.
+    # Closed item, then each changed block restated with the text kept (reasoning first), then the announcement.
     types = [getattr(event, "event_type", "") for event, _ in emitted]
     restart_at = types.index(STREAM_RESTART_EVENT_TYPE)
-    closed, snapshot = emitted[restart_at - 2][0], emitted[restart_at - 1][0]
+    closed = emitted[restart_at - 3][0]
     assert isinstance(closed, ItemLifecycleEvent) and closed.kind is ItemEventKind.COMPLETED
-    assert snapshot.operation is OutputOperation.SNAPSHOT and snapshot.content == "Earlier reply."
+    restated = [event for event, _ in emitted[restart_at - 2:restart_at]]
+    assert [(event.operation, event.channel, event.content) for event in restated] == [
+        (OutputOperation.SNAPSHOT, OutputChannel.REASONING, ""),
+        (OutputOperation.SNAPSHOT, OutputChannel.ANSWER, "Earlier reply."),
+    ]
 
 
 @pytest.mark.asyncio
@@ -392,8 +405,11 @@ def _scripted_model(replies: list[tuple[list[dict], Optional[StreamFault]]]) -> 
     return model, bodies
 
 
-async def _run_turn(tmp_path, replies, capabilities, *, agent_stream_events: bool = False):
-    """One harness turn; returns its events, the inner agent's option and the request bodies."""
+async def _run_turn(tmp_path, replies, capabilities, *, agent_stream_events: bool = False, abort_when=None):
+    """One harness turn; returns its events, the inner agent's option and the request bodies.
+
+    ``abort_when(envelope)``, when given, force-aborts the turn at the first event it accepts.
+    """
     from openjiuwen.harness.factory import create_deep_agent
 
     model, bodies = _scripted_model(replies)
@@ -427,7 +443,12 @@ async def _run_turn(tmp_path, replies, capabilities, *, agent_stream_events: boo
                 seen["option"] = seen["agent"].react_agent.config.stream_model_events
                 seen["steer_stops"] = seen["agent"].react_agent.config.interrupt_stream_on_steer
                 receipt = await harness.send(HarnessInput(content="Weather in Paris?"))
-                events = [event async for event in harness.turn_events(receipt.turn_id)]
+                events = []
+                async for event in harness.turn_events(receipt.turn_id):
+                    events.append(event)
+                    if abort_when is not None and abort_when(event):
+                        abort_when = None
+                        await harness.abort(mode=AbortMode.FORCE)
             finally:
                 await harness.stop()
     finally:
@@ -553,3 +574,24 @@ async def test_a_broken_answer_is_restarted_without_its_partial_text(tmp_path, o
         ("started", "msg_1#2", None, None),
         ("completed", "msg_1#2", "completed", None),
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.level1
+async def test_an_aborted_turn_closes_the_items_its_stream_left_open(tmp_path):
+    # The stream stalls after the call's first argument piece; the host aborts once the call has started.
+    stalled = _reply("resp_1", _fc("fc_1", "call_1", "get_weather", '{"x":', ' "Paris"}'))
+
+    def call_started(envelope) -> bool:
+        return isinstance(envelope.event, ItemLifecycleEvent) and envelope.event.item_type == "function_call"
+
+    events, _option, _bodies = await _run_turn(
+        tmp_path, [(stalled, StreamFault.stall(after=3, seconds=30))], _OBSERVED, abort_when=call_started
+    )
+
+    assert events[-1].event.kind is TurnEventKind.ABORTED
+    items = _e2e_items(events)
+    _assert_every_item_closed(items)
+    assert items[-1] == ("completed", "function_call", "fc_1", {
+        "status": "interrupted", "reason": "aborted", "call_id": "call_1", "name": "get_weather", "arguments": '{"x":',
+    })
