@@ -5,6 +5,7 @@
 import inspect
 import json
 import re
+import threading
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Container, Iterable, Mapping
 from copy import deepcopy
@@ -79,7 +80,8 @@ _SEALED_COPY_REFUSAL_CODE = "invalid_encrypted_content"
 _SEALED_COPY_REFUSAL_TEXT = re.compile(
     r"\bencrypted[ _]content\b|\b(?:thinking|reasoning)\b.*\bsignature\b|\bsignature\b.*\b(?:thinking|reasoning)\b"
 )
-# Per model, the refused sealed copies a client remembers. One request can carry many, so more than the rest.
+# The refused sealed copies a client remembers, for all its models together. One request can carry many, so
+# more than the rest.
 _MAX_REFUSED_SEALED_COPY_ENTRIES = 1024
 # Builds a request with readable text in place of its sealed copies (all, or those keyed in the set), and
 # returns it with the keys of the copies it replaced, or None when it replaced none.
@@ -150,8 +152,10 @@ class RequestParameterFallback:
         self._rejected_temperatures: OrderedDict[tuple[str, str], None] = OrderedDict()
         self._rejected_top_p: OrderedDict[tuple[str, str], None] = OrderedDict()
         self._rejected_fields: OrderedDict[tuple[str, str], None] = OrderedDict()
-        # (model, sealed copy key) of the sealed copies sent as text since a refusal.
+        # (model, sealed copy key) of the sealed copies sent as text since a refusal. Unlike the other
+        # memories it is read whole, so it has a lock: threads may share a client.
         self._refused_sealed_copies: OrderedDict[tuple[str, str], None] = OrderedDict()
+        self._refused_sealed_copies_lock = threading.Lock()
 
     def use_readable_reasoning(self, readable_reasoning: Optional[ReadableReasoning]) -> None:
         """Build readable bodies with ``readable_reasoning`` from now on, for a client taking this policy over."""
@@ -191,7 +195,8 @@ class RequestParameterFallback:
         if retry_temperature and self._sampling_cache_key(params, "temperature") in self._rejected_temperatures:
             params = self._without_field(params, "temperature")
         if self._readable_reasoning is not None and model_key:
-            refused = {key for model, key in self._refused_sealed_copies if model == model_key}
+            with self._refused_sealed_copies_lock:
+                refused = {key for model, key in self._refused_sealed_copies if model == model_key}
             readable = self._readable_reasoning(params, refused) if refused else None
             if readable is not None:
                 params, replaced = readable
@@ -327,8 +332,9 @@ class RequestParameterFallback:
                 return result
 
     def _remember_sealed_copies(self, model_key: str, keys: Iterable[str]) -> None:
-        for key in keys:
-            self._remember(self._refused_sealed_copies, (model_key, key), _MAX_REFUSED_SEALED_COPY_ENTRIES)
+        with self._refused_sealed_copies_lock:
+            for key in keys:
+                self._remember(self._refused_sealed_copies, (model_key, key), _MAX_REFUSED_SEALED_COPY_ENTRIES)
 
     @staticmethod
     def _remember(cache: OrderedDict, key: Any, max_entries: int) -> None:
