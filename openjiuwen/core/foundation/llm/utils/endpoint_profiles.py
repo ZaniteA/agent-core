@@ -47,6 +47,8 @@ class ResponsesEndpointRules(BaseModel):
         reasoning_item_ids: A reasoning item rebuilt from readable text carries an ``id``: the
             saved one when it goes back to the model that wrote it, else a fresh ``rs_`` id.
             Servers that read ``input`` with OpenAI's types (vLLM, SGLang) require one.
+        model_variants: A model name may end in a variant (OpenRouter's ``:free``, ``:nitro``, ...),
+            which is left out when the model that answered is compared with the one requested.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -56,6 +58,7 @@ class ResponsesEndpointRules(BaseModel):
     request_reasoning_items: bool = False
     all_turns_models: tuple[str, ...] = ()
     reasoning_item_ids: bool = False
+    model_variants: bool = False
 
 
 DEFAULT_RESPONSES_RULES = ResponsesEndpointRules()
@@ -115,7 +118,7 @@ ENDPOINT_PROFILES: dict[str, EndpointProfile] = {
         name="openrouter",
         # OpenRouter takes earlier items back unchanged, so a model's own readable reasoning goes as an item.
         responses_rules=ResponsesEndpointRules(
-            name="openrouter", reasoning_replay="sealed_or_own_text", request_reasoning_items=True
+            name="openrouter", reasoning_replay="sealed_or_own_text", request_reasoning_items=True, model_variants=True
         ),
     ),
     "siliconflow": EndpointProfile(name="siliconflow"),
