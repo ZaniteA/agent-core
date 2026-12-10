@@ -468,6 +468,28 @@ async def test_a_refused_sealed_copy_is_sent_once_more_as_its_readable_text(fake
     assert reply.content == "Sunny."
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", _BOTH_PATHS)
+async def test_a_refused_signature_is_sent_once_more_as_its_readable_text(fake_model_server, stream):
+    """OpenRouter keeps its Anthropic models' sealed copy in ``signature``; a refused one goes as text too."""
+    fake_model_server.add_error(400, _SIGNATURE_REFUSAL)
+    fake_model_server.add_reply(text="Sunny.")
+    model_name = "anthropic/claude-haiku-4.5"
+    signed = {"type": "reasoning", "id": "rs_1", "summary": [{"type": "summary_text", "text": "Plan."}],
+              "signature": "sig-elsewhere"}
+    history = [UserMessage(content="Weather?"),
+               _reply(signed, _call(), origin=request_origin(_config(_OPENROUTER), model=model_name)),
+               ToolMessage(content="Sunny.", tool_call_id="call_1")]
+    model = Model(_config(_OPENROUTER), ModelRequestConfig(model=model_name))
+
+    reply = await _answer(model, history, stream=stream)
+
+    refused, retried = (request.body["input"] for request in fake_model_server.requests)
+    assert _reasoning_and_calls(refused)[0] == signed
+    assert _reasoning_and_calls(retried)[0] == _earlier_reasoning("Plan.")
+    assert reply.content == "Sunny."
+
+
 def _sent_reasoning(request: Any) -> list[str]:
     """A request's reasoning as sent: each sealed copy, and each earlier-reasoning message's text."""
     items = _reasoning_and_calls(request.body["input"])
@@ -671,6 +693,20 @@ async def test_a_summary_the_caller_set_is_sent_as_given_even_when_refused(fake_
     assert [request.body["reasoning"].get("summary") for request in fake_model_server.requests] == [
         "auto", None, "concise"
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client", _BOTH_CLIENTS)
+async def test_a_refusal_whose_param_names_another_field_is_not_a_summary_refusal(fake_model_server, client):
+    """``param`` decides: an error about the effort that also speaks of summaries fails as given."""
+    fake_model_server.add_error(400, "This reasoning.effort value can't be used with a reasoning summary.",
+                                param="reasoning.effort")
+    model = Model(_config(client), ModelRequestConfig(model=_MODEL, reasoning=_HIGH))
+
+    with pytest.raises(BaseError, match="reasoning.effort value"):
+        await model.invoke("hello")
+
+    assert len(fake_model_server.requests) == 1
 
 
 @pytest.mark.asyncio
