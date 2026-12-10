@@ -56,15 +56,15 @@ def saved_reply_items(
     *,
     origin: Mapping[str, str],
     reasoning_tokens: int,
-    text_item_ids: Container[str] = (),
+    text_streamed: Container[int] = (),
 ) -> dict[str, Any]:
     """The ``responses_items`` value for a reply's output items.
 
     Anything but a dict is skipped, and so is a message item the reply got no text for: saved, it
     would look like a message whose text was removed later, and the reasoning before it would be
     dropped instead of going before the next item. A stream may send a message's text only as
-    deltas, so a message item without text of its own is kept when its id is in ``text_item_ids``,
-    the item ids the deltas named; ``""`` there (a delta without an item id) keeps every message.
+    deltas, so a message item without text of its own is kept when its place in ``items`` is in
+    ``text_streamed``.
     """
     return {
         "version": RESPONSES_ITEMS_VERSION,
@@ -72,8 +72,8 @@ def saved_reply_items(
         "reasoning_tokens": reasoning_tokens,
         "items": [
             _saved_item(item)
-            for item in items
-            if isinstance(item, dict) and not _is_empty_message(item, text_item_ids)
+            for place, item in enumerate(items)
+            if isinstance(item, dict) and (place in text_streamed or not _is_empty_message(item))
         ],
     }
 
@@ -246,15 +246,9 @@ def _without_items(message: Any) -> Any:
     return message.model_copy(update={"metadata": rest})
 
 
-def _is_empty_message(item: Mapping[str, Any], text_item_ids: Container[str]) -> bool:
-    """Whether an output item is a message the reply got no text for.
-
-    Its own copy has no text in any part (``output_text`` or ``refusal``), and no stream delta gave
-    it some: its id isn't in ``text_item_ids``, which doesn't hold ``""`` either.
-    """
+def _is_empty_message(item: Mapping[str, Any]) -> bool:
+    """Whether an output item is a message with no text in any part (``output_text`` or ``refusal``)."""
     if item.get("type") != "message":
-        return False
-    if "" in text_item_ids or str(item.get("id") or "").strip() in text_item_ids:
         return False
     content = item.get("content")
     if isinstance(content, str):
