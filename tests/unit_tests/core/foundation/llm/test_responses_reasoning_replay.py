@@ -547,37 +547,65 @@ async def test_a_refused_sealed_copy_goes_as_text_up_front_from_then_on(fake_mod
     ]
 
 
+_OLD_1, _OLD_2 = "[Earlier reasoning]\nParis first.", "[Earlier reasoning]\nRome next."
+_OWN_1, _OWN_2 = "[Earlier reasoning]\nTokyo then.", "[Earlier reasoning]\nOslo last."
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("client", _BOTH_CLIENTS)
-@pytest.mark.parametrize("refusal", ["names_the_copy", "names_none"])
-async def test_only_the_copy_a_refusal_names_is_remembered(fake_model_server, refusal, client):
-    """The ChatGPT login's refusal names the copy; the account's own copies sent with it then still go whole."""
-    fake_model_server.add_reply(reasoning="Paris first.", sealed_reasoning="sealed-own-1",
-                                tool_calls=[FakeToolCall("get_weather", {"city": "Paris"}, call_id="call_1")])
-    if refusal == "names_the_copy":
-        fake_model_server.refuse_foreign_sealed_copies = True
-    else:
-        fake_model_server.add_error(400, "Encrypted content could not be decrypted or parsed.")
-    fake_model_server.add_reply(reasoning="Now Tokyo.", sealed_reasoning="sealed-own-3",
+@pytest.mark.parametrize(("refusal", "moved_first", "sent"), [
+    # A history moved from another account: its older copies are refused, the copies written since are this one's.
+    # The ChatGPT login named the newest copy it couldn't read, so one refusal catches the older ones too.
+    pytest.param("names_the_newest", True, [
+        [], ["sealed-old-1", "sealed-old-2", "sealed-own-1"], [_OLD_1, _OLD_2, _OWN_1],
+        [_OLD_1, _OLD_2, "sealed-own-1", "sealed-own-2"],
+    ], id="moved_history_newest_named"),
+    # Named first, an older copy leaves the newer ones it can't read to a refusal each.
+    pytest.param("names_the_oldest", True, [
+        [], ["sealed-old-1", "sealed-old-2", "sealed-own-1"], [_OLD_1, _OLD_2, _OWN_1],
+        [_OLD_1, "sealed-old-2", "sealed-own-1", "sealed-own-2"], [_OLD_1, _OLD_2, _OWN_1, _OWN_2],
+    ], id="moved_history_oldest_named"),
+    pytest.param("names_none", True, [
+        [], ["sealed-old-1", "sealed-old-2", "sealed-own-1"], [_OLD_1, _OLD_2, _OWN_1],
+        [_OLD_1, _OLD_2, _OWN_1, "sealed-own-2"],
+    ], id="moved_history_none_named"),
+    # Copies before the named one are remembered, whoever wrote them.
+    pytest.param("names_the_newest", False, [
+        [], ["sealed-own-1", "sealed-old-1", "sealed-old-2"], [_OWN_1, _OLD_1, _OLD_2],
+        [_OWN_1, _OLD_1, _OLD_2, "sealed-own-2"],
+    ], id="own_copy_before_the_named_one"),
+])
+async def test_a_refusal_has_the_copy_it_names_and_the_copies_before_it_remembered(
+    fake_model_server, refusal, moved_first, sent, client
+):
+    """The copies after the named one, in a moved history this account's own, still go whole."""
+    fake_model_server.add_reply(reasoning="Tokyo then.", sealed_reasoning="sealed-own-1",
                                 tool_calls=[FakeToolCall("get_weather", {"city": "Tokyo"}, call_id="call_3")])
+    if refusal == "names_none":
+        fake_model_server.add_error(400, "Encrypted content could not be decrypted or parsed.")
+    else:
+        fake_model_server.refuse_foreign_sealed_copies = True
+        fake_model_server.name_the_oldest_foreign_copy = refusal == "names_the_oldest"
+    fake_model_server.add_reply(reasoning="Oslo last.", sealed_reasoning="sealed-own-2",
+                                tool_calls=[FakeToolCall("get_weather", {"city": "Oslo"}, call_id="call_4")])
     fake_model_server.add_reply(text="Sunny everywhere.")
     model = Model(_config(client), ModelRequestConfig(model=_MODEL))
-    messages = [UserMessage(content="Weather?")]
-    await _tool_loop(model, messages, rounds=1)
-    # A reply saved under another account joins the history.
-    elsewhere = _sealed("Rome next.", "sealed-elsewhere", item_id="rs_elsewhere")
-    messages += [_reply(elsewhere, _call("call_2"), origin=request_origin(_config(client), model=_MODEL),
-                        call_ids=("call_2",)),
-                 ToolMessage(content="Sunny.", tool_call_id="call_2")]
+    own = [UserMessage(content="Weather?")]
+    await _tool_loop(model, own, rounds=1)
+    origin = request_origin(_config(client), model=_MODEL)
+    moved = [
+        _reply(_sealed("Paris first.", "sealed-old-1", item_id="rs_old_1"), _call("call_1"), origin=origin),
+        ToolMessage(content="Sunny.", tool_call_id="call_1"),
+        _reply(_sealed("Rome next.", "sealed-old-2", item_id="rs_old_2"), _call("call_2"), origin=origin,
+               call_ids=("call_2",)),
+        ToolMessage(content="Sunny.", tool_call_id="call_2"),
+    ]
+    messages = [own[0], *(moved + own[1:] if moved_first else own[1:] + moved)]
 
     reply = await _tool_loop(model, messages, rounds=2)
 
     assert reply.content == "Sunny everywhere."
-    paris, rome = "[Earlier reasoning]\nParis first.", "[Earlier reasoning]\nRome next."
-    own = "sealed-own-1" if refusal == "names_the_copy" else paris
-    assert [_sent_reasoning(request) for request in fake_model_server.requests] == [
-        [], ["sealed-own-1", "sealed-elsewhere"], [paris, rome], [own, rome, "sealed-own-3"],
-    ]
+    assert [_sent_reasoning(request) for request in fake_model_server.requests] == sent
 
 
 @pytest.mark.asyncio

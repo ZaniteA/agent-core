@@ -210,7 +210,9 @@ class FakeModelServer:
         self.seal_only_when_asked = False
         # Refuse a Responses request that sends back a sealed copy this server didn't send, as OpenAI refuses one
         # from another organization (code ``invalid_encrypted_content``); the refusal takes no scripted reply.
+        # It names the newest such copy, as the ChatGPT login did live, or with the switch below the oldest.
         self.refuse_foreign_sealed_copies = False
+        self.name_the_oldest_foreign_copy = False
         self._replies: list[_Reply] = []
         self._sent_sealed: set[str] = set()
 
@@ -272,7 +274,7 @@ class FakeModelServer:
             return httpx.Response(404, json={"error": {"message": f"fake server has no route for {path}"}})
 
         if path.endswith("/responses") and self.refuse_foreign_sealed_copies:
-            foreign = _foreign_sealed_item(body, self._sent_sealed)
+            foreign = _foreign_sealed_item(body, self._sent_sealed, oldest=self.name_the_oldest_foreign_copy)
             if foreign is not None:
                 error = {"message": f"The encrypted content for item {foreign} could not be verified.",
                          "type": "invalid_request_error", "code": "invalid_encrypted_content"}
@@ -370,15 +372,16 @@ async def fake_model_server(monkeypatch) -> AsyncIterator[FakeModelServer]:
 _SEALED_COPY_INCLUDE = "reasoning.encrypted_content"
 
 
-def _foreign_sealed_item(body: Any, sent: set[str]) -> Optional[str]:
-    """The id of the first reasoning item in a Responses request whose sealed copy isn't one in ``sent``."""
+def _foreign_sealed_item(body: Any, sent: set[str], *, oldest: bool) -> Optional[str]:
+    """The id of the last (or first) reasoning item in a Responses request whose sealed copy isn't one in ``sent``."""
     items = body.get("input") if isinstance(body, dict) else None
-    for item in items if isinstance(items, list) else []:
-        if isinstance(item, dict) and item.get("type") == "reasoning":
-            sealed = item.get("encrypted_content")
-            if sealed and sealed not in sent:
-                return str(item.get("id") or "")
-    return None
+    foreign = [
+        str(item.get("id") or "")
+        for item in (items if isinstance(items, list) else [])
+        if isinstance(item, dict) and item.get("type") == "reasoning"
+        and item.get("encrypted_content") and item.get("encrypted_content") not in sent
+    ]
+    return (foreign[0] if oldest else foreign[-1]) if foreign else None
 
 
 def _json_or_none(content: bytes) -> Any:
