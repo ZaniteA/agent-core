@@ -119,10 +119,13 @@ class RequestParameterFallback:
     the caller set is sent, and refused, as given. Each refusal is remembered only once a retry
     without the field works. ``readable_reasoning`` builds the request with readable text in
     place of its sealed reasoning copies (see ``ReadableReasoning``). A request whose sealed copy
-    is refused is sent once more with every sealed copy it carries replaced; once that works, the
-    copy the refusal names by its item id (every copy the request carried, when it names none) is
-    remembered for that model, in memory only, and later requests send it as text up front. Other
-    sealed copies still go whole.
+    is refused is sent once more with every sealed copy it carries replaced. Once that works, the
+    copy the refusal names by its item id is remembered for that model, in memory only, together
+    with every sealed copy before it in the request (in a history moved from another account, the
+    older copies are that account's); when the refusal names none of them, every copy the request
+    carried is. Later requests send the remembered copies as text up front, and the copies after the
+    named one still go whole: if the server names an older copy first, each newer copy it can't read
+    costs one more refused request.
     """
 
     def __init__(
@@ -290,7 +293,7 @@ class RequestParameterFallback:
                     and (readable := self._readable_reasoning(request_params, None)) is not None
                 ):
                     request_params, replaced = readable
-                    refused_sealed_copies = self._named_sealed_copies(exc, replaced) or replaced
+                    refused_sealed_copies = self._refused_sealed_copies_named(exc, replaced)
                     rejected_option = "a sealed reasoning copy"
                     retrying = "with its readable text"
                 elif (rejected_field := self._refused_retry_field(request_params, exc)) is not None:
@@ -350,10 +353,19 @@ class RequestParameterFallback:
                 self._remember(self._refused_sealed_copies, (model_key, key), _MAX_REFUSED_SEALED_COPY_ENTRIES)
 
     @classmethod
-    def _named_sealed_copies(cls, exc: BaseException, keys: list[str]) -> list[str]:
-        """The keys among ``keys`` that the refusal names, as the ChatGPT login does ("...for item rs_...")."""
+    def _refused_sealed_copies_named(cls, exc: BaseException, keys: list[str]) -> list[str]:
+        """Of the sealed copies a request carried (``keys``, in request order), those to remember.
+
+        The copy the refusal names, as the ChatGPT login's does ("...for item rs_..."), and every copy
+        before it; all of ``keys`` when the refusal names none of them.
+        """
         text = cls._exception_text(exc)
-        return [key for key in keys if re.search(rf"(?<![A-Za-z0-9_]){re.escape(key)}(?![A-Za-z0-9_])", text)]
+        named = [
+            place
+            for place, key in enumerate(keys)
+            if re.search(rf"(?<![A-Za-z0-9_]){re.escape(key)}(?![A-Za-z0-9_])", text)
+        ]
+        return keys[: named[-1] + 1] if named else keys
 
     @staticmethod
     def _remember(cache: OrderedDict, key: Any, max_entries: int) -> None:
