@@ -6,7 +6,7 @@
 from contextlib import aclosing
 from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import Any, AsyncIterator, Iterable, List, Mapping, Optional, Tuple, Union
+from typing import Any, AsyncIterator, Container, Iterable, List, Mapping, Optional, Tuple, Union
 
 from openjiuwen.core.common.exception.codes import StatusCode
 from openjiuwen.core.common.exception.errors import build_error
@@ -141,9 +141,11 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         # Settings this client has already warned it does not send.
         self._warned_settings: set[str] = set()
 
-    def _with_readable_reasoning(self, body: Mapping[str, Any]) -> Optional[dict[str, Any]]:
-        """``body`` with its sealed reasoning copies sent as readable text, for a server that refused one."""
-        return body_with_readable_reasoning(body, resolve_responses_rules(self.model_client_config))
+    def _with_readable_reasoning(
+        self, body: Mapping[str, Any], refused: Optional[Container[str]] = None
+    ) -> Optional[tuple[dict[str, Any], list[str]]]:
+        """``body`` with its sealed reasoning copies (or the ``refused`` ones) sent as readable text."""
+        return body_with_readable_reasoning(body, resolve_responses_rules(self.model_client_config), refused)
 
     def _get_client_name(self) -> str:
         """Get client name."""
