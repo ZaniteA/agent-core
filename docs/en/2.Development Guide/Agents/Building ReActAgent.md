@@ -484,13 +484,14 @@ Subagents don't inherit the two options.
 | Option | Behavior |
 |---|---|
 | `stream_model_events=True` | Asks the model for typed stream updates and writes each one as an `llm_stream_event` frame. `payload["event"]` is a [ModelStreamEvent](../API%20Docs/openjiuwen.core/foundation/llm/llm.md#class-openjiuwencorefoundationllmschemastream_eventmodelstreamevent) as JSON, rebuilt with `ModelStreamEvent.model_validate`. An update comes before the `llm_output` or `llm_reasoning` frame with the same text, and carries the provider's output as received. Only OpenAI Responses API mode gives updates. |
-| `interrupt_stream_on_steer=True` | A steering instruction that arrives during a model call, before or while its answer streams, stops that answer, as described below; the turn then takes the instruction. Instructions a rail holds back for later model calls don't. |
+| `interrupt_stream_on_steer=True` | A steering instruction that arrives during a model call, before or while its answer streams, stops that answer, as described below; the turn then takes the instruction. A rail can let each model call take only some of the waiting instructions; the ones it leaves in the queue for later calls don't stop the answer. |
 
-A rail stops the answer now streaming with `ctx.request_model_stream_stop(reason)` on the model call's callback
-context. The stream closes at its next chunk. The text shown so far is kept in the conversation; the answer's tool
-calls are dropped and never run, even one whose arguments were still being written. The turn then takes a waiting
-steering instruction, honours a rail's force-finish, or ends with `termination_reason="stream_stopped"` and the text
-shown so far as `output`. A stop requested while no answer streams is dropped when the next model call starts.
+To stop an answer while it is still streaming, a rail calls `ctx.request_model_stream_stop(reason)` on the model
+call's callback context. The stream closes at its next chunk. The text shown so far is kept in the conversation; the
+answer's tool calls are dropped and never run, even one whose arguments were still being written. The turn then
+takes a waiting steering instruction, honours a rail's force-finish, or ends with
+`termination_reason="stream_stopped"` and the text shown so far as `output`. A stop requested while no answer
+streams is dropped when the next model call starts.
 
 A broken stream ends with the stream reader's own `stream_interrupted` update, whose `reason` is
 `connection_lost`, `missing_closing_event` or `garbled_event`. When updates started and the stream ends without a
