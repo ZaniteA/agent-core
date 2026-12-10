@@ -183,6 +183,14 @@ def test_a_sealed_copy_goes_only_to_the_model_that_wrote_it(saved_origin, client
     # A server may answer a model name asked for in capitals in lower case, or the other way round.
     pytest.param(_OPENAI, "GPT-5.6-Luna", _MODEL, "GPT-5.6-Luna", True, id="answered_in_another_case"),
     pytest.param(_OPENAI, "gpt-4.1", "GPT-4.1-2025-04-14", "gpt-4.1", True, id="dated_name_in_another_case"),
+    # On OpenRouter a variant such as ":free" names the same model; elsewhere a tag after ":" may not.
+    pytest.param(_OPENROUTER, "deepseek/deepseek-v4-flash:free", "deepseek/deepseek-v4-flash",
+                 "deepseek/deepseek-v4-flash:free", True, id="openrouter_variant_left_out_of_the_answer"),
+    pytest.param(_OPENROUTER, "deepseek/deepseek-v4-flash:free", "deepseek/deepseek-v4-flash:free",
+                 "deepseek/deepseek-v4-flash:nitro", True, id="openrouter_variant_changed_since"),
+    pytest.param(_OPENROUTER, "deepseek/deepseek-v4-flash:free", "deepseek/deepseek-v4-flash:free",
+                 "deepseek/deepseek-v4-pro:free", False, id="openrouter_another_model_with_the_same_variant"),
+    pytest.param(_OPENAI, "qwen3:32b", "qwen3:8b", "qwen3:32b", False, id="tag_on_another_row"),
 ])
 def test_a_sealed_copy_goes_only_to_the_model_that_answered(client, requested, answered, model, whole):
     origin = request_origin(_config(client), model=requested)

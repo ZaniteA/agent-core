@@ -51,6 +51,8 @@ _FUNCTION_CALL_ITEM_ID_PREFIX = "fc_"
 _EARLIER_REASONING = "[Earlier reasoning]\n"
 # A snapshot date a provider adds to the model that answered: "gpt-4.1" answers as "gpt-4.1-2025-04-14".
 _SNAPSHOT_DATE = re.compile(r"-\d{4}-\d{2}-\d{2}$")
+# A variant on a row with ``model_variants``: "deepseek/deepseek-v4-flash:free" is that model.
+_MODEL_VARIANT = re.compile(r":[^/:]*$")
 
 
 class OpenAIAccountResponsesError(Exception):
@@ -1234,6 +1236,7 @@ class _ReasoningReplay:
     def __init__(self, rules: ResponsesEndpointRules, origin: Optional[Mapping[str, str]]) -> None:
         self._shape = rules.reasoning_replay
         self._item_ids = rules.reasoning_item_ids
+        self._model_variants = rules.model_variants
         self._origin = dict(origin) if origin is not None else None
 
     @classmethod
@@ -1295,13 +1298,16 @@ class _ReasoningReplay:
         The model is the one that answered (the reply's ``response_model``), so behind a router
         alias such as ``openrouter/auto``, or a list of fallback models, a reply another model
         wrote doesn't count. Names are compared without regard to case, and an answering model
-        named with a snapshot date counts as the name without it. A reply without
+        named with a snapshot date counts as the name without it; where the row says so, a
+        variant such as ``:free`` is left out of both names. A reply without
         ``response_model`` is taken from its saved requested model.
         """
         saved_key, key = _origin_key(saved_origin), _origin_key(self._origin)
         if saved_key is None or key is None or saved_key[:2] != key[:2]:
             return False
         answered, requested = str(answered_model or saved_key[2]).lower(), key[2].lower()
+        if self._model_variants:
+            answered, requested = _MODEL_VARIANT.sub("", answered), _MODEL_VARIANT.sub("", requested)
         return answered == requested or _SNAPSHOT_DATE.sub("", answered) == requested
 
     def replayed_elsewhere(self, item: dict[str, Any]) -> list[dict[str, Any]]:
