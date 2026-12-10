@@ -176,6 +176,9 @@ def test_a_sealed_copy_goes_only_to_the_model_that_wrote_it(saved_origin, client
     pytest.param(_OPENAI, "gpt-4.1-2025-04-14", "gpt-4.1-2025-04-14", "gpt-4.1-2025-04-14", True,
                  id="dated_name_asked_for"),
     pytest.param(_OPENAI, _MODEL, None, _MODEL, True, id="reply_without_an_answering_model"),
+    # A server may answer a model name asked for in capitals in lower case, or the other way round.
+    pytest.param(_OPENAI, "GPT-5.6-Luna", _MODEL, "GPT-5.6-Luna", True, id="answered_in_another_case"),
+    pytest.param(_OPENAI, "gpt-4.1", "GPT-4.1-2025-04-14", "gpt-4.1", True, id="dated_name_in_another_case"),
 ])
 def test_a_sealed_copy_goes_only_to_the_model_that_answered(client, requested, answered, model, whole):
     origin = request_origin(_config(client), model=requested)
