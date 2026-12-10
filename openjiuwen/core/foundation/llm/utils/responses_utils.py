@@ -1294,14 +1294,15 @@ class _ReasoningReplay:
 
         The model is the one that answered (the reply's ``response_model``), so behind a router
         alias such as ``openrouter/auto``, or a list of fallback models, a reply another model
-        wrote doesn't count. An answering model named with a snapshot date counts as the name
-        without it. A reply without ``response_model`` is taken from its saved requested model.
+        wrote doesn't count. Names are compared without regard to case, and an answering model
+        named with a snapshot date counts as the name without it. A reply without
+        ``response_model`` is taken from its saved requested model.
         """
         saved_key, key = _origin_key(saved_origin), _origin_key(self._origin)
         if saved_key is None or key is None or saved_key[:2] != key[:2]:
             return False
-        answered = str(answered_model or saved_key[2])
-        return answered == key[2] or _SNAPSHOT_DATE.sub("", answered) == key[2]
+        answered, requested = str(answered_model or saved_key[2]).lower(), key[2].lower()
+        return answered == requested or _SNAPSHOT_DATE.sub("", answered) == requested
 
     def replayed_elsewhere(self, item: dict[str, Any]) -> list[dict[str, Any]]:
         """What a reasoning item becomes when it goes to a model that didn't write it."""
