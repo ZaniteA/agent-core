@@ -402,6 +402,8 @@ class ResponsesStreamParser:
         # Item ids of the messages, reasoning items and tool calls the stream delivered, and whether one had none.
         self._streamed_item_ids: set[str] = set()
         self._unnamed_item_streamed = False
+        # Item ids of the messages the stream sent text for as deltas; "" for a delta without one.
+        self._text_item_ids: set[str] = set()
         # Call ids of the tool calls in the reply so far: streamed, or read from the closing event's list.
         self._delivered_call_ids: set[str] = set()
         # Response item id -> (tool call id, arguments emitted so far).
@@ -485,6 +487,7 @@ class ResponsesStreamParser:
         if not delta:
             return None
         self._note_streamed_item(event.get("item_id"))
+        self._text_item_ids.add(str(event.get("item_id") or "").strip())
         self._streamed_text.pieces_for(event).append(delta)
         return AssistantMessageChunk(content=delta, finish_reason="null")
 
@@ -568,6 +571,9 @@ class ResponsesStreamParser:
         if item_type == "message":
             full = "".join(_message_content_text(item))
             streamed = self._streamed_text.pop(event, item, full)
+            if streamed:
+                # Found by its output index, the deltas' text belongs to this item whatever id they named.
+                self._text_item_ids.add(str(item.get("id") or "").strip())
             rest = _unstreamed_rest(streamed, full, item=item)
             return AssistantMessageChunk(content=rest, finish_reason="null") if rest else None
         if item_type == "reasoning":
@@ -618,6 +624,7 @@ class ResponsesStreamParser:
             final_output if final_output is not None else self._closed_output_items(),
             origin=self._origin,
             reasoning_tokens=usage.reasoning_tokens if usage is not None else 0,
+            text_item_ids=self._text_item_ids,
         )
         update: dict[str, Any] = {"metadata": {RESPONSES_ITEMS_KEY: saved}}
         if undelivered:
