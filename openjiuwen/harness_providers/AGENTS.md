@@ -268,8 +268,10 @@ provider packages `.agents/agent-docs/features/harness/F_07_third-party-harness-
     `call_id` and `name`. Every opened item is completed: by its own done
     update, by the closing update (`interrupted` with the reason, `failed`,
     `cancelled`), by a restart, or at the turn's end. Envelope item ids stay
-    unique within the turn (a reused provider id gets `#n`, kept in
-    `data["provider_item_id"]`). Without the capability the frames are
+    unique among all the turn's items: a provider id that an earlier model
+    item or a tool item uses, or that equals the item's own call id (its tool
+    item takes that), gets `#n`, and `data["provider_item_id"]` keeps the
+    provider's id. Without the capability the frames are
     dropped, even when the agent owner turned the option on. The agent's
     `llm_stream_restart` frame (S_04 invariant 17: sent whenever a model call
     is asked again after its stream showed something, with or without the

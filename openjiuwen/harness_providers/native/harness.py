@@ -438,6 +438,8 @@ class DeepAgentHarness(SerializedTurnHarness):
             return
         if chunk_type == _TOOL_CALL_CHUNK and isinstance(payload, Mapping):
             call_id = str(payload.get("tool_call_id") or uuid.uuid4().hex)
+            if state.model_stream is not None:
+                state.model_stream.reserve(call_id)
             name = str(payload.get("tool_name") or "unknown")
             arguments = to_json_safe(payload.get("tool_args"))
             state.tool_blocks.append(

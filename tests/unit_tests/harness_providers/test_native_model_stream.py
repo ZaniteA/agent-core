@@ -95,6 +95,11 @@ def _message(item_id: str = "msg_1") -> dict:
     return {"item_id": item_id, "item_type": "message", "output_index": 0}
 
 
+def _tool_call(call_id: str) -> OutputSchema:
+    """The ``tool_call`` chunk the harness's observation rail writes when a tool starts."""
+    return OutputSchema(type="tool_call", index=0, payload={"tool_call_id": call_id, "tool_name": "get_weather"})
+
+
 async def _consume(frames: list[OutputSchema], *, observed: bool, clock: Optional[_Clock] = None):
     """Feed frames to one turn's ``_consume_chunk``; return the emitted ``(payload, item_id)`` pairs and state."""
     harness = DeepAgentHarness(lambda _context: None)
@@ -332,6 +337,34 @@ async def test_a_restart_closes_what_is_left_open_and_restates_each_changed_bloc
         (OutputOperation.SNAPSHOT, OutputChannel.REASONING, ""),
         (OutputOperation.SNAPSHOT, OutputChannel.ANSWER, "Earlier reply."),
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.level1
+async def test_a_model_item_never_takes_an_id_a_tool_item_of_the_turn_uses():
+    # Tool items use the call id. A message item reuses an earlier tool's id, and a provider names
+    # a call's item after its own call id, which the call's tool item takes later.
+    frames = [
+        _tool_call("call_0"),
+        _update(Kind.ITEM_STARTED, **_message("call_0")),
+        _update(Kind.ITEM_DONE, **_message("call_0"), status="completed"),
+        _update(Kind.ITEM_STARTED, **_call("call_1")),
+        _update(Kind.ITEM_DONE, **_call("call_1"), status="completed"),
+        _tool_call("call_1"),
+    ]
+
+    emitted, _state, _harness, _turn = await _consume(frames, observed=True)
+
+    items = _items(emitted)
+    assert [(kind, item_type, item_id) for kind, item_type, item_id, _data in items] == [
+        ("started", "tool", "call_0"),
+        ("started", "message", "call_0#2"),
+        ("completed", "message", "call_0#2"),
+        ("started", "function_call", "call_1#2"),
+        ("completed", "function_call", "call_1#2"),
+        ("started", "tool", "call_1"),
+    ]
+    assert items[1][3]["provider_item_id"] == "call_0" and items[3][3]["provider_item_id"] == "call_1"
 
 
 @pytest.mark.asyncio
