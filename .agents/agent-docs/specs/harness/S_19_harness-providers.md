@@ -57,7 +57,8 @@ author_email: chengshuo5@huawei.com
    provider-private 构造参数是 `ClaudeCodeHarness(transport_factory)`（宿主提供 SDK transport）。
    模型请求观测由 provider 内部完成（Claude 请求日志 / Codex rollout trace），以
    `ModelRequestEvent` 交付，见 [[F_112_harness-protocol-trajectory-observation]]。
-   宿主声明 `MODEL_STREAM_OBSERVATION` 时，`native` / `native_v2` 把模型流更新映射为 item 事件，每个
+   宿主声明 `MODEL_STREAM_OBSERVATION` 时，`native` / `native_v2` 把模型流更新（仅 Responses 模式的模型
+   产生；Chat Completions 等其他 API 没有）映射为 item 事件，每个
    打开的 item 都会关闭；`llm_stream_restart`（语义见 S_04 不变量 17）对所有宿主仍是同一个 ProviderEvent，
    部分回答由 `AnswerStart` 从 Turn 结果中丢弃；harness 不设置 `interrupt_stream_on_steer`。细节见
    `harness_providers/AGENTS.md` 不变量 13。

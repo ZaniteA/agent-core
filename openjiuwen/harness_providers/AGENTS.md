@@ -262,7 +262,9 @@ provider packages `.agents/agent-docs/features/harness/F_07_third-party-harness-
     switch on the agent's `stream_model_events` (`native_v2` after
     `agent.start`, which may rebuild the inner ReAct agent) and
     `native/model_stream.py` turns each `llm_stream_event` frame back into a
-    `ModelStreamEvent` and then into item events. Function-call arguments go
+    `ModelStreamEvent` and then into item events. Only a model in Responses
+    mode writes these frames: with Chat Completions or another API the host
+    gets no model items, and no warning. Function-call arguments go
     out as `UPDATED {"arguments_delta"}` once a batch holds 1 KB or its first
     delta is 200 ms old; the item's `COMPLETED` carries the whole arguments,
     `call_id` and `name`. Every opened item is completed: by its own done

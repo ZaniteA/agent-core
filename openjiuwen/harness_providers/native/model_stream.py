@@ -9,7 +9,9 @@ The native harnesses use it when the host declares
 ``ItemLifecycleEvent`` sequence with the item's type: ``STARTED``, then for a
 function call ``UPDATED`` events carrying its arguments in batches, then exactly
 one ``COMPLETED`` whose ``data["status"]`` says how it ended. Text and reasoning
-keep flowing as ``OutputEvent`` deltas, so they are not repeated here.
+keep flowing as ``OutputEvent`` deltas, so they are not repeated here. Only a
+model in Responses mode streams typed updates; with Chat Completions or another
+API there are none, so a host gets no model items.
 """
 
 from __future__ import annotations
