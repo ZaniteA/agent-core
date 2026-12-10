@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import asyncio
+import copy
+import pickle
 import sys
 import threading
 from typing import Any
@@ -611,17 +613,18 @@ def _copies_as_text(params: dict[str, Any], refused: Any) -> Any:
     return ({**params, "copies": kept}, replaced) if replaced else None
 
 
+async def _refuse_sealed_copies(**params: Any) -> str:
+    if params["copies"]:
+        raise _SealedCopyRefusal()
+    return "ok"
+
+
 def test_threads_sharing_a_client_send_its_remembered_copies_as_text_at_once():
     """Threads may share a client, each with its own event loop: one reads the memory while another writes it."""
     fallback = RequestParameterFallback("OpenAI", "OpenAI Responses", readable_reasoning=_copies_as_text)
     copies = [f"rs_{number}" for number in range(64)]
 
-    async def refuse_sealed_copies(**params: Any) -> str:
-        if params["copies"]:
-            raise _SealedCopyRefusal()
-        return "ok"
-
-    asyncio.run(fallback.call(refuse_sealed_copies, {"model": _MODEL, "copies": copies}, is_stream=False))
+    asyncio.run(fallback.call(_refuse_sealed_copies, {"model": _MODEL, "copies": copies}, is_stream=False))
     errors: list[BaseException] = []
 
     def send(own: list[str]) -> None:
@@ -642,6 +645,38 @@ def test_threads_sharing_a_client_send_its_remembered_copies_as_text_at_once():
     finally:
         sys.setswitchinterval(interval)
     assert errors == []
+
+
+@pytest.mark.parametrize("client", [
+    pytest.param({"client_provider": "OpenAI", "api_base": "https://api.openai.com/v1"}, id="openai_chat"),
+    pytest.param({"client_provider": "OpenAI", "api_base": "https://api.openai.com/v1", "api_mode": "responses"},
+                 id="openai_responses"),
+    pytest.param({"client_provider": "Anthropic", "api_base": "https://api.anthropic.com"}, id="anthropic"),
+])
+def test_a_model_whose_client_remembers_refusals_can_be_deep_copied(client):
+    """The prompt-tune tools deep-copy an agent's model calls, so the memory's lock must not stop a copy."""
+    model = Model(ModelClientConfig(api_key="mock-api-key", verify_ssl=False, **client),
+                  ModelRequestConfig(model=_MODEL))
+
+    copied = copy.deepcopy(model)
+
+    assert copied is not model
+    assert copied.model_client_config == model.model_client_config
+
+
+@pytest.mark.parametrize("copy_fallback", [pytest.param(copy.deepcopy, id="deep_copy"),
+                                           pytest.param(lambda kept: pickle.loads(pickle.dumps(kept)), id="pickle")])
+def test_a_copied_request_fallback_keeps_a_memory_of_its_own(copy_fallback):
+    """A copy starts with what the original remembered; what either learns later stays its own."""
+    fallback = RequestParameterFallback("OpenAI", "OpenAI Responses", readable_reasoning=_copies_as_text)
+    asyncio.run(fallback.call(_refuse_sealed_copies, {"model": _MODEL, "copies": ["rs_1"]}, is_stream=False))
+
+    copied = copy_fallback(fallback)
+    asyncio.run(copied.call(_refuse_sealed_copies, {"model": _MODEL, "copies": ["rs_2"]}, is_stream=False))
+
+    both = {"model": _MODEL, "copies": ["rs_1", "rs_2"]}
+    assert copied.apply_cached(both)["copies"] == []
+    assert fallback.apply_cached(both)["copies"] == ["rs_2"]
 
 
 @pytest.mark.asyncio
