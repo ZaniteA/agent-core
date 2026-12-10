@@ -163,9 +163,10 @@ provider packages `.agents/agent-docs/features/harness/F_07_third-party-harness-
    an `interrupt_id`, and matches `update(tool_call_id)` answers to them.
 7. **The IO adapter is the only DeepAgent-facing projection.** `HarnessIOAdapter`
    emits `llm_output` / `llm_reasoning` / `tool_call` / `tool_result` /
-   `__interaction__` chunks and resolves `InteractiveInput` against pending
-   interactions; `agent_teams.external.member_runtime` composes it instead of
-   projecting events itself. A `tool_result` chunk keeps the structured `result`
+   `llm_stream_restart` / `__interaction__` chunks and resolves
+   `InteractiveInput` against pending interactions;
+   `agent_teams.external.member_runtime` composes it instead of projecting
+   events itself. A `tool_result` chunk keeps the structured `result`
    and adds `rendered_result` (the text the model read) as a separate field when
    the provider supplies it; DeepAgent's `_ObservationRail` carries it through
    `ItemLifecycleEvent.data` and the tool-result `ContentBlock.data`.
