@@ -383,8 +383,8 @@ class ReActAgentConfig(BaseModel):
         default=False,
         description=(
             "Stop a streaming model answer as soon as a user instruction (steer) arrives, so the turn "
-            "takes it at once instead of after the answer. Instructions a rail holds back for later model "
-            "calls don't stop it."
+            "takes it at once instead of after the answer. Instructions a rail leaves in the queue for later "
+            "model calls don't stop it."
         ),
     )
 
