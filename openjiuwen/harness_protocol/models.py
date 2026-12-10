@@ -117,7 +117,9 @@ class HostCapability(str, Enum):
     # their vendor-side observation channels only when it is declared.
     MODEL_REQUEST_OBSERVATION = "model_request_observation"
     # The host consumes live model stream updates: an item event sequence per
-    # output item the model writes. Without it a host sees no such items.
+    # output item the model writes. Only a model in Responses mode streams such
+    # updates; with Chat Completions or another API, as without the capability,
+    # a host sees no such items.
     MODEL_STREAM_OBSERVATION = "model_stream_observation"
 
 

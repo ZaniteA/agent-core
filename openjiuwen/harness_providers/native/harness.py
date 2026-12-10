@@ -229,7 +229,8 @@ class DeepAgentHarness(SerializedTurnHarness):
 
     When the host declares ``MODEL_STREAM_OBSERVATION`` the agent's
     ``stream_model_events`` is switched on and each output item the model
-    writes becomes an item event sequence (see ``model_stream``); every item
+    writes becomes an item event sequence (see ``model_stream``; only a model in
+    Responses mode streams such updates, other APIs give none); every item
     started is completed, by its own end, the stream's closing update, a
     restart or the end of the turn. A restarted model answer (the agent's
     ``llm_stream_restart`` frame, sent whatever the host declared) reaches every
