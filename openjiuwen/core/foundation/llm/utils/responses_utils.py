@@ -405,8 +405,8 @@ class ResponsesStreamParser:
         # Item ids of the messages, reasoning items and tool calls the stream delivered, and whether one had none.
         self._streamed_item_ids: set[str] = set()
         self._unnamed_item_streamed = False
-        # Item ids of the messages the stream sent text for as deltas; "" for a delta without one.
-        self._text_item_ids: set[str] = set()
+        # How the text deltas named their items (see _item_keys): by item id and by output index, or "" for neither.
+        self._text_item_keys: set[str] = set()
         # Call ids of the tool calls in the reply so far: streamed, or read from the closing event's list.
         self._delivered_call_ids: set[str] = set()
         # Response item id -> (tool call id, arguments emitted so far).
@@ -490,7 +490,7 @@ class ResponsesStreamParser:
         if not delta:
             return None
         self._note_streamed_item(event.get("item_id"))
-        self._text_item_ids.add(str(event.get("item_id") or "").strip())
+        self._text_item_keys.update(_item_keys(event.get("item_id"), event.get("output_index")))
         self._streamed_text.pieces_for(event).append(delta)
         return AssistantMessageChunk(content=delta, finish_reason="null")
 
@@ -574,9 +574,6 @@ class ResponsesStreamParser:
         if item_type == "message":
             full = "".join(_message_content_text(item))
             streamed = self._streamed_text.pop(event, item, full)
-            if streamed:
-                # Found by its output index, the deltas' text belongs to this item whatever id they named.
-                self._text_item_ids.add(str(item.get("id") or "").strip())
             rest = _unstreamed_rest(streamed, full, item=item)
             return AssistantMessageChunk(content=rest, finish_reason="null") if rest else None
         if item_type == "reasoning":
@@ -623,11 +620,13 @@ class ResponsesStreamParser:
             has_tool_calls=self._has_function_call,
         )
         usage = closing.usage_metadata
+        # (output index, item): a closing list's place is the item's output index.
+        output = list(enumerate(final_output)) if final_output is not None else self._closed_output_in_order()
         saved = saved_reply_items(
-            final_output if final_output is not None else self._closed_output_items(),
+            [item for _, item in output],
             origin=self._origin,
             reasoning_tokens=usage.reasoning_tokens if usage is not None else 0,
-            text_item_ids=self._text_item_ids,
+            text_streamed={place for place, (index, item) in enumerate(output) if self._got_text_deltas(index, item)},
         )
         update: dict[str, Any] = {"metadata": {RESPONSES_ITEMS_KEY: saved}}
         if undelivered:
@@ -681,12 +680,17 @@ class ResponsesStreamParser:
         if call_id:
             self._delivered_call_ids.add(call_id)
 
-    def _closed_output_items(self) -> list[dict[str, Any]]:
-        """The items done events closed, in output order when every event gave its output index."""
+    def _closed_output_in_order(self) -> list[tuple[Any, dict[str, Any]]]:
+        """The (output index, item) pairs done events closed, in output order when every event gave its index."""
         closed = self._closed_output
         if all(isinstance(index, int) and not isinstance(index, bool) for index, _ in closed):
             closed = sorted(closed, key=lambda pair: pair[0])
-        return [item for _, item in closed]
+        return list(closed)
+
+    def _got_text_deltas(self, output_index: Any, item: Any) -> bool:
+        """Whether text deltas named this output item, by its item id or its output index, or named no item."""
+        keys = _item_keys(item.get("id"), output_index) if isinstance(item, dict) else []
+        return any(key in self._text_item_keys for key in [*keys, ""])
 
     def _done_function_call_chunk(self, item: dict[str, Any]) -> AssistantMessageChunk:
         item_id = str(item.get("id") or "").strip()
