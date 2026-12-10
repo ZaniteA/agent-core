@@ -539,6 +539,39 @@ async def test_a_refused_sealed_copy_goes_as_text_up_front_from_then_on(fake_mod
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("client", _BOTH_CLIENTS)
+@pytest.mark.parametrize("refusal", ["names_the_copy", "names_none"])
+async def test_only_the_copy_a_refusal_names_is_remembered(fake_model_server, refusal, client):
+    """The ChatGPT login's refusal names the copy; the account's own copies sent with it then still go whole."""
+    fake_model_server.add_reply(reasoning="Paris first.", sealed_reasoning="sealed-own-1",
+                                tool_calls=[FakeToolCall("get_weather", {"city": "Paris"}, call_id="call_1")])
+    if refusal == "names_the_copy":
+        fake_model_server.refuse_foreign_sealed_copies = True
+    else:
+        fake_model_server.add_error(400, "Encrypted content could not be decrypted or parsed.")
+    fake_model_server.add_reply(reasoning="Now Tokyo.", sealed_reasoning="sealed-own-3",
+                                tool_calls=[FakeToolCall("get_weather", {"city": "Tokyo"}, call_id="call_3")])
+    fake_model_server.add_reply(text="Sunny everywhere.")
+    model = Model(_config(client), ModelRequestConfig(model=_MODEL))
+    messages = [UserMessage(content="Weather?")]
+    await _tool_loop(model, messages, rounds=1)
+    # A reply saved under another account joins the history.
+    elsewhere = _sealed("Rome next.", "sealed-elsewhere", item_id="rs_elsewhere")
+    messages += [_reply(elsewhere, _call("call_2"), origin=request_origin(_config(client), model=_MODEL),
+                        call_ids=("call_2",)),
+                 ToolMessage(content="Sunny.", tool_call_id="call_2")]
+
+    reply = await _tool_loop(model, messages, rounds=2)
+
+    assert reply.content == "Sunny everywhere."
+    paris, rome = "[Earlier reasoning]\nParis first.", "[Earlier reasoning]\nRome next."
+    own = "sealed-own-1" if refusal == "names_the_copy" else paris
+    assert [_sent_reasoning(request) for request in fake_model_server.requests] == [
+        [], ["sealed-own-1", "sealed-elsewhere"], [paris, rome], [own, rome, "sealed-own-3"],
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client", _BOTH_CLIENTS)
 async def test_after_a_refused_summary_and_sealed_copy_the_copies_written_since_go_whole(fake_model_server, client):
     """Without summaries a copy sent as text is left out; the copies written since must not be."""
     fake_model_server.refuse_foreign_sealed_copies = True
