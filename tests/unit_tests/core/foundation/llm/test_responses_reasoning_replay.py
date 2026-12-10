@@ -392,6 +392,8 @@ _SOURCES = "web_search_call.action.sources"
     # The caller's own include list joins the ask, unless the caller turned the sealed copy off.
     pytest.param(_OPENROUTER, f"openai/{_MODEL}", _HIGH, {"include": [_SOURCES]}, {"effort": "high", "summary": "auto"},
                  [_SOURCES, *_INCLUDE], id="caller_include_list_joins_the_ask"),
+    pytest.param(_OPENAI, _MODEL, _HIGH, {"include": (_SOURCES,)}, {"effort": "high", "summary": "auto",
+                 "context": "all_turns"}, [_SOURCES, *_INCLUDE], id="caller_include_tuple_joins_the_ask_as_a_list"),
     pytest.param(_OPENAI, _MODEL, _HIGH, {"include": [_SOURCES], "include_reasoning_encrypted_content": False},
                  {"effort": "high", "summary": "auto", "context": "all_turns"}, [_SOURCES],
                  id="caller_include_list_with_the_sealed_copy_off"),

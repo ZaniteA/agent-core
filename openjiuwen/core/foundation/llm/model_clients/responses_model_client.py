@@ -403,10 +403,10 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         if (
             include_reasoning
             and plan.options.reasoning_replay != "off"
-            and isinstance(caller_include, list)
+            and isinstance(caller_include, (list, tuple))
             and _SEALED_COPY_INCLUDE not in caller_include
         ):
-            # The caller's own include list would replace the ask for the sealed copy; it joins it instead.
+            # The caller's own include list (or tuple) would replace the ask for the sealed copy; it joins it instead.
             resolved_extra_body["include"] = [*caller_include, _SEALED_COPY_INCLUDE]
 
         body = build_request_body(
