@@ -58,9 +58,11 @@ class ModelStreamItems:
     """Item events for one turn's model stream updates.
 
     Envelope item ids are the provider's item ids, made unique within the turn: an
-    id seen before in the turn (a retried answer may reuse it) gets a ``#n`` suffix,
-    and an item without an id gets ``model-item:n``. ``data["provider_item_id"]``
-    then keeps the provider's id.
+    id another item of the turn already uses gets a ``#n`` suffix, and an item
+    without an id gets ``model-item:n``. ``data["provider_item_id"]`` then keeps the
+    provider's id. Taken ids include those of earlier model items (a retried answer
+    may reuse one), each tool item's id (its call id, see ``reserve``) and the call
+    id of a model call, which its tool item will use.
     """
 
     def __init__(self, *, clock: Callable[[], float] = time.monotonic) -> None:
@@ -101,8 +103,14 @@ class ModelStreamItems:
         self._response_id = None
         return events
 
+    def reserve(self, item_id: str) -> None:
+        """Mark an envelope id another item of the turn uses, so no model item takes it."""
+        self._used_ids.add(item_id)
+
     def _start(self, event: ModelStreamEvent) -> ItemEvent:
         item_type = event.item_type or "unknown"
+        if event.call_id:
+            self.reserve(event.call_id)
         item = _OpenItem(
             item_id=self._unique_id(event.item_id),
             provider_item_id=event.item_id,
