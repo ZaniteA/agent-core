@@ -295,11 +295,7 @@ class openjiuwen.core.foundation.llm.model_clients.responses_model_client.Respon
 
 类型不是 `function` 的工具（`web_search`、`mcp`、`namespace` 等）按原样发出，函数工具保留 `defer_loading` 等额外键。哪些工具类型可用取决于 provider：DeepSeek、Qwen、vLLM 与 SGLang 等会忽略不支持的工具类型，且不报错。
 
-在 OpenAI 自己的 API 主机、ChatGPT 登录与 Kimi 上，任务中途新增的函数工具以 `additional_tools` 输入项声明，而不加入顶层 `tools` 列表，
-因此提示已缓存的开头保持不变。每次回复的 `responses_items` 会记录其请求如何发送工具（`tool_layout`）；
-有工具被移除或定义变化、新增了其他类型的工具（如 `web_search`），或历史与记录不再相符时，完整列表重新放在顶层发送。其他 provider 始终在顶层收到完整列表。
-模型拒绝该输入项时，请求会把这些工具放入顶层列表再发送一次，此后客户端对该模型记住这一点。
-设置 `extensions.responses.announce_tools: "off"` 可关闭此行为。
+在 OpenAI 自己的 API 主机、ChatGPT 登录与 Kimi 上，任务中途新增的函数工具以 `additional_tools` 输入项声明，而不加入顶层 `tools` 列表，因此提示已缓存的开头保持不变。每次回复的 `responses_items` 会记录其请求如何发送工具（`tool_layout`）；有工具被移除或定义变化、新增了其他类型的工具（如 `web_search`），或历史与记录不再相符时，完整列表重新放在顶层发送。其他 provider 始终在顶层收到完整列表。模型拒绝该输入项时，请求会把这些工具放入顶层列表再发送一次，此后客户端对该模型记住这一点。设置 `extensions.responses.announce_tools: "off"` 可关闭此行为。
 
 **参数**：
 

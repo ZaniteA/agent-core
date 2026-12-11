@@ -291,13 +291,7 @@ Settings written for Chat Completions are handled before the request goes out (`
 
 Tools of a type other than `function` (`web_search`, `mcp`, `namespace`, ...) go out unchanged, and function tools keep extra keys such as `defer_loading`. Which tool types work depends on the provider: some, such as DeepSeek, Qwen, vLLM and SGLang, ignore a tool type they don't support with no error.
 
-With OpenAI's own API hosts, the ChatGPT login and Kimi, a function tool added mid-task is announced with an
-`additional_tools` input item instead of joining the top-level `tools` list, so the cached start of the prompt stays the
-same. Each reply's `responses_items` notes how its request sent its tools (`tool_layout`); when a tool is removed or
-changed, a tool of another type (such as `web_search`) is added, or the history no longer matches the notes, the whole
-list goes at the top again. Other providers always get the whole list. If a model refuses the item, the request is sent
-once more with those tools in the top-level list, and the client remembers that for the model.
-`extensions.responses.announce_tools: "off"` turns this off.
+With OpenAI's own API hosts, the ChatGPT login and Kimi, a function tool added mid-task is announced with an `additional_tools` input item instead of joining the top-level `tools` list, so the cached start of the prompt stays the same. Each reply's `responses_items` notes how its request sent its tools (`tool_layout`); when a tool is removed or changed, a tool of another type (such as `web_search`) is added, or the history no longer matches the notes, the whole list goes at the top again. Other providers always get the whole list. If a model refuses the item, the request is sent once more with those tools in the top-level list, and the client remembers that for the model. `extensions.responses.announce_tools: "off"` turns this off.
 
 **Parameters**:
 
