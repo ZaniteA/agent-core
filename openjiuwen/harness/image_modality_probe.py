@@ -161,8 +161,11 @@ def probe_cache_key(llm) -> Optional[tuple[str, str, str]]:
     """Return the (api_base, model_name, api_mode) cache key for *llm*, if resolvable.
 
     The protocol is part of the key: an endpoint may take images in Chat mode and not in
-    Responses mode, or the other way round. ``api_mode`` is ``"chat"`` when the config leaves
-    it unset or names Chat Completions.
+    Responses mode, or the other way round. The third value is the config's ``api_mode``, with
+    ``"chat"`` standing for one left unset or naming Chat Completions. It is the setting, not
+    always the protocol sent: a client that ignores ``api_mode`` (the ChatGPT login, which always
+    sends Responses requests, or Anthropic) is keyed ``"chat"`` when it is unset, and its own
+    ``api_base`` keeps its answer apart.
     """
     client_config = getattr(llm, "model_client_config", None)
     model_config = getattr(llm, "model_config", None)
