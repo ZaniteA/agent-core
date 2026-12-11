@@ -54,6 +54,7 @@ from openjiuwen.harness_protocol import (
     OutputChannel,
     OutputEvent,
     OutputOperation,
+    ProviderEvent,
     ProviderInteractionRequest,
     ProviderInteractionResponse,
     SendReceipt,
@@ -76,6 +77,9 @@ EventObserver = Callable[[HarnessEvent], Awaitable[None]]
 ProviderInteractionHandler = Callable[[ProviderInteractionRequest], Awaitable[ProviderInteractionResponse]]
 INTERACTIVE_INPUT_KIND = "interactive_input"
 TURN_LIFECYCLE = "turn_lifecycle"
+# A provider event of this type (the native harnesses send it) means the model answer streaming
+# restarts; it is passed on as the frame DeepAgent writes for it, so the partial answer is dropped.
+STREAM_RESTART = "llm_stream_restart"
 _END: Any = object()
 
 
@@ -469,6 +473,8 @@ class HarnessIOAdapter:
                     chunk = self._project_output(payload)
                 elif isinstance(payload, ItemLifecycleEvent):
                     chunk = self._project_item(envelope.item_id, payload)
+                elif isinstance(payload, ProviderEvent) and payload.event_type == STREAM_RESTART:
+                    chunk = self._project_stream_restart(payload)
                 elif isinstance(payload, TurnLifecycleEvent) and self._emit_turn_lifecycle:
                     chunk = self._project_turn_lifecycle(envelope.turn_id, payload)
                 elif isinstance(payload, TurnLifecycleEvent) and self._emit_turn_failure:
@@ -582,6 +588,15 @@ class HarnessIOAdapter:
             )
         return None
 
+    def _project_stream_restart(self, event: ProviderEvent) -> OutputSchema:
+        """Pass a restarted model answer on as DeepAgent's ``llm_stream_restart`` frame."""
+        payload = json_value_to_builtin(event.payload)
+        return OutputSchema(
+            type=STREAM_RESTART,
+            index=self._next_output_index(),
+            payload=payload if isinstance(payload, dict) else {},
+        )
+
     def _interaction_chunk(self, request: HarnessInteractionRequest) -> OutputSchema:
         if isinstance(request, UserInputRequest):
             value: dict[str, Any] = {
@@ -692,6 +707,7 @@ __all__ = [
     "HarnessIOAdapter",
     "INTERACTIVE_INPUT_KIND",
     "ProviderInteractionHandler",
+    "STREAM_RESTART",
     "TURN_LIFECYCLE",
     "to_harness_input",
 ]
