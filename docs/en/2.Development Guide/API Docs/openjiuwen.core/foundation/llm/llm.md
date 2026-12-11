@@ -293,6 +293,8 @@ Tools of a type other than `function` (`web_search`, `mcp`, `namespace`, ...) go
 
 With OpenAI's own API hosts, the ChatGPT login and Kimi, a function tool added mid-task is announced in an `additional_tools` input item instead of the top-level `tools` list, so the cached start of the prompt stays the same. Each reply's `responses_items` notes how its tools were sent (`tool_layout`); when the tools or the history no longer match the notes, the whole list goes at the top again, as for other providers. A refused item is retried like the refused parameters above, with those tools in the top-level list. `extensions.responses.announce_tools: "off"` turns this off.
 
+On DeepSeek's deepseek-flash, a tool passed as a `ToolSearchInfo` (a `ToolInfo` for a tool that searches for other tools) is declared as DeepSeek's client-run `tool_search`, and the model's `tool_search_call` comes back as an ordinary call of that tool. On later requests the call goes back as a `tool_search_call` item, and its result as a `tool_search_output` item holding the tools listed in the result message's `metadata["loaded_tools"]` (each with `name`, `description` and `parameters`). Those tools can be called from that point on and stay out of the top-level `tools` list, so the cached start of the prompt stays the same. `extensions.responses.tool_search: "off"` turns this off for the model; a refused request is not retried. Elsewhere a `ToolSearchInfo` goes as an ordinary function tool.
+
 **Parameters**:
 
 * **model_config** (ModelRequestConfig): Model request parameters.
