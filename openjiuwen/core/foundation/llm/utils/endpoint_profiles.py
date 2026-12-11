@@ -49,6 +49,10 @@ class ResponsesEndpointRules(BaseModel):
             Servers that read ``input`` with OpenAI's types (vLLM, SGLang) require one.
         model_variants: A model name may end in a variant (OpenRouter's ``:free``, ``:nitro``, ...),
             which is left out when the model that answered is compared with the one requested.
+        announces_tools: A function tool added mid-task is announced with an ``additional_tools`` input
+            item where it first appeared, so the top-level tool list and the cached start of the request
+            stay the same. Only where the provider documents the item: DeepSeek drops unknown items
+            silently, and vLLM moves the tools into the top-level list.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -59,12 +63,14 @@ class ResponsesEndpointRules(BaseModel):
     all_turns_models: tuple[str, ...] = ()
     reasoning_item_ids: bool = False
     model_variants: bool = False
+    announces_tools: bool = False
 
 
 DEFAULT_RESPONSES_RULES = ResponsesEndpointRules()
-# The ChatGPT-login backend has no endpoint profile of its own.
+# The ChatGPT-login backend has no endpoint profile of its own. OpenAI's own Codex client
+# announces tools to it with ``additional_tools`` items.
 CHATGPT_RESPONSES_RULES = ResponsesEndpointRules(
-    name="chatgpt", reasoning_replay="sealed", request_reasoning_items=True
+    name="chatgpt", reasoning_replay="sealed", request_reasoning_items=True, announces_tools=True
 )
 
 
@@ -108,6 +114,7 @@ ENDPOINT_PROFILES: dict[str, EndpointProfile] = {
             request_reasoning_items=True,
             # GPT-5.6 models default to "all_turns"; GPT-6.1 Sol supports it too.
             all_turns_models=("gpt-5.6", "gpt-6.1-sol"),
+            announces_tools=True,
         ),
     ),
     "openai_compatible": EndpointProfile(name="openai_compatible"),
@@ -127,7 +134,8 @@ ENDPOINT_PROFILES: dict[str, EndpointProfile] = {
         responses_rules=ResponsesEndpointRules(name="dashscope", reasoning_replay="sealed_or_text"),
     ),
     "moonshot": EndpointProfile(
-        name="moonshot", responses_rules=ResponsesEndpointRules(name="moonshot", reasoning_replay="text")
+        name="moonshot",
+        responses_rules=ResponsesEndpointRules(name="moonshot", reasoning_replay="text", announces_tools=True),
     ),
     "minimax": EndpointProfile(name="minimax"),
     "modelarts": EndpointProfile(name="modelarts"),
