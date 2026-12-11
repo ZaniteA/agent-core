@@ -5,8 +5,10 @@
 Two ways in: the model finds a hidden tool with ``tool_search`` and, in direct
 mode, calls it by its own name; or code adds a tool to the running task with
 ``ProgressiveToolRail.activate_tools``. The model is in Responses mode on
-OpenAI's own host, where a tool added mid-task is announced in place, so each
-request still starts with the whole request before it.
+OpenAI's own host, where a tool added mid-task is announced in place, or on
+DeepSeek's deepseek-flash, where a found tool loads through DeepSeek's
+client-run tool search. Either way each request still starts with the whole
+request before it.
 """
 
 from __future__ import annotations
@@ -28,6 +30,8 @@ from tests.unit_tests.fixtures.fake_llm_servers import (  # noqa: F401  (fake_mo
 
 _PRICE_PARAMS = {"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]}
 _LOOKUP_PARAMS = {"type": "object", "properties": {"company": {"type": "string"}}, "required": ["company"]}
+_OPENAI = {"client_provider": "OpenAI", "api_base": "https://api.openai.com/v1"}
+_DEEPSEEK = {"client_provider": "DeepSeek", "api_base": "https://api.deepseek.com"}
 
 
 @pytest_asyncio.fixture
@@ -70,13 +74,10 @@ class _LookupTool(Tool):
         yield await self.invoke(inputs, **kwargs)
 
 
-def _agent(agent_id: str, tools: list[Tool], **config: Any):
+def _agent(agent_id: str, tools: list[Tool], *, client=_OPENAI, model_name="gpt-test", **config: Any):
     model = Model(
-        ModelClientConfig(
-            client_provider="OpenAI", api_key="mock-api-key", api_base="https://api.openai.com/v1",
-            verify_ssl=False, api_mode="responses",
-        ),
-        ModelRequestConfig(model="gpt-test"),
+        ModelClientConfig(**client, api_key="mock-api-key", verify_ssl=False, api_mode="responses"),
+        ModelRequestConfig(model=model_name),
     )
     return create_deep_agent(
         model=model,
@@ -93,7 +94,7 @@ def _agent(agent_id: str, tools: list[Tool], **config: Any):
 
 
 def _tool_names(body: dict[str, Any]) -> list[str]:
-    return [tool["name"] for tool in body["tools"]]
+    return [tool.get("name", tool["type"]) for tool in body["tools"]]
 
 
 def _announced(body: dict[str, Any]) -> list[str]:
@@ -125,6 +126,35 @@ async def test_found_tool_is_called_by_its_own_name_in_direct_mode(fake_model_se
     assert second["input"][:len(first["input"])] == first["input"]
     assert third["input"][:len(second["input"])] == second["input"]
     assert (_announced(first), _announced(second), _announced(third)) == ([], ["get_price"], ["get_price"])
+
+
+@pytest.mark.asyncio
+async def test_found_tool_loads_in_place_through_deepseeks_tool_search(fake_model_server, runner):
+    price_tool = _PriceTool("get_price_deepseek")
+    agent = _agent(
+        "deepseek_agent", [price_tool], client=_DEEPSEEK, model_name="deepseek-flash",
+        progressive_tool_discovered_exposure="auto",
+    )
+    fake_model_server.add_reply(
+        tool_calls=[FakeToolCall(name="", arguments={"query": "stock price"}, tool_search=True)]
+    )
+    fake_model_server.add_reply(
+        tool_calls=[FakeToolCall(name="get_price", arguments={"code": "ACME"}, call_id="call_2")]
+    )
+    fake_model_server.add_reply(text="ACME trades at 12.5.")
+
+    result = await agent.invoke({"query": "What does ACME trade at?", "conversation_id": "deepseek_task"})
+
+    first, second, third = [request.body for request in fake_model_server.requests]
+    loading = [item for item in second["input"] if item.get("type") == "tool_search_output"]
+    assert result["output"] == "ACME trades at 12.5."
+    assert price_tool.codes == ["ACME"]
+    assert "tool_search" in _tool_names(first) and "get_price" not in _tool_names(first)
+    assert second["tools"] == third["tools"] == first["tools"]
+    assert second["input"][:len(first["input"])] == first["input"]
+    assert third["input"][:len(second["input"])] == second["input"]
+    assert [[tool["name"] for tool in item["tools"]] for item in loading] == [["get_price"]]
+    assert (_announced(first), _announced(second), _announced(third)) == ([], [], [])
 
 
 @pytest.mark.asyncio
