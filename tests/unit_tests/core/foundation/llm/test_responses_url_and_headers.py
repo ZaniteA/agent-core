@@ -221,22 +221,32 @@ def test_build_headers_still_rejects_an_empty_token():
 
 
 @pytest.mark.parametrize(
-    ("provider", "api_base", "responses_base"),
+    ("provider", "api_base", "advice"),
     [
-        ("OpenAI", "https://open.bigmodel.cn/api/paas/v4", "https://open.bigmodel.cn/api/v1"),
-        ("Zhipu", "https://open.bigmodel.cn/api/paas/v4/chat/completions", "https://open.bigmodel.cn/api/v1"),
-        ("OpenAI", "https://api.z.ai/api/paas/v4/", "https://api.z.ai/api/v1"),
-        ("OpenAI", "https://api.z.ai/api/coding/paas/v4", "https://api.z.ai/api/v1"),
+        ("OpenAI", "https://open.bigmodel.cn/api/paas/v4", "Use 'https://open.bigmodel.cn/api/v1' as api_base"),
+        (
+            "Zhipu",
+            "https://open.bigmodel.cn/api/paas/v4/chat/completions",
+            "Use 'https://open.bigmodel.cn/api/v1' as api_base",
+        ),
+        ("OpenAI", "https://api.z.ai/api/paas/v4/", "Use 'https://api.z.ai/api/v1' as api_base"),
+        # Coding plan accounts may be held to Chat Completions, so that advice comes first.
+        (
+            "OpenAI",
+            "https://api.z.ai/api/coding/paas/v4",
+            "Leave api_mode unset to use Chat Completions: coding plan accounts may not be able to use GLM's "
+            "Responses API at 'https://api.z.ai/api/v1'.",
+        ),
     ],
 )
-def test_glm_chat_base_is_refused_in_responses_mode(provider, api_base, responses_base):
+def test_glm_chat_base_is_refused_in_responses_mode(provider, api_base, advice):
     """GLM serves Responses under ``/api/v1``, not under its Chat base: say so when the model is built."""
     config = ModelClientConfig(client_provider=provider, api_key="sk-test", api_base=api_base, api_mode="responses")
 
     with pytest.raises(BaseError, match="GLM's Chat Completions address") as error:
         Model(config, ModelRequestConfig(model="glm-5.3"))
 
-    assert f"Use '{responses_base}' as api_base" in str(error.value)
+    assert advice in str(error.value)
 
 
 @pytest.mark.parametrize(
