@@ -294,6 +294,27 @@ async def test_refused_announcement_is_sent_again_with_the_tools_at_the_top(fake
 
 
 @pytest.mark.asyncio
+async def test_a_refusal_is_remembered_only_once_the_retry_works(fake_model_server):
+    """When the request with the tools at the top fails too, the model's next request announces again."""
+    fake_model_server.add_error(
+        400, _invalid_value("additional_tools", "function_call", "message"), param="input[2]", code="invalid_value"
+    )
+    fake_model_server.add_error(400, "The input is longer than this model's context window.")
+    model = Model(_CONFIG.model_copy(update={"verify_ssl": False}), ModelRequestConfig(model=_MODEL))
+    history = _one_round_history()
+
+    with pytest.raises(BaseError):
+        await model.invoke(history, tools=[LOOKUP, PRICE])
+    await model.invoke(history, tools=[LOOKUP, PRICE])
+
+    assert [_announced(request.body) for request in fake_model_server.requests] == [
+        [(2, ["get_price"])],  # refused
+        [],  # sent again with the tools at the top, and failed
+        [(2, ["get_price"])],  # this model's next request
+    ]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("status", "error"), [
     # Seen live: the ChatGPT login lists additional_tools among the types it takes when it refuses another one.
     pytest.param(400, {"message": _invalid_value("additional_toolz", "additional_tools", "message"),
