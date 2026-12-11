@@ -6,8 +6,9 @@ from __future__ import annotations
 
 import inspect
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set
 
 from pydantic import BaseModel
 
@@ -115,7 +116,7 @@ def _takes_found_tools_in_place(agent: Any) -> bool:
     return plan.announces_tools or plan.loads_searched_tools
 
 
-def _session_id_of(session: Any) -> Optional[str]:
+def _session_id_of(session: Any) -> str | None:
     """The session's id, or None when it has none."""
     get_session_id = getattr(session, "get_session_id", None)
     session_id = get_session_id() if callable(get_session_id) else getattr(session, "session_id", None)
@@ -166,7 +167,7 @@ class ProgressiveToolRail(DeepAgentRail):
         # Tools activate_tools registered for some sessions only: name -> (the card
         # it registered, the ids of the sessions that activated it). Other sessions
         # don't see them in their tool list, the directory or search results.
-        self._session_tools: Dict[str, Tuple[ToolCard, Set[str]]] = {}
+        self._session_tools: dict[str, tuple[ToolCard, set[str]]] = {}
 
     def _resolve_catalog_language(self, agent: Any = None) -> str:
         """Resolve the language shared by catalog content and rendering."""
@@ -770,7 +771,7 @@ class ProgressiveToolRail(DeepAgentRail):
         name: str,
         session: Any,
         ability_manager: Any,
-    ) -> Optional[str]:
+    ) -> str | None:
         """Why this session can't run the found tool ``name`` now, or None when it can.
 
         The tool must have been found (or activated) in this session, and still
@@ -825,7 +826,7 @@ class ProgressiveToolRail(DeepAgentRail):
         logger.info("[ProgressiveToolRail] auto exposure for found tools: %s", decided)
         return decided
 
-    def _offered_tool_names(self, session: Any, exposure: str) -> List[str]:
+    def _offered_tool_names(self, session: Any, exposure: str) -> list[str]:
         """Names this session may call by their own name: found ones in direct mode, plus activated ones."""
         discovered = self._get_discovered_tools(session)
         if exposure == "direct":
@@ -837,16 +838,16 @@ class ProgressiveToolRail(DeepAgentRail):
         self,
         session: Any,
         agent: Any,
-        tools: List[Any],
+        tools: list[Any],
         exposure: str,
-    ) -> List[Any]:
+    ) -> list[Any]:
         """This session's offered tools from ``tools``, in the order found, that pass the found-tool checks."""
         names = self._offered_tool_names(session, exposure)
         if not names:
             return []
         ability_manager = getattr(agent, "ability_manager", None)
         tools_by_name = {str(getattr(tool, "name", "") or ""): tool for tool in tools}
-        offered: List[Any] = []
+        offered: list[Any] = []
         for name in names:
             tool = tools_by_name.get(name)
             if tool is None or self._discovered_tool_error(name, session, ability_manager) is not None:
@@ -881,7 +882,7 @@ class ProgressiveToolRail(DeepAgentRail):
             return False
         return _session_id_of(session) not in self._session_tools[card.name][1]
 
-    def activate_tools(self, session: Any, names: Iterable[str | Tool]) -> List[str]:
+    def activate_tools(self, session: Any, names: Iterable[str | Tool]) -> list[str]:
         """Add tools to one running task: this session's next model calls offer them.
 
         For a rail or an outside app. Each entry is the name of a registered hidden
@@ -908,7 +909,7 @@ class ProgressiveToolRail(DeepAgentRail):
             raise build_error(StatusCode.AGENT_TOOL_NOT_FOUND, error_msg="activate_tools needs the task's session")
         registry = self._tool_search_registry
         session_id = _session_id_of(session)
-        planned: Dict[str, Tuple[ToolCard, Optional[Tool]]] = {}
+        planned: dict[str, tuple[ToolCard, Tool | None]] = {}
         for entry in names:
             tool = entry if isinstance(entry, Tool) else None
             name = str(tool.card.name if tool is not None else entry or "").strip()
@@ -949,7 +950,7 @@ class ProgressiveToolRail(DeepAgentRail):
     def _activation_card(
         self,
         name: str,
-        tool: Optional[Tool],
+        tool: Tool | None,
         registry: Any,
         session: Any,
     ) -> ToolCard:
@@ -983,7 +984,7 @@ class ProgressiveToolRail(DeepAgentRail):
             return registered
         raise build_error(StatusCode.TOOL_CARD_INVALID, card=name, reason=reason)
 
-    def _get_activated_tools(self, session: Any) -> List[str]:
+    def _get_activated_tools(self, session: Any) -> list[str]:
         if session is None:
             return []
         state = session.get_state(_ACTIVATED_TOOLS_KEY)
