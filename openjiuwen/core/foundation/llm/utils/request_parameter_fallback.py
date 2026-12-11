@@ -101,6 +101,16 @@ _DEFAULT_TEMPERATURE_ONLY = re.compile(
 )
 
 
+class ReasoningWithCallerSummary(dict):
+    """A request's ``reasoning`` dict whose ``summary`` the caller set, so it is sent, and refused, as given.
+
+    Any other summary is the client's, and is retried without when refused (see
+    :class:`RequestParameterFallback`). The mark travels in the request body, so overrides and custom
+    transports written before the retry existed pass it on with no new keyword. A ``reasoning`` dict
+    replaced on the way loses the mark, and its summary counts as the client's.
+    """
+
+
 class RequestParameterFallback:
     """Remember provider parameter rejections for one client and API.
 
@@ -115,9 +125,10 @@ class RequestParameterFallback:
     recovery on every request, not only inside the scope, for the Responses clients:
     it counts only a refusal of ``reasoning.effort: "none"``. ``retry_without_reasoning_summary``
     retries a refused ``reasoning.summary`` without it, so the request still gets its answer
-    (with no readable summary), but only a summary the client added (``summary_added``): a value
-    the caller set is sent, and refused, as given. Each refusal is remembered only once a retry
-    without the field works. ``readable_reasoning`` builds the request with readable text in
+    (with no readable summary), but only a summary the client added: a value the caller set (a
+    :class:`ReasoningWithCallerSummary`) is sent, and refused, as given.
+    Each refusal is remembered only once a retry without the field works.
+    ``readable_reasoning`` builds the request with readable text in
     place of its sealed reasoning copies (see ``ReadableReasoning``). A request whose sealed copy
     is refused is sent once more with every sealed copy it carries replaced. Once that works, the
     copy the refusal names by its item id is remembered for that model, in memory only, together
@@ -176,10 +187,11 @@ class RequestParameterFallback:
         """Build readable bodies with ``readable_reasoning`` from now on, for a client taking this policy over."""
         self._readable_reasoning = readable_reasoning
 
-    def apply_cached(self, params: dict[str, Any], *, summary_added: bool = False) -> dict[str, Any]:
+    def apply_cached(self, params: dict[str, Any]) -> dict[str, Any]:
         """``params`` without the fields refused before (see the class docstring).
 
-        A remembered summary refusal leaves out only a summary the client added (``summary_added``).
+        A remembered summary refusal leaves out only a summary the client added, not one the caller
+        set (see :class:`ReasoningWithCallerSummary`).
         """
         if self._retry_without_stop and "stop" in params and self._model_key(params) in self._models_rejecting_stop:
             params = self._without_stop(params)
@@ -189,9 +201,8 @@ class RequestParameterFallback:
                 params = self._without_field(params, name)
         if (
             self._retry_without_reasoning_summary
-            and summary_added
             and model_key in self._models_rejecting_reasoning_summary
-            and self._has_reasoning_summary(params)
+            and self._has_added_reasoning_summary(params)
         ):
             params = self._without_reasoning_summary(params)
         scoped = is_disabled_thinking_fallback_allowed()
@@ -224,13 +235,8 @@ class RequestParameterFallback:
         params: dict[str, Any],
         *,
         is_stream: bool,
-        summary_added: bool = False,
     ) -> Any:
-        """Send ``params`` with ``create``, retrying once per refused setting the policy covers.
-
-        ``summary_added``: the request's ``reasoning.summary`` was added by the client, not set by
-        the caller, so a refusal of it is retried without it.
-        """
+        """Send ``params`` with ``create``, retrying once per refused setting the policy covers."""
         scoped = is_disabled_thinking_fallback_allowed()
         retry_temperature = scoped or self._retry_without_temperature
         retry_disabled_thinking = scoped or self._retry_without_disabled_reasoning
@@ -245,7 +251,7 @@ class RequestParameterFallback:
         ):
             return await create(**params)
 
-        request_params = self.apply_cached(params, summary_added=summary_added)
+        request_params = self.apply_cached(params)
         model_key = self._model_key(request_params)
         # A refused temperature or top_p, with the value sent; remembered once the retry works.
         rejected_sampling: dict[str, Any] = {}
@@ -279,8 +285,7 @@ class RequestParameterFallback:
                     rejected_option = "top_p"
                 elif (
                     self._retry_without_reasoning_summary
-                    and summary_added
-                    and self._has_reasoning_summary(request_params)
+                    and self._has_added_reasoning_summary(request_params)
                     and self._rejects_reasoning_summary(exc)
                 ):
                     request_params = self._without_reasoning_summary(request_params)
@@ -398,9 +403,14 @@ class RequestParameterFallback:
         return max(refused, key=lambda name: _naming_strength(text, name), default=None)
 
     @staticmethod
-    def _has_reasoning_summary(params: Mapping[str, Any]) -> bool:
+    def _has_added_reasoning_summary(params: Mapping[str, Any]) -> bool:
+        """Whether ``params`` carries a summary the client added: one not marked as the caller's."""
         reasoning = params.get("reasoning")
-        return isinstance(reasoning, Mapping) and "summary" in reasoning
+        return (
+            isinstance(reasoning, Mapping)
+            and "summary" in reasoning
+            and not isinstance(reasoning, ReasoningWithCallerSummary)
+        )
 
     @staticmethod
     def _without_reasoning_summary(params: Mapping[str, Any]) -> dict[str, Any]:
