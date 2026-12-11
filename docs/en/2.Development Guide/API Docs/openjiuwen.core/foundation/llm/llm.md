@@ -296,6 +296,8 @@ Tool images (see "Images in tool results" in the tool API docs) go inside their 
 
 `init_model(api_mode=...)` and `ReActAgentConfig.configure_model_client(api_mode=...)` choose the mode; left unset, it is Chat Completions. In Responses mode a GLM Chat Completions base (`.../paas/v4` on `open.bigmodel.cn` or `api.z.ai`) is refused when the client is built, and the error names GLM's Responses base. A 404 or 405 from `/responses` adds a hint to check `api_base`.
 
+With OpenAI's own API hosts, the ChatGPT login and Kimi, a function tool added mid-task is announced in an `additional_tools` input item instead of the top-level `tools` list, so the cached start of the prompt stays the same. Each reply's `responses_items` notes how its tools were sent (`tool_layout`); when the tools or the history no longer match the notes, the whole list goes at the top again, as for other providers. A refused item is retried like the refused parameters above, with those tools in the top-level list. `extensions.responses.announce_tools: "off"` turns this off.
+
 **Parameters**:
 
 * **model_config** (ModelRequestConfig): Model request parameters.
