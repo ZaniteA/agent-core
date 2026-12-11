@@ -107,15 +107,22 @@ def tool_output_with_attachments(
         attachments: Items from :func:`make_tool_image`.
         success: Whether the call succeeded.
         error: The error text of a failed call.
-        **data: More fields for ``data``, for rails and hosts; the model doesn't read them.
+        **data: More fields for ``data``, for rails and hosts; the model doesn't read them. Images go
+            in ``attachments``, not in a ``multimodal`` field here.
 
     Returns:
         A ``ToolOutput`` whose ``data`` holds ``content``, the extra fields and, when there are
         attachments, the ``multimodal`` list.
 
     Raises:
-        BaseError: ``TOOL_ATTACHMENT_INVALID`` when an attachment isn't an image item.
+        BaseError: ``TOOL_ATTACHMENT_INVALID`` when an attachment isn't an image item, or when
+            ``data`` has a ``multimodal`` field.
     """
+    if "multimodal" in data:
+        raise_error(
+            StatusCode.TOOL_ATTACHMENT_INVALID,
+            reason="pass images in attachments, not as a multimodal field",
+        )
     items = [dict(item) for item in attachments]
     for item in items:
         if item.get("type") != "image" or not str(item.get("data_url") or "").startswith("data:image/"):

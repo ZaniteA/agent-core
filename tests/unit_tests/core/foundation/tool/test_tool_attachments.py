@@ -8,6 +8,7 @@ import base64
 
 import pytest
 
+from openjiuwen.core.common.exception.errors import BaseError
 from openjiuwen.core.foundation.tool import make_tool_image, tool_output_with_attachments
 from openjiuwen.core.single_agent.agents.react_agent import ReActAgent
 
@@ -48,3 +49,10 @@ def test_make_tool_image_builds_the_item_the_agent_reads(image):
 def test_make_tool_image_removes_line_breaks(image):
     assert "\n" in image.strip(), "a line break inside the text"
     assert make_tool_image(image)["data_url"] == _PNG_DATA_URL
+
+
+def test_images_given_as_a_multimodal_field_are_refused():
+    item = {"type": "image", "data_url": "not checked"}
+
+    with pytest.raises(BaseError, match="attachments"):
+        tool_output_with_attachments("Chart drawn.", [], multimodal=[item])
