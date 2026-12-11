@@ -21,7 +21,7 @@ from openjiuwen.core.common.exception.errors import BaseError
 from openjiuwen.core.foundation.llm import ModelClientConfig
 from openjiuwen.core.foundation.llm.schema.message import ToolMessage
 from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
-from openjiuwen.core.foundation.tool import Tool, ToolCard, ToolExposure, ToolInfo
+from openjiuwen.core.foundation.tool import Tool, ToolCard, ToolExposure, ToolInfo, ToolSearchInfo
 from openjiuwen.core.single_agent.interrupt.exception import ToolInterruptException
 from openjiuwen.core.single_agent.interrupt.response import InterruptRequest
 from openjiuwen.core.single_agent.rail.base import (
@@ -671,27 +671,62 @@ def _openai(**fields):
     return ModelClientConfig(**{**defaults, **fields})
 
 
-@pytest.mark.parametrize(("config", "exposure"), [
-    pytest.param(_openai(), "direct", id="openai"),
+_DEEPSEEK = {"client_provider": "DeepSeek", "api_base": "https://api.deepseek.com"}
+
+
+@pytest.mark.parametrize(("config", "model", "exposure"), [
+    pytest.param(_openai(), "gpt-5.6-luna", "direct", id="openai"),
     pytest.param(_openai(client_provider="OpenAIAccount", api_base="https://chatgpt.com/backend-api/codex"),
-                 "direct", id="chatgpt_login"),
-    pytest.param(_openai(extensions={"responses": {"announce_tools": "off"}}), "relay", id="announce_tools_off"),
-    pytest.param(_openai(client_provider="DeepSeek", api_base="https://api.deepseek.com"), "relay", id="deepseek"),
-    pytest.param(_openai(api_base="https://openrouter.ai/api/v1"), "relay", id="openrouter"),
-    pytest.param(_openai(api_mode=None), "relay", id="chat_mode"),
+                 "gpt-5.6-luna", "direct", id="chatgpt_login"),
+    pytest.param(_openai(extensions={"responses": {"announce_tools": "off"}}), "gpt-5.6-luna", "relay",
+                 id="announce_tools_off"),
+    pytest.param(_openai(**_DEEPSEEK), "deepseek-flash", "direct", id="deepseek_flash_tool_search"),
+    pytest.param(_openai(**_DEEPSEEK), "deepseek-v4-pro", "relay", id="other_deepseek_model"),
+    pytest.param(_openai(api_base="https://openrouter.ai/api/v1"), "openai/gpt-5.6-luna", "relay", id="openrouter"),
+    pytest.param(_openai(api_mode=None), "gpt-5.6-luna", "relay", id="chat_mode"),
 ])
-def test_auto_mode_is_direct_where_new_tools_are_announced_and_decided_once(config, exposure):
-    """Auto follows the model's announcement rules once; the session keeps it when the model changes."""
+def test_auto_mode_is_direct_where_found_tools_go_in_place_and_decided_once(config, model, exposure):
+    """Auto follows the model's rules for tools added in place once; the session keeps it when the model changes."""
 
     rail, _agent_instance, _manager = _rail_and_agent(exposure="auto")
     session = _FakeSession()
 
-    def agent_with(model_config):
-        return SimpleNamespace(get_llm=lambda: SimpleNamespace(model_client_config=model_config))
+    def agent_with(model_config, model_name=model):
+        llm = SimpleNamespace(model_client_config=model_config, model_config=SimpleNamespace(model_name=model_name))
+        return SimpleNamespace(get_llm=lambda: llm)
 
     assert rail._discovered_exposure(session, agent_with(config)) == exposure
     switched = _openai(api_mode=None) if exposure == "direct" else _openai()
-    assert rail._discovered_exposure(session, agent_with(switched)) == exposure
+    assert rail._discovered_exposure(session, agent_with(switched, "gpt-5.6-luna")) == exposure
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("exposure", "marked", "loads"), [
+    pytest.param("direct", True, True, id="direct"),
+    pytest.param("relay", False, False, id="relay"),
+])
+async def test_direct_mode_marks_tool_search_and_lists_the_found_tools_to_load(exposure, marked, loads):
+    """A provider with a client-run tool search loads what a direct-mode search found; relay loads nothing."""
+
+    rail, agent, manager = _rail_and_agent(exposure=exposure)
+    rail.seed_cached_tools(all_tool_infos=[_CRON_INFO, _SLACK_INFO])
+    session = _FakeSession()
+    output = await manager.registered["tool_search"][1].invoke({"query": "calendar", "limit": 1}, session=session)
+    tool_msg = ToolMessage(content="1 tool matched.", tool_call_id="call_1")
+    searched = AgentCallbackContext(
+        agent=agent,
+        inputs=ToolCallInputs(tool_name="tool_search", tool_result=output, tool_msg=tool_msg),
+        session=session,
+    )
+    model_call = _model_call_ctx(agent, session)
+
+    await rail.after_tool_call(searched)
+    await rail.before_model_call(model_call)
+
+    (found,) = output.data["results"]
+    listed = [{"name": "cron_create_job", "description": found["description"], "parameters": found["parameters"]}]
+    assert isinstance(model_call.inputs.tools[0], ToolSearchInfo) is marked
+    assert tool_msg.metadata.get("loaded_tools") == (listed if loads else None)
 
 
 @pytest.mark.parametrize(("language", "direct_text", "relay_text"), [

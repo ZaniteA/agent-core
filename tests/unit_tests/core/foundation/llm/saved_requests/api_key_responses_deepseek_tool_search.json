@@ -1,0 +1,79 @@
+[
+  {
+    "body": {
+      "input": [
+        {
+          "content": [
+            {
+              "text": "What is the weather in Paris?",
+              "type": "input_text"
+            }
+          ],
+          "role": "user"
+        },
+        {
+          "arguments": {
+            "query": "weather"
+          },
+          "call_id": "call_1",
+          "execution": "client",
+          "type": "tool_search_call"
+        },
+        {
+          "call_id": "call_1",
+          "execution": "client",
+          "tools": [
+            {
+              "description": "Look up the weather in a city.",
+              "name": "get_weather",
+              "parameters": {
+                "properties": {
+                  "city": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "city"
+                ],
+                "type": "object"
+              },
+              "type": "function"
+            }
+          ],
+          "type": "tool_search_output"
+        }
+      ],
+      "instructions": "",
+      "model": "deepseek-flash",
+      "parallel_tool_calls": true,
+      "store": false,
+      "stream": true,
+      "tool_choice": "auto",
+      "tools": [
+        {
+          "description": "Find tools by what they do.",
+          "execution": "client",
+          "parameters": {
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "type": "object"
+          },
+          "type": "tool_search"
+        }
+      ]
+    },
+    "headers": {
+      "accept": "application/json",
+      "authorization": "<redacted>",
+      "content-type": "application/json"
+    },
+    "method": "POST",
+    "url": "https://api.deepseek.com/responses"
+  }
+]

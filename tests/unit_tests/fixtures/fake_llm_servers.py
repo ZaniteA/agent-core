@@ -106,6 +106,9 @@ class FakeToolCall:
     name: str
     arguments: Union[dict[str, Any], str] = field(default_factory=dict)
     call_id: str = "call_1"
+    # Responses only: sent as a client-run ``tool_search_call`` item (DeepSeek's tool search), which
+    # names no tool, so ``name`` is not sent; ``arguments`` must then be a dict.
+    tool_search: bool = False
 
     def arguments_text(self) -> str:
         return self.arguments if isinstance(self.arguments, str) else json.dumps(self.arguments)
@@ -517,6 +520,11 @@ def _responses_events(reply: _Reply, model: str, number: int) -> list[bytes]:
             {**item, "status": "completed", "content": [part]},
         )
     for call_number, call in enumerate(reply.tool_calls, start=1):
+        if call.tool_search:
+            item = {"id": f"tsc_fake_{number}_{call_number}", "type": "tool_search_call", "status": "in_progress",
+                    "call_id": call.call_id, "execution": "client", "arguments": {}}
+            add_item(item, [], {**item, "status": "completed", "arguments": call.arguments})
+            continue
         arguments = call.arguments_text()
         item = {"id": f"fc_fake_{number}_{call_number}", "type": "function_call", "status": "in_progress",
                 "call_id": call.call_id, "name": call.name, "arguments": ""}
