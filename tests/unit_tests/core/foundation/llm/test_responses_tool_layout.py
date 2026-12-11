@@ -146,6 +146,10 @@ def _drop_note(round_number: int, note: dict):
     # The ChatGPT login takes a built-in tool in the item without an error, but the model never gets it.
     pytest.param([[LOOKUP], [LOOKUP, PRICE, SEARCH]], {}, "tools other than functions were added: web_search",
                  id="built_in_added"),
+    # A built-in tool is keyed by its definition, so a changed one looks gone; the log says what changed.
+    pytest.param([[LOOKUP, GITHUB], [LOOKUP, {**GITHUB, "require_approval": "always"}]], {},
+                 "a tool's definition changed: mcp (github)", id="built_in_changed"),
+    pytest.param([[LOOKUP, GITHUB, SLACK], [LOOKUP, GITHUB]], {}, "tools were removed: mcp", id="built_in_removed"),
 ])
 def test_layout_resets_to_the_full_list(monkeypatch, rounds, options, reason):
     log = _Log()
