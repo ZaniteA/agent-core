@@ -54,6 +54,10 @@ class ResponsesEndpointRules(BaseModel):
             stay the same. Only where the provider takes the item (documented by OpenAI and Kimi, used by
             OpenAI's Codex client on the ChatGPT login): DeepSeek drops unknown items silently, and vLLM
             moves the tools into the top-level list.
+        client_tool_search_models: Model name prefixes for which a ``ToolSearchInfo`` tool is declared as
+            the provider's tool search that the client runs (DeepSeek documents it for deepseek-flash
+            only). The model's search comes back as a call of that tool, and the tools its result loads
+            go in place instead of into the top-level list, so the cached start stays the same.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -65,6 +69,7 @@ class ResponsesEndpointRules(BaseModel):
     reasoning_item_ids: bool = False
     model_variants: bool = False
     announces_tools: bool = False
+    client_tool_search_models: tuple[str, ...] = ()
 
 
 DEFAULT_RESPONSES_RULES = ResponsesEndpointRules()
@@ -120,7 +125,10 @@ ENDPOINT_PROFILES: dict[str, EndpointProfile] = {
     ),
     "openai_compatible": EndpointProfile(name="openai_compatible"),
     "deepseek": EndpointProfile(
-        name="deepseek", responses_rules=ResponsesEndpointRules(name="deepseek", reasoning_replay="text")
+        name="deepseek",
+        responses_rules=ResponsesEndpointRules(
+            name="deepseek", reasoning_replay="text", client_tool_search_models=("deepseek-flash",)
+        ),
     ),
     "openrouter": EndpointProfile(
         name="openrouter",
