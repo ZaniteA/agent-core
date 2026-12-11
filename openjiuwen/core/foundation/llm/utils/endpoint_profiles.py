@@ -23,7 +23,11 @@ class ImageLimits(BaseModel):
     """What one kind of endpoint takes in a tool image; None means no limit.
 
     Images over a limit are shrunk, or converted to PNG when their format isn't in ``formats``
-    (see ``image_fit``).
+    (see ``image_fit``). The limits are the providers' documented ones, except the OpenAI rows'
+    ``max_side`` of 1750, which is for reading: OpenAI documents no side limit, but gpt-5.6-luna
+    misread a code in a 7000x2400 tool image, and of 1536, 1750 and 2048, read a log line from a
+    6000x2400 terminal screenshot only at 1750 (3 tries each; a code, a chart label and a tall
+    receipt were read at all three).
     """
 
     model_config = ConfigDict(frozen=True)
@@ -84,7 +88,7 @@ class ResponsesEndpointRules(BaseModel):
 
 
 # Image limits per endpoint, from the providers' docs; a row that covers several hosts takes the strictest.
-_OPENAI_IMAGE_LIMITS = ImageLimits(max_data_url_chars=20_971_520)
+_OPENAI_IMAGE_LIMITS = ImageLimits(max_data_url_chars=20_971_520, max_side=1750)  # max_side: see ImageLimits
 _OPENROUTER_IMAGE_LIMITS = ImageLimits(max_bytes=5_000_000, max_side=6000, min_side=11, max_aspect_ratio=200)
 _DEEPSEEK_IMAGE_LIMITS = ImageLimits(max_data_url_chars=32 * 1_048_576, max_side=8192)
 _MOONSHOT_IMAGE_LIMITS = ImageLimits(max_side=4096)

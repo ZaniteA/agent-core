@@ -95,6 +95,24 @@ def test_tool_images_go_inside_their_call_output_where_the_rules_allow_it(row, p
     assert _input(row, messages, placement)[1:] == expected
 
 
+@pytest.mark.parametrize("row", ["openai", "chatgpt"])
+def test_openai_rows_shrink_a_tool_image_to_a_1750_side(row):
+    buffer = io.BytesIO()
+    Image.new("RGB", (3000, 1000), (10, 120, 200)).save(buffer, format="PNG")
+    url = "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+    wide = {"type": "image_url", "image_url": {"url": url}}
+    messages = [
+        UserMessage(content="Take a picture."),
+        AssistantMessage(content="", tool_calls=[_CALL]),
+        ToolMessage(content="Picture taken.", tool_call_id="call_1"),
+        _PICTURES.model_copy(update={"content": [_PICTURES.content[0], wide]}),
+    ]
+
+    sent = _input(row, messages)[1]["output"][-1]["image_url"]
+
+    assert Image.open(io.BytesIO(base64.b64decode(sent.partition(",")[2]))).size == (1750, 583)
+
+
 @pytest.mark.parametrize(
     "messages",
     [
