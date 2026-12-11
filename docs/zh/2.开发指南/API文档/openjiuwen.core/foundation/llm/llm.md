@@ -280,6 +280,8 @@ class openjiuwen.core.foundation.llm.model_clients.responses_model_client.Respon
 
 每次回复都会在 `metadata["responses_items"]` 中保存模型返回的输出项：`invoke` 返回的消息带有该键；`stream` 则在结束事件（`response.completed` 或 `response.incomplete`）对应的块上带有该键。该值包含 `version`、`origin`（provider 键、API 主机与请求的模型）、`reasoning_tokens` 与 `items`。推理项（包括加密内容）及其他类型的输出项完整保存；消息项只保留 `role`、`status` 与 `phase`，函数调用项只保留 `call_id`、`name` 与 `status`，因为文本与参数已在消息中。Chat Completions 请求从不携带该值，模型日志不记录它，轨迹与调测信息只显示输出项的数量与类型。`OpenAIAccountModelClient` 同样如此。
 
+之后的请求会把每条较早回复的推理发回，放在它所引出的工具调用或文本之前。密封副本（`encrypted_content`）只发给生成它的模型；其他情况下以端点接受的形式发送可读文本，未知是否接收推理的服务端不会收到任何内容。发往 OpenAI、ChatGPT 登录或 OpenRouter 的推理请求还会请求可读摘要与密封副本，调用方自行设置的 `reasoning.summary` 保持不变。provider 拒绝客户端添加的摘要，或拒绝某个密封副本（例如在另一个账号下保存的副本）时，请求会去掉它（密封副本改为可读文本）再发送一次，此后客户端对该模型记住这一点。token 计数会计入发回的推理。设置 `extensions.responses.reasoning_replay: "off"` 会停止发回推理及上述请求。`OpenAIAccountModelClient` 同样如此。
+
 为 Chat Completions 编写的设置会在请求发出前处理（`OpenAIAccountModelClient` 同样如此）：
 
 * **思考开关**（`thinking`、`enable_thinking`、`chat_template_kwargs.enable_thinking` 与 `reasoning_effort`）转换为 `reasoning` 设置。关闭思考时发送 `reasoning: {"effort": "none"}`；对已知总是思考的模型则不发送 `reasoning`。取值无法识别的开关（如 `enable_thinking: 1`）不发送，并记录警告。
