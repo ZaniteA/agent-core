@@ -14,6 +14,11 @@ from typing import Any, Optional
 from openjiuwen.core.common.logging import LogEventType, llm_logger
 from openjiuwen.core.foundation.llm.reasoning import reasoning_request_controls
 from openjiuwen.core.foundation.llm.request_context import is_disabled_thinking_fallback_allowed
+from openjiuwen.core.foundation.llm.utils.responses_tool_layout import (
+    ANNOUNCEMENT_TYPE,
+    is_announcement,
+    without_announcements,
+)
 
 
 _DISABLED_THINKING_TYPES = {"disabled"}
@@ -86,6 +91,10 @@ _MAX_REFUSED_SEALED_COPY_ENTRIES = 1024
 # Builds a request with readable text in place of its sealed copies (all, or those keyed in the set), and
 # returns it with the keys of the copies it replaced, or None when it replaced none.
 ReadableReasoning = Callable[[Mapping[str, Any], Optional[Container[str]]], Optional[tuple[dict[str, Any], list[str]]]]
+# Lists of the input item types a server takes, which name additional_tools without refusing it: OpenAI's, after
+# an invalid type ("Supported values are: 'additional_tools', ..."), and OpenRouter's schema errors, which name
+# each type they take ("values": ["additional_tools"], 'expected "additional_tools"') and never the one received.
+_ACCEPTED_VALUES = re.compile(r'supported values are:[^\n]*|"values"\s*:\s*\[[^\]]*\]|expected \\?"[^"\\]*\\?"')
 _TEMPERATURE_FIELD = re.compile(r"\btemperature\b")
 _UNSUPPORTED_TEMPERATURE = re.compile(
     r"\b(?:unsupported|unknown|unrecognized) (?:parameter|field)[:\s]+['\"`]?temperature\b"
@@ -136,7 +145,9 @@ class RequestParameterFallback:
     older copies are that account's); when the refusal names none of them, every copy the request
     carried is. Later requests send the remembered copies as text up front, and the copies after the
     named one still go whole: if the server names an older copy first, each newer copy it can't read
-    costs one more refused request.
+    costs one more refused request. With ``retry_without_tool_announcements``, a request whose
+    ``additional_tools`` items are refused is sent again with their tools at the end of the top-level
+    list; once that works, the model's later requests go that way from the start.
     """
 
     def __init__(
@@ -151,6 +162,7 @@ class RequestParameterFallback:
         retry_without_disabled_reasoning: bool = False,
         retry_without_reasoning_summary: bool = False,
         readable_reasoning: Optional[ReadableReasoning] = None,
+        retry_without_tool_announcements: bool = False,
     ) -> None:
         self._provider = provider
         self._api_label = api_label
@@ -161,6 +173,7 @@ class RequestParameterFallback:
         self._retry_without_disabled_reasoning = retry_without_disabled_reasoning
         self._retry_without_reasoning_summary = retry_without_reasoning_summary
         self._readable_reasoning = readable_reasoning
+        self._retry_without_tool_announcements = retry_without_tool_announcements
         self._models_rejecting_reasoning_summary: OrderedDict[str, None] = OrderedDict()
         self._models_rejecting_disabled_thinking: OrderedDict[str, None] = OrderedDict()
         self._models_rejecting_stop: OrderedDict[str, None] = OrderedDict()
@@ -199,6 +212,13 @@ class RequestParameterFallback:
         for name in self._retry_fields:
             if (model_key, name) in self._rejected_fields and self._has_field(params, name):
                 params = self._without_field(params, name)
+        # A refused additional_tools item is remembered with the refused fields, under its type.
+        if (
+            self._retry_without_tool_announcements
+            and (model_key, ANNOUNCEMENT_TYPE) in self._rejected_fields
+            and self._has_tool_announcements(params)
+        ):
+            params = without_announcements(params)
         if (
             self._retry_without_reasoning_summary
             and model_key in self._models_rejecting_reasoning_summary
@@ -248,6 +268,7 @@ class RequestParameterFallback:
             and not self._retry_fields
             and not self._retry_without_reasoning_summary
             and self._readable_reasoning is None
+            and not self._retry_without_tool_announcements
         ):
             return await create(**params)
 
@@ -261,6 +282,7 @@ class RequestParameterFallback:
         rejected_disabled_thinking = False
         # Keys of the refused sealed copies, sent as text by the retry; remembered once that request works.
         refused_sealed_copies: list[str] = []
+        rejected_announcements = False
         # Each recovery removes the fields it matches, so it can run only once.
         while True:
             retrying = "with model defaults"
@@ -271,6 +293,15 @@ class RequestParameterFallback:
                     request_params = self._without_stop(request_params)
                     rejected_stop = True
                     rejected_option = "stop"
+                elif (
+                    self._retry_without_tool_announcements
+                    and self._has_tool_announcements(request_params)
+                    and self._rejects_tool_announcements(exc)
+                ):
+                    request_params = without_announcements(request_params)
+                    rejected_announcements = True
+                    rejected_option = "tools announced mid-task (additional_tools)"
+                    retrying = "with those tools at the top"
                 elif retry_temperature and self._rejects_temperature(exc):
                     if self._exception_status_code(exc) != 400 or not self._has_field(request_params, "temperature"):
                         raise exc
@@ -349,6 +380,8 @@ class RequestParameterFallback:
                         self._remember(
                             self._models_rejecting_reasoning_summary, model_key, _MAX_REASONING_SUMMARY_CACHE_ENTRIES
                         )
+                    if rejected_announcements:
+                        self._remember(self._rejected_fields, (model_key, ANNOUNCEMENT_TYPE), _MAX_FIELD_CACHE_ENTRIES)
                     self._remember_sealed_copies(model_key, refused_sealed_copies)
                 return result
 
@@ -461,6 +494,24 @@ class RequestParameterFallback:
     @classmethod
     def _rejects_stop(cls, exc: BaseException) -> bool:
         return cls._rejects_field(exc, "stop", _STOP_FIELD)
+
+    @staticmethod
+    def _has_tool_announcements(params: Mapping[str, Any]) -> bool:
+        inputs = params.get("input")
+        return isinstance(inputs, list) and any(is_announcement(item) for item in inputs)
+
+    @classmethod
+    def _rejects_tool_announcements(cls, exc: BaseException) -> bool:
+        """Whether ``exc`` is a client error that names the ``additional_tools`` item type.
+
+        Any such error counts, whatever its wording: the retry sends the same tools at the top, so
+        an error about a tool itself comes back from the retry and is raised then. A type named only
+        in a list of the types a server takes doesn't count (see ``_ACCEPTED_VALUES``).
+        """
+        status_code = cls._exception_status_code(exc)
+        if status_code is None or not 400 <= status_code < 500 or status_code in _DISABLED_THINKING_NON_RETRY_STATUSES:
+            return False
+        return ANNOUNCEMENT_TYPE in _ACCEPTED_VALUES.sub("", cls._exception_text(exc).lower())
 
     @classmethod
     def _rejects_top_p(cls, exc: BaseException) -> bool:

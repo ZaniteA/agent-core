@@ -4,15 +4,28 @@
 
 from __future__ import annotations
 
+import json
+from types import SimpleNamespace
+
 import pytest
 
-from openjiuwen.core.foundation.llm import AssistantMessage, ModelClientConfig, ToolMessage, UserMessage
+from openjiuwen.core.common.exception.errors import BaseError
+from openjiuwen.core.foundation.llm import (
+    AssistantMessage,
+    Model,
+    ModelClientConfig,
+    ModelRequestConfig,
+    ToolMessage,
+    UserMessage,
+)
+from openjiuwen.core.foundation.llm.model_clients.openai_account_model_client import DEFAULT_OPENAI_ACCOUNT_BASE_URL
 from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
-from openjiuwen.core.foundation.llm.utils import responses_utils
+from openjiuwen.core.foundation.llm.utils import request_parameter_fallback, responses_utils
 from openjiuwen.core.foundation.llm.utils.responses_items import saved_reply_items
 from openjiuwen.core.foundation.llm.utils.responses_plan import resolve_request_plan
 from openjiuwen.core.foundation.llm.utils.responses_tool_layout import tool_layout_note
 from openjiuwen.core.foundation.llm.utils.responses_utils import build_request_body
+from tests.unit_tests.fixtures.fake_llm_servers import fake_model_server  # noqa: F401  (a fixture)
 
 _MODEL = "gpt-5.6-luna"
 _CONFIG = ModelClientConfig(
@@ -164,3 +177,104 @@ def test_layout_resets_when_a_context_cut_drops_an_announcement(monkeypatch):
         "Responses request announces tools added mid-task: get_price",
     ]
     assert (_top(after_last_cut), _announced(after_last_cut)) == (["lookup_code"], [(3, ["get_price"])])
+
+
+def _one_round_history(plan=_PLAN) -> list:
+    """A history whose one reply noted that its request offered ``lookup_code`` at the top."""
+    first = build_request_body(model=_MODEL, messages="Go.", tools=[LOOKUP], plan=plan)
+    saved = _saved(tool_layout_note(first), plan.origin)
+    return [UserMessage(content="Go."), AssistantMessage(content="Done.", metadata={"responses_items": saved})]
+
+
+class _AccountLogin:
+    def resolve_access_token(self, *, force_refresh: bool = False) -> str:
+        return "access-token"
+
+
+def _invalid_value(refused: str, *supported: str) -> str:
+    """OpenAI's refusal of an input item type, as the ChatGPT login sent it live (with fewer supported types)."""
+    listed = ", ".join(f"'{name}'" for name in supported[:-1])
+    return f"Invalid value: '{refused}'. Supported values are: {listed}, and '{supported[-1]}'."
+
+
+# OpenRouter's refusal of an input item of an unknown type, as sent live, cut down to two of the types its
+# schema lists (with the one that failed first). It names each type it takes, never the one it got.
+_SCHEMA_ISSUES = [{
+    "code": "invalid_union",
+    "errors": [
+        [{"expected": "string", "code": "invalid_type", "path": [],
+          "message": "Invalid input: expected string, received array"}],
+        [{"code": "invalid_union", "errors": [
+            [{"code": "invalid_value", "values": ["reasoning"], "path": ["type"],
+              "message": 'Invalid input: expected "reasoning"'}],
+            [{"code": "invalid_value", "values": ["additional_tools"], "path": ["type"],
+              "message": 'Invalid input: expected "additional_tools"'}],
+        ], "path": [1], "message": "Invalid input"}],
+    ],
+    "path": ["input"],
+    "message": "Invalid input",
+}]
+_OPENROUTER_SCHEMA_ERROR = {
+    "error": {"code": "invalid_prompt", "message": "Invalid Responses API request"},
+    "metadata": {"raw": json.dumps(_SCHEMA_ISSUES, indent=2)},
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("config", [
+    pytest.param(_CONFIG, id="openai"),
+    pytest.param(
+        ModelClientConfig(client_provider="OpenAIAccount", api_base=DEFAULT_OPENAI_ACCOUNT_BASE_URL,
+                          openai_account_auth_manager=_AccountLogin()),
+        id="chatgpt_login",
+    ),
+])
+async def test_refused_announcement_is_sent_again_with_the_tools_at_the_top(fake_model_server, monkeypatch, config):
+    """A model that refuses the item gets the same tools at the end of the top-level list, then from the start."""
+    warnings = []
+    monkeypatch.setattr(
+        request_parameter_fallback, "llm_logger", SimpleNamespace(warning=lambda message, **_: warnings.append(message))
+    )
+    fake_model_server.add_error(
+        400, _invalid_value("additional_tools", "function_call", "message"), param="input[2]", code="invalid_value"
+    )
+    model = Model(config.model_copy(update={"verify_ssl": False}), ModelRequestConfig(model=_MODEL))
+    history = _one_round_history(resolve_request_plan(config, model=_MODEL))
+
+    for _ in range(2):
+        await model.invoke(history, tools=[LOOKUP, PRICE])
+
+    sent = [request.body for request in fake_model_server.requests]
+    assert [(_top(body), _announced(body)) for body in sent] == [
+        (["lookup_code"], [(2, ["get_price"])]),  # refused
+        (["lookup_code", "get_price"], []),  # sent again
+        (["lookup_code", "get_price"], []),  # this model's next request
+    ]
+    # Remembered with the refused fields, the refusal changes nothing else in the next request, and logs once.
+    assert sent[2] == sent[1]
+    assert [message.split(" model rejected ")[1] for message in warnings] == [
+        "tools announced mid-task (additional_tools); retrying with those tools at the top."
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "error"), [
+    # Seen live: the ChatGPT login lists additional_tools among the types it takes when it refuses another one.
+    pytest.param(400, {"message": _invalid_value("additional_toolz", "additional_tools", "message"),
+                       "param": "input[2]", "code": "invalid_value"}, id="another_type_refused"),
+    pytest.param(400, {"body": _OPENROUTER_SCHEMA_ERROR}, id="openrouter_schema_error"),
+    *[
+        pytest.param(status, {"message": _invalid_value("additional_tools", "message")}, id=str(status))
+        for status in (401, 403, 408, 429)
+    ],
+    pytest.param(400, {"message": "The input is longer than this model's context window."}, id="unrelated_400"),
+])
+async def test_errors_that_refuse_nothing_announced_are_raised(fake_model_server, status, error):
+    """No retry for an error about another item, for auth, timeouts and rate limits, or if it names no item."""
+    fake_model_server.add_error(status, **error)
+    model = Model(_CONFIG.model_copy(update={"verify_ssl": False}), ModelRequestConfig(model=_MODEL))
+
+    with pytest.raises(BaseError):
+        await model.invoke(_one_round_history(), tools=[LOOKUP, PRICE])
+
+    assert [_announced(request.body) for request in fake_model_server.requests] == [[(2, ["get_price"])]]
