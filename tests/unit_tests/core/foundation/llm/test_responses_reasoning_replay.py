@@ -882,3 +882,95 @@ async def test_a_model_refusing_top_p_and_the_summary_settles_to_one_request(fak
 
     sent = [("top_p" in request.body, "summary" in request.body["reasoning"]) for request in fake_model_server.requests]
     assert sent == [*first_call, (False, False)]
+
+
+class _WrappingTransport:
+    """A custom transport written before the summary retry existed: it wraps the built one, with the old keywords."""
+
+    def __init__(self, inner: Any, used: list[str]) -> None:
+        self._inner = inner
+        self._used = used
+
+    async def create_response(self, *, body, access_token, model_name=None, session_id=None, extra_headers=None,
+                              reply_origin=None):
+        self._used.append("create_response")
+        return await self._inner.create_response(
+            body=body, access_token=access_token, model_name=model_name, session_id=session_id,
+            extra_headers=extra_headers, reply_origin=reply_origin,
+        )
+
+    async def stream_response(self, *, body, access_token, model_name=None, session_id=None, extra_headers=None,
+                              reply_origin=None):
+        self._used.append("stream_response")
+        async for chunk in self._inner.stream_response(
+            body=body, access_token=access_token, model_name=model_name, session_id=session_id,
+            extra_headers=extra_headers, reply_origin=reply_origin,
+        ):
+            yield chunk
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+
+
+class _CallOverrides:
+    """``_create_response`` and ``_stream_response`` overrides written before the summary retry existed."""
+
+    async def _create_response(self, *, body, timeout, session_id, extra_headers):
+        self.used.append("_create_response")
+        return await super()._create_response(
+            body=body, timeout=timeout, session_id=session_id, extra_headers=extra_headers
+        )
+
+    async def _stream_response(self, *, body, timeout, session_id, extra_headers):
+        self.used.append("_stream_response")
+        async for chunk in super()._stream_response(
+            body=body, timeout=timeout, session_id=session_id, extra_headers=extra_headers
+        ):
+            yield chunk
+
+
+class _TransportOverride:
+    """A client that sends through a custom transport (see ``_WrappingTransport``)."""
+
+    def _make_responses_transport(self, *, timeout):
+        return _WrappingTransport(super()._make_responses_transport(timeout=timeout), self.used)
+
+
+class _BuilderOverride:
+    """A ``_build_responses_request_body`` override from before the summary retry; it rebuilds ``reasoning``."""
+
+    def _build_responses_request_body(self, *, messages, tools, temperature, top_p, model, max_tokens, stop, **kwargs):
+        self.used.append("_build_responses_request_body")
+        body = super()._build_responses_request_body(
+            messages=messages, tools=tools, temperature=temperature, top_p=top_p, model=model, max_tokens=max_tokens,
+            stop=stop, **kwargs,
+        )
+        body["reasoning"] = dict(body["reasoning"])
+        return body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", _BOTH_PATHS)
+@pytest.mark.parametrize("client", _BOTH_CLIENTS)
+@pytest.mark.parametrize(("customisation", "used"), [
+    pytest.param(_CallOverrides, ("_create_response", "_stream_response"), id="call_overrides"),
+    pytest.param(_TransportOverride, ("create_response", "stream_response"), id="custom_transport"),
+    pytest.param(_BuilderOverride, ("_build_responses_request_body",) * 2, id="builder_override"),
+])
+async def test_clients_customised_before_the_summary_retry_existed_still_work(
+    fake_model_server, customisation, used, client, stream
+):
+    """Customisations from before the retry get no new keyword, are still used, and the added summary still retries."""
+    fake_model_server.add_error(400, _SUMMARY_REFUSAL)
+    fake_model_server.add_reply(text="Sunny.")
+    client_class = OpenAIAccountModelClient if client is _LOGIN else ResponsesModelClient
+    customised = type("CustomisedClient", (customisation, client_class), {})(
+        ModelRequestConfig(model=_MODEL, reasoning=_HIGH), _config(client)
+    )
+    customised.used = []
+
+    reply = await _answer(customised, "hello", stream=stream)
+
+    assert reply.content == "Sunny."
+    assert customised.used == [used[int(stream)]]
+    assert [request.body["reasoning"].get("summary") for request in fake_model_server.requests] == ["auto", None]

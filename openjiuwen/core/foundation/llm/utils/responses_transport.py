@@ -165,13 +165,11 @@ class OpenAIAccountResponsesTransport:
         session_id: Optional[str] = None,
         extra_headers: Optional[dict[str, str]] = None,
         reply_origin: Optional[Mapping[str, str]] = None,
-        summary_added: bool = False,
     ) -> AssistantMessage:
         """Send a request and accumulate the streamed chunks into a single message.
 
         ``access_token=None`` sends no ``Authorization`` header (see :func:`build_headers`).
         ``reply_origin`` is saved with the reply's items (see :class:`ResponsesStreamParser`).
-        ``summary_added`` goes to the request fallback (see ``RequestParameterFallback.call``).
         """
         final_chunk: Optional[AssistantMessageChunk] = None
         async for chunk in self.stream_response(
@@ -181,7 +179,6 @@ class OpenAIAccountResponsesTransport:
             session_id=session_id,
             extra_headers=extra_headers,
             reply_origin=reply_origin,
-            summary_added=summary_added,
         ):
             final_chunk = final_chunk + chunk if final_chunk else chunk
         return message_from_stream_chunk(final_chunk)
@@ -195,13 +192,11 @@ class OpenAIAccountResponsesTransport:
         session_id: Optional[str] = None,
         extra_headers: Optional[dict[str, str]] = None,
         reply_origin: Optional[Mapping[str, str]] = None,
-        summary_added: bool = False,
     ) -> AsyncIterator[AssistantMessageChunk]:
         """Stream response chunks from the Responses API.
 
         ``access_token=None`` sends no ``Authorization`` header (see :func:`build_headers`).
         ``reply_origin`` is saved with the reply's items (see :class:`ResponsesStreamParser`).
-        ``summary_added`` goes to the request fallback (see ``RequestParameterFallback.call``).
 
         Raises:
             ResponsesStreamInterruptedError: When the stream breaks before its closing
@@ -235,9 +230,7 @@ class OpenAIAccountResponsesTransport:
                 return response
 
             # Retry only while opening the response. SSE events belong to the accepted request.
-            response = await self._request_fallback.call(
-                open_response, stream_body, is_stream=True, summary_added=summary_added
-            )
+            response = await self._request_fallback.call(open_response, stream_body, is_stream=True)
             # httpx transport retries only cover failed connects and are not
             # reported back, so the retry count is unknown here.
             await trigger(
