@@ -95,6 +95,28 @@ def test_unreadable_images_become_a_short_note(monkeypatch, data_url, limits):
     assert decoded == [], "the image must not be decoded"
 
 
+@pytest.mark.filterwarnings("ignore::PIL.Image.DecompressionBombWarning")
+@pytest.mark.parametrize(
+    "size",
+    [
+        pytest.param((9500, 9500), id="over_the_cap"),
+        pytest.param((14000, 14000), id="over_pillows_bomb_limit"),
+    ],
+)
+def test_an_image_with_too_many_pixels_is_never_decoded(monkeypatch, size):
+    buffer = io.BytesIO()
+    Image.new("1", size).save(buffer, format="PNG")  # a valid picture in a small file
+    decoded = []
+    monkeypatch.setattr(ImageFile.ImageFile, "load", lambda picture: decoded.append(picture))
+
+    fit = fit_image(_data_url(buffer.getvalue()), ImageLimits(max_side=6000))
+
+    assert len(buffer.getvalue()) < 100_000
+    assert fit.data_url is None
+    assert "too many pixels" in fit.note
+    assert decoded == [], "the image must not be decoded"
+
+
 def test_an_image_within_the_limits_is_sent_unchanged(monkeypatch):
     data_url = _data_url(_image(320, 110))
     monkeypatch.setattr(Image.Image, "save", lambda *args, **kwargs: pytest.fail("the image was re-encoded"))
