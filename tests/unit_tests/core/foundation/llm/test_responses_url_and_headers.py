@@ -267,12 +267,22 @@ def _answer_with(model: Model, handler) -> None:
     model._client._make_responses_transport = make_transport
 
 
+@pytest.mark.parametrize(
+    ("api_base", "shown_address"),
+    [
+        ("https://gateway.example/v1", "https://gateway.example/v1/responses"),
+        # Credentials and the query string stay out of the message (and so out of the error log).
+        # The query takes the /responses suffix with it, so only /v1 is left of the path.
+        ("https://user:secret@gateway.example:8443/v1?key=abc", "https://gateway.example:8443/v1"),
+    ],
+    ids=["plain", "credentials"],
+)
 @pytest.mark.parametrize("status_code", [404, 405])
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.asyncio
-async def test_not_found_from_responses_adds_an_address_hint(status_code, stream):
+async def test_not_found_from_responses_adds_an_address_hint(api_base, shown_address, status_code, stream):
     """A 404 or 405 from ``/responses`` usually means the provider has no Responses API there."""
-    model = _responses_model([], "https://gateway.example/v1")
+    model = _responses_model([], api_base)
 
     async def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(status_code, json={"error": {"message": "Not Found"}})
@@ -283,8 +293,9 @@ async def test_not_found_from_responses_adds_an_address_hint(status_code, stream
 
     message = str(error.value)
     assert f"Error code: {status_code} - Not Found" in message
-    assert "this address (https://gateway.example/v1/responses) has no Responses API" in message
+    assert f"this address ({shown_address}) has no Responses API" in message
     assert "leave api_mode unset to use Chat Completions" in message
+    assert "secret" not in message and "key=abc" not in message
 
 
 @pytest.mark.asyncio

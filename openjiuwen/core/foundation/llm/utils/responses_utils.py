@@ -965,7 +965,9 @@ def raise_for_http_error(response: httpx.Response) -> None:
 def _responses_address_hint(response: httpx.Response) -> str:
     """A hint for a 404 or 405: the provider may serve no Responses API at this address."""
     try:
-        address = f" ({response.request.url})"
+        # Scheme, host, port and path only: a user:password@ part or a query string may hold credentials.
+        url = response.request.url.copy_with(username=None, password=None, query=None, fragment=None)
+        address = f" ({url})"
     except RuntimeError:  # A response built without its request.
         address = ""
     return (
