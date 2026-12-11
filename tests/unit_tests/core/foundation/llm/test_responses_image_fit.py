@@ -20,9 +20,9 @@ from openjiuwen.core.foundation.llm.utils.image_fit import fit_image
 
 @pytest.fixture(autouse=True)
 def _empty_cache():
-    image_fit._cache.clear()
+    image_fit._clear_cache()
     yield
-    image_fit._cache.clear()
+    image_fit._clear_cache()
 
 
 def _data_url(raw: bytes, mime_type: str = "image/png") -> str:
@@ -135,3 +135,32 @@ def test_an_image_within_the_limits_is_sent_unchanged(monkeypatch):
     fit = fit_image(data_url, ImageLimits(max_bytes=5_000_000, max_side=6000, min_side=11, max_aspect_ratio=200))
 
     assert fit.data_url is data_url
+
+
+def test_the_cache_keeps_no_copy_of_an_image_sent_unchanged():
+    data_url = _data_url(_image(320, 110))
+
+    first = fit_image(data_url, ImageLimits(max_side=6000))
+    again = fit_image(data_url, ImageLimits(max_side=6000))
+
+    assert first.data_url is data_url and again.data_url is data_url
+    assert [fit.data_url for fit in image_fit._cache.values()] == [None]
+
+
+def test_the_cache_is_bounded_by_the_size_of_what_it_keeps(monkeypatch):
+    limits = ImageLimits(max_side=120)
+    colours = [(200, 30, 30), (30, 200, 30), (30, 30, 200)]
+    urls = []
+    for colour in colours:
+        buffer = io.BytesIO()
+        Image.new("RGB", (300, 100), colour).save(buffer, format="PNG")
+        urls.append(_data_url(buffer.getvalue()))
+
+    size = len(fit_image(urls[0], limits).data_url)
+    monkeypatch.setattr(image_fit, "_MAX_CACHE_CHARS", 2 * size + size // 2)
+    for url in urls[1:]:
+        fit_image(url, limits)
+
+    assert len(image_fit._cache) == 2, "the oldest result makes room"
+    assert image_fit._cache_chars == sum(len(fit.data_url) for fit in image_fit._cache.values())
+    assert image_fit._cache_chars <= 2 * size + size // 2

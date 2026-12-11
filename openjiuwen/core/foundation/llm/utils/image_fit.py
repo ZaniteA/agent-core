@@ -15,6 +15,7 @@ import base64
 import binascii
 import hashlib
 import io
+import threading
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Optional
@@ -31,9 +32,10 @@ _MAX_PIXELS = 89_478_485
 _SHRINK_STEP = 0.7
 _MAX_SHRINK_ROUNDS = 8
 _JPEG_QUALITY = 85
-# Images stay in the history and are sent again with every request, so fitted results are kept.
+# Images stay in the history and are sent again with every request, so fitted results are kept, up
+# to this many and this many characters in all, for every client in the process.
 _MAX_CACHE_ENTRIES = 128
-_cache: OrderedDict[tuple[bytes, ImageLimits], "ImageFit"] = OrderedDict()
+_MAX_CACHE_CHARS = 64 * 1_048_576
 
 
 @dataclass(frozen=True)
@@ -44,6 +46,13 @@ class ImageFit:
     note: Optional[str] = None
 
 
+# Kept in the cache for an image sent as it is, so the cache holds no copy of it.
+_UNCHANGED = ImageFit()
+_cache: OrderedDict[tuple[bytes, ImageLimits], ImageFit] = OrderedDict()
+_cache_chars = 0
+_cache_lock = threading.Lock()
+
+
 def fit_image(data_url: str, limits: ImageLimits) -> ImageFit:
     """Fit the image ``data_url`` to ``limits``.
 
@@ -52,15 +61,39 @@ def fit_image(data_url: str, limits: ImageLimits) -> ImageFit:
         or a note saying why it can't be sent.
     """
     key = (hashlib.sha256(data_url.encode("utf-8", "surrogatepass")).digest(), limits)
-    cached = _cache.get(key)
-    if cached is not None:
-        _cache.move_to_end(key)
-        return cached
-    fit = _fit(data_url, limits)
-    _cache[key] = fit
-    if len(_cache) > _MAX_CACHE_ENTRIES:
-        _cache.popitem(last=False)
-    return fit
+    with _cache_lock:
+        fit = _cache.get(key)
+        if fit is not None:
+            _cache.move_to_end(key)
+    if fit is None:
+        fit = _fit(data_url, limits)
+        _keep(key, fit)
+    return ImageFit(data_url=data_url) if fit is _UNCHANGED else fit
+
+
+def _keep(key: tuple[bytes, ImageLimits], fit: ImageFit) -> None:
+    global _cache_chars
+    size = _size(fit)
+    if size > _MAX_CACHE_CHARS:
+        return
+    with _cache_lock:
+        if key in _cache:
+            return
+        _cache[key] = fit
+        _cache_chars += size
+        while len(_cache) > _MAX_CACHE_ENTRIES or _cache_chars > _MAX_CACHE_CHARS:
+            _cache_chars -= _size(_cache.popitem(last=False)[1])
+
+
+def _size(fit: ImageFit) -> int:
+    return len(fit.data_url or "") + len(fit.note or "")
+
+
+def _clear_cache() -> None:
+    global _cache_chars
+    with _cache_lock:
+        _cache.clear()
+        _cache_chars = 0
 
 
 def _fit(data_url: str, limits: ImageLimits) -> ImageFit:
@@ -94,7 +127,7 @@ def _fit(data_url: str, limits: ImageLimits) -> ImageFit:
     target = mime_type if mime_type in limits.formats else "image/png"
     scale = _first_scale(width, height, limits)
     if scale == 1 and target == mime_type and _bytes_fit(len(raw), len(data_url), limits):
-        return ImageFit(data_url=data_url)
+        return _UNCHANGED
     try:
         image.load()
         # The new file carries no EXIF tags, so a photo stored turned (a phone's "rotate 90°") is turned upright.
