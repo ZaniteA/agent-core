@@ -9,6 +9,8 @@ import os
 import shlex
 from pathlib import Path
 
+from openjiuwen.core.foundation.llm.schema.config import LLMApiMode
+
 try:
     from ..playwright_runtime import REPO_ROOT
 except ImportError:  # pragma: no cover
@@ -135,7 +137,14 @@ def resolve_model_name() -> str:
 
 def resolve_api_mode() -> str | None:
     """The worker model's ``api_mode`` from ``MODEL_API_MODE``; unset means Chat Completions."""
-    return first_non_empty_env("MODEL_API_MODE") or None
+    api_mode = first_non_empty_env("MODEL_API_MODE")
+    if not api_mode:
+        return None
+    supported = [mode.value for mode in LLMApiMode]
+    # Checked here so that a typo names the variable, before the first browser task builds the worker.
+    if api_mode not in supported:
+        raise ValueError(f"Unsupported MODEL_API_MODE '{api_mode}'. Supported: {', '.join(supported)}.")
+    return api_mode
 
 
 def resolve_browser_timeout_s() -> int:
