@@ -31,6 +31,7 @@ from openjiuwen.harness.prompts.sections.progressive_tool_rail import (
     render_deferred_tool_catalog_delta,
     render_deferred_tool_catalog_snapshot,
 )
+from openjiuwen.harness.prompts.tools.tool_call import tool_call_description
 from openjiuwen.harness.prompts.tools.tool_search import tool_search_description
 from openjiuwen.harness.rails.base import DeepAgentRail
 from openjiuwen.harness.schema.config import DeepAgentConfig
@@ -854,14 +855,19 @@ class ProgressiveToolRail(DeepAgentRail):
         return offered
 
     def _meta_tool_for_exposure(self, tool: Any, exposure: str, agent: Any) -> Any:
-        """In direct mode, ``tool_search`` as a ``ToolSearchInfo`` with the direct-mode description.
+        """In direct mode, the helpers with their direct-mode descriptions; ``tool_search`` as a ``ToolSearchInfo``.
 
         The marker lets a provider with a client-run tool search load the found tools in place
         (see ``after_tool_call``). Other tools, and every tool in relay mode, go as they are.
         """
-        if exposure != "direct" or not isinstance(tool, ToolInfo) or tool.name != ToolSearchTool.TOOL_NAME:
+        if exposure != "direct" or not isinstance(tool, ToolInfo):
             return tool
-        description = tool_search_description(self._resolve_catalog_language(agent), "direct")
+        language = self._resolve_catalog_language(agent)
+        if tool.name == ToolCallTool.TOOL_NAME:
+            return tool.model_copy(update={"description": tool_call_description(language, "direct")})
+        if tool.name != ToolSearchTool.TOOL_NAME:
+            return tool
+        description = tool_search_description(language, "direct")
         return ToolSearchInfo(type=tool.type, name=tool.name, description=description, parameters=tool.parameters)
 
     def _is_session_tool_card(self, card: Any) -> bool:
