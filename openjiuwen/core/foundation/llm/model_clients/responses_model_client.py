@@ -3,7 +3,9 @@
 
 """Model client for the OpenAI Responses API (``api_mode="responses"``) with an API key."""
 
+import asyncio
 from contextlib import aclosing
+from functools import partial
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any, AsyncIterator, Container, Iterable, List, Mapping, Optional, Tuple, Union
@@ -39,6 +41,7 @@ from openjiuwen.core.foundation.llm.utils.request_parameter_fallback import (
     RequestParameterFallback,
 )
 from openjiuwen.core.foundation.llm.utils.responses_items import body_without_sealed_reasoning, without_reply_items
+from openjiuwen.core.foundation.llm.utils.responses_tool_images import has_tool_images
 from openjiuwen.core.foundation.llm.utils.responses_plan import (
     ResponsesRequestPlan,
     request_origin,
@@ -428,6 +431,21 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
             body["reasoning"] = ReasoningWithCallerSummary(body["reasoning"])
         return body
 
+    async def _request_body(self, *, messages: Any, **kwargs) -> dict[str, Any]:
+        """Build the request body, in a worker thread when its tool images are fitted to limits.
+
+        Decoding and re-encoding a picture (see ``image_fit``) would otherwise hold up every other
+        agent and stream on the event loop. The builder only reads the client's state, apart from its
+        warn-once flags (a race repeats a warning at worst) and the fit cache, which has a lock; the
+        remembered refusals are applied afterwards, on the loop. The thread gets its own list of the
+        messages, and ``asyncio.to_thread`` carries the caller's context variables over.
+        """
+        if has_tool_images(messages) and resolve_responses_rules(self.model_client_config).image_limits is not None:
+            return await asyncio.to_thread(
+                partial(self._build_responses_request_body, messages=list(messages), **kwargs)
+            )
+        return self._build_responses_request_body(messages=messages, **kwargs)
+
     def _make_responses_transport(self, *, timeout: Optional[float]) -> OpenAIAccountResponsesTransport:
         """Build a per-call Responses transport.
 
@@ -579,7 +597,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         kwargs.pop("request_purpose", None)
         kwargs.pop("context_operation_id", None)
 
-        body = self._build_responses_request_body(
+        body = await self._request_body(
             messages=messages,
             tools=tools,
             temperature=temperature,
@@ -672,7 +690,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         kwargs.pop("request_purpose", None)
         kwargs.pop("context_operation_id", None)
 
-        body = self._build_responses_request_body(
+        body = await self._request_body(
             messages=messages,
             tools=tools,
             temperature=temperature,

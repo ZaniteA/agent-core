@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import base64
 import io
+import threading
 from typing import Any
 
 import pytest
@@ -23,6 +24,7 @@ from openjiuwen.core.foundation.llm import (
 from openjiuwen.core.foundation.llm.model_clients.openai_account_model_client import DEFAULT_OPENAI_ACCOUNT_BASE_URL
 from openjiuwen.core.foundation.llm.schema.message import OPENJIUWEN_TOOL_IMAGE_CALL_IDS_METADATA
 from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
+from openjiuwen.core.foundation.llm.utils import image_fit
 from openjiuwen.core.foundation.llm.utils.responses_plan import resolve_request_plan
 from openjiuwen.core.foundation.llm.utils.responses_utils import build_request_body
 from tests.unit_tests.fixtures.fake_llm_servers import fake_model_server  # noqa: F401  (a fixture)
@@ -232,3 +234,40 @@ async def test_a_caller_summary_keeps_its_mark_through_the_layout_retry(fake_mod
     bodies = [request.body for request in fake_model_server.requests]
     assert [_layout(body) for body in bodies] == ["inside", "separate"]
     assert [body["reasoning"].get("summary") for body in bodies] == ["concise", "concise"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("call", ["invoke", "stream"])
+async def test_tool_images_are_fitted_off_the_event_loop(fake_model_server, monkeypatch, call):
+    image_fit._clear_cache()
+    threads = []
+    fit = image_fit._fit
+    monkeypatch.setattr(image_fit, "_fit", lambda *args: threads.append(threading.get_ident()) or fit(*args))
+    fake_model_server.add_reply(text="A cat.")
+    model = _model("api_key")
+
+    if call == "invoke":
+        await model.invoke(_HISTORY)
+    else:
+        [chunk async for chunk in model.stream(_HISTORY)]
+
+    assert threads, "the tool image was fitted"
+    assert threading.get_ident() not in threads, "fitting ran on the event loop"
+
+
+@pytest.mark.asyncio
+async def test_a_request_without_tool_images_is_built_on_the_event_loop(fake_model_server, monkeypatch):
+    model = _model("api_key")
+    threads = []
+    build = model._client._build_responses_request_body
+
+    def recorded(**kwargs):
+        threads.append(threading.get_ident())
+        return build(**kwargs)
+
+    monkeypatch.setattr(model._client, "_build_responses_request_body", recorded)
+    fake_model_server.add_reply(text="Hello.")
+
+    await model.invoke("Hello.")
+
+    assert threads == [threading.get_ident()]
