@@ -29,6 +29,7 @@ from openjiuwen.core.session.stream.base import OutputSchema
 from openjiuwen.core.single_agent.interrupt.answers import interrupt_answer
 from openjiuwen.core.single_agent.interrupt.response import InterruptKind
 from openjiuwen.core.single_agent.interrupt.state import PendingInterrupt, match_answers
+from openjiuwen.harness.stream_restart import LLM_STREAM_RESTART, AnswerStart
 from openjiuwen.harness_protocol import (
     TERMINAL_TURN_EVENT_KINDS,
     AbortMode,
@@ -54,6 +55,7 @@ from openjiuwen.harness_protocol import (
     OutputChannel,
     OutputEvent,
     OutputOperation,
+    ProviderEvent,
     ProviderInteractionRequest,
     ProviderInteractionResponse,
     SendReceipt,
@@ -76,6 +78,9 @@ EventObserver = Callable[[HarnessEvent], Awaitable[None]]
 ProviderInteractionHandler = Callable[[ProviderInteractionRequest], Awaitable[ProviderInteractionResponse]]
 INTERACTIVE_INPUT_KIND = "interactive_input"
 TURN_LIFECYCLE = "turn_lifecycle"
+# A provider event of this type (the native harnesses send it) means the model answer streaming
+# restarts; it is passed on as the frame DeepAgent writes for it, so the partial answer is dropped.
+STREAM_RESTART = LLM_STREAM_RESTART
 _END: Any = object()
 
 
@@ -169,6 +174,8 @@ class HarnessIOAdapter:
         # Answer text emitted since the turn started or its last tool call:
         # the reply segment a host shows as one bubble.
         self._answer_segment: list[str] = []
+        # Drops a restarted answer's text from the segment, as DeepAgent's own readers drop it.
+        self._answer_start = AnswerStart()
         # Whether the turn streamed any answer text at all. Once it has, the
         # provider's ``final_output`` may only be that text again (Claude
         # falls back to the last text it saw), so it never stands in for an
@@ -500,10 +507,15 @@ class HarnessIOAdapter:
                     self._output_text.clear()
                     self._answer_segment.clear()
                     self._turn_streamed_answer = False
+                answer_chunk_type = _answer_chunk_type(payload)
+                if answer_chunk_type is not None:
+                    self._answer_start.see(answer_chunk_type, self._answer_segment)
                 if isinstance(payload, OutputEvent):
                     chunk = self._project_output(payload)
                 elif isinstance(payload, ItemLifecycleEvent):
                     chunk = self._project_item(envelope.item_id, payload)
+                elif isinstance(payload, ProviderEvent) and payload.event_type == STREAM_RESTART:
+                    chunk = self._project_stream_restart(payload)
                 elif isinstance(payload, TurnLifecycleEvent) and self._emit_turn_lifecycle:
                     chunk = self._project_turn_lifecycle(envelope.turn_id, payload)
                 elif isinstance(payload, TurnLifecycleEvent):
@@ -653,6 +665,15 @@ class HarnessIOAdapter:
             )
         return None
 
+    def _project_stream_restart(self, event: ProviderEvent) -> OutputSchema:
+        """Pass a restarted model answer on as DeepAgent's ``llm_stream_restart`` frame."""
+        payload = json_value_to_builtin(event.payload)
+        return OutputSchema(
+            type=STREAM_RESTART,
+            index=self._next_output_index(),
+            payload=payload if isinstance(payload, dict) else {},
+        )
+
     def _interaction_chunk(self, request: HarnessInteractionRequest) -> OutputSchema:
         if isinstance(request, UserInputRequest):
             value: dict[str, Any] = {
@@ -691,6 +712,31 @@ def to_harness_input(content: Any) -> HarnessInput:
     if isinstance(content, (str, int, float, bool, list, tuple, dict)) or content is None:
         return HarnessInput(content=content)
     return HarnessInput(content=str(content))
+
+
+def _answer_chunk_type(event: Any) -> str | None:
+    """The chunk ``AnswerStart`` sees for an event, or None when the event changes nothing.
+
+    An output delta is answer text (``llm_output``), and a provider event is the frame of its
+    type: a usage report ends an answer, a restart drops it. A model item's start and updates
+    count as answer chunks (``llm_stream_event``), as DeepAgent's update frames do, so a
+    restarted call that showed only a tool call being written starts an answer of its own. An
+    item's completion changes nothing, and no model item ends an answer, since items come
+    between the text pieces of one answer (a reply can hold several message items). Output
+    snapshots don't count as text: the native harnesses send them at a restart, after the
+    partial text and any usage report. Any other event, such as a tool item, ends an answer.
+
+    A host without ``HostCapability.MODEL_STREAM_OBSERVATION`` gets no event from a restarted
+    call that showed only a tool call being written, so its closing answer then also drops an
+    earlier reply that no tool call followed.
+    """
+    if isinstance(event, ProviderEvent):
+        return event.event_type
+    if isinstance(event, OutputEvent):
+        return "llm_output" if event.operation is OutputOperation.DELTA else None
+    if isinstance(event, ItemLifecycleEvent) and event.item_type != "tool":
+        return None if event.kind is ItemEventKind.COMPLETED else "llm_stream_event"
+    return type(event).__name__
 
 
 def _response_for(request: HarnessInteractionRequest, value: Any) -> HarnessInteractionResponse:
@@ -783,6 +829,7 @@ __all__ = [
     "HarnessIOAdapter",
     "INTERACTIVE_INPUT_KIND",
     "ProviderInteractionHandler",
+    "STREAM_RESTART",
     "TURN_LIFECYCLE",
     "to_harness_input",
 ]
