@@ -22,7 +22,8 @@ request's input (just before the reply), ``count`` every definition the request 
 ``digest`` a hash of them all, top-level first, then the announcements in input order.
 :func:`plan_tool_layout` rebuilds the next request from those notes: the same top-level list,
 each earlier announcement again just before the reply it was made for, and the new tools at the
-end. Tools are matched by name (by type for a tool without one).
+end. Tools are matched by name; a tool without one (a built-in tool) by its type and a hash of its
+whole definition, so two of one type, such as two MCP servers, stay apart.
 
 Only function tools are announced. The ChatGPT login takes a built-in tool such as
 ``web_search`` in the item without an error, but the model never gets it.
@@ -87,13 +88,6 @@ def plan_tool_layout(
     how the earlier requests were laid out. See the module docstring for the rules.
     """
     tools = list(tools)
-    by_key: dict[str, dict[str, Any]] = {}
-    for tool in tools:
-        key = _tool_key(tool)
-        if key is None or key in by_key:
-            return ToolLayout(tools, reset_reason="the tools have no unique names")
-        by_key[key] = tool
-
     replies = list(_saved_replies(messages))
     base = None
     for index in range(len(replies) - 1, -1, -1):
@@ -108,6 +102,13 @@ def plan_tool_layout(
         # The first request, or a history without notes: nothing to keep the same.
         reason = "no earlier reply notes how its tools were sent" if replies else None
         return ToolLayout(tools, reset_reason=reason)
+
+    by_key: dict[str, dict[str, Any]] = {}
+    for tool in tools:
+        key = _tool_key(tool)
+        if key is None or key in by_key:
+            return ToolLayout(tools, reset_reason="the tools have no unique names")
+        by_key[key] = tool
 
     base_index, base_note = base
     top = base_note["top"]
@@ -136,7 +137,7 @@ def plan_tool_layout(
 
     known_names = set(known)
     added = [(key, tool) for key, tool in by_key.items() if key not in known_names]
-    not_functions = [key for key, tool in added if tool.get("type") != "function"]
+    not_functions = [_label(tool) for _, tool in added if tool.get("type") != "function"]
     if not_functions:
         return ToolLayout(tools, reset_reason=f"tools other than functions were added: {', '.join(not_functions)}")
     return ToolLayout(
@@ -235,10 +236,19 @@ def _names(value: Any) -> bool:
 
 
 def _tool_key(tool: Any) -> Optional[str]:
+    """How ``tool`` is matched across requests (see the module docstring), or None when it can't be."""
     if not isinstance(tool, Mapping):
         return None
-    key = tool.get("name") or tool.get("type")
-    return key if isinstance(key, str) and key else None
+    name = tool.get("name")
+    if isinstance(name, str) and name:
+        return name
+    kind = tool.get("type")
+    return f"{kind}#{_digest([tool])[:12]}" if isinstance(kind, str) and kind else None
+
+
+def _label(tool: Mapping[str, Any]) -> str:
+    """How ``tool`` is named in a log line: by name, else by type."""
+    return str(tool.get("name") or tool.get("type"))
 
 
 def _announced_tools(item: Mapping[str, Any]) -> list[dict[str, Any]]:
