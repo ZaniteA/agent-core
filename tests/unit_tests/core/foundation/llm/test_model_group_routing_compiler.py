@@ -376,9 +376,10 @@ def _group_with_routes(strategy, *api_modes):
     return {"model_group_id": "group-1", "routing": {"strategy": strategy}, "routes": routes}
 
 
-def test_routed_model_group_warns_that_responses_routes_stay_on_chat():
+@pytest.mark.parametrize("api_mode", ["responses", LLMApiMode.Responses], ids=["string", "enum"])
+def test_routed_model_group_warns_that_responses_routes_stay_on_chat(api_mode):
     with patch("openjiuwen.core.foundation.llm.routing.compiler.llm_logger") as logger:
-        compiled = compile_model_selection(_group_with_routes("ordered-failover", "responses", None))
+        compiled = compile_model_selection(_group_with_routes("ordered-failover", api_mode, None))
 
     assert compiled.model_client_config.client_provider == ProviderType.IntelliRouter.value
     assert [call.args[1:] for call in logger.warning.call_args_list] == [("group-1", "route-0")]
