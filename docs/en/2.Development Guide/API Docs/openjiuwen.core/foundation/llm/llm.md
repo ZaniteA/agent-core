@@ -288,6 +288,8 @@ Settings written for Chat Completions are handled before the request goes out (`
 
 Tools of a type other than `function` (`web_search`, `mcp`, `namespace`, ...) go out unchanged, and function tools keep extra keys such as `defer_loading`. Which tool types work depends on the provider: some, such as DeepSeek, Qwen, vLLM and SGLang, ignore a tool type they don't support with no error.
 
+`init_model(api_mode=...)` and `ReActAgentConfig.configure_model_client(api_mode=...)` choose the mode; left unset, it is Chat Completions. In Responses mode a GLM Chat Completions base (`.../paas/v4` on `open.bigmodel.cn` or `api.z.ai`) is refused when the client is built, and the error names GLM's Responses base. A 404 or 405 from `/responses` adds a hint to check `api_base`.
+
 **Parameters**:
 
 * **model_config** (ModelRequestConfig): Model request parameters.
