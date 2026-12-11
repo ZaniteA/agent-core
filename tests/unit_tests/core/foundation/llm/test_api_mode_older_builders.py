@@ -61,9 +61,14 @@ def _model_config(**extras) -> ModelConfig:
 
 
 @pytest.mark.parametrize("build", _BUILDERS)
+@pytest.mark.parametrize(
+    ("mode_extras", "expected_mode", "expected_client"),
+    [({"api_mode": "responses"}, LLMApiMode.Responses, ResponsesModelClient), ({}, None, OpenAIModelClient)],
+    ids=["responses", "unset"],
+)
 @pytest.mark.asyncio
-async def test_api_mode_in_model_info_chooses_the_responses_client(build) -> None:
-    model_config = _model_config(api_mode="responses", reasoning_effort="high")
+async def test_api_mode_in_model_info_chooses_the_client(build, mode_extras, expected_mode, expected_client) -> None:
+    model_config = _model_config(reasoning_effort="high", **mode_extras)
     try:
         model = await build(model_config)
     finally:
@@ -71,23 +76,8 @@ async def test_api_mode_in_model_info_chooses_the_responses_client(build) -> Non
             model_config.model_info.api_key, model_config.model_info.api_base, model_config.model_provider,
         ))
 
-    assert model.model_client_config.api_mode == LLMApiMode.Responses
-    assert isinstance(model._client, ResponsesModelClient)
+    assert model.model_client_config.api_mode == expected_mode
+    assert type(model._client) is expected_client
     request_extras = model.model_config.model_extra or {}
     assert "api_mode" not in request_extras
     assert request_extras.get("reasoning_effort") == "high"
-
-
-@pytest.mark.parametrize("build", _BUILDERS)
-@pytest.mark.asyncio
-async def test_model_info_without_api_mode_stays_on_chat(build) -> None:
-    model_config = _model_config()
-    try:
-        model = await build(model_config)
-    finally:
-        Runner.resource_mgr.remove_model(model_id=generate_key(
-            model_config.model_info.api_key, model_config.model_info.api_base, model_config.model_provider,
-        ))
-
-    assert model.model_client_config.api_mode is None
-    assert type(model._client) is OpenAIModelClient
