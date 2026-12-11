@@ -31,11 +31,10 @@ def test_api_modes_match_the_sdk_values() -> None:
     assert API_MODES == tuple(mode.value for mode in LLMApiMode)
 
 
-def test_api_mode_unset_means_chat(no_user_settings) -> None:
+def test_api_mode_priority_is_argument_then_env_then_settings(no_user_settings, monkeypatch) -> None:
+    # Unset everywhere: "" (Chat Completions).
     assert load_config().api_mode == ""
 
-
-def test_api_mode_priority_is_argument_then_env_then_settings(no_user_settings, monkeypatch) -> None:
     no_user_settings["apiMode"] = "anthropic_messages"
     assert load_config().api_mode == "anthropic_messages"
 

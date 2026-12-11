@@ -52,18 +52,16 @@ def _worker_after_start(runtime: BrowserAgentRuntime):
     return service._browser_agent
 
 
-def test_runtime_api_mode_reaches_the_worker_model() -> None:
-    worker = _worker_after_start(_runtime(api_mode="responses"))
+@pytest.mark.parametrize(
+    ("mode_kwargs", "expected_mode", "expected_client"),
+    [({"api_mode": "responses"}, LLMApiMode.Responses, ResponsesModelClient), ({}, None, OpenAIModelClient)],
+    ids=["responses", "unset"],
+)
+def test_runtime_api_mode_reaches_the_worker_model(mode_kwargs, expected_mode, expected_client) -> None:
+    worker = _worker_after_start(_runtime(**mode_kwargs))
 
-    assert worker.config.model_client_config.api_mode == LLMApiMode.Responses
-    assert isinstance(worker.get_llm()._client, ResponsesModelClient)
-
-
-def test_runtime_without_api_mode_keeps_the_worker_on_chat() -> None:
-    worker = _worker_after_start(_runtime())
-
-    assert worker.config.model_client_config.api_mode is None
-    assert type(worker.get_llm()._client) is OpenAIModelClient
+    assert worker.config.model_client_config.api_mode == expected_mode
+    assert type(worker.get_llm()._client) is expected_client
 
 
 @pytest.mark.parametrize(("env", "expected"), [({"MODEL_API_MODE": "responses"}, "responses"), ({}, None)])
