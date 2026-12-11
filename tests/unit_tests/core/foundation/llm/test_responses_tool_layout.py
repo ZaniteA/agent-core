@@ -45,6 +45,12 @@ def _tool(name: str, description: str = "") -> dict:
 
 LOOKUP, PRICE, NEWS, CHART = _tool("lookup_code"), _tool("get_price"), _tool("get_news"), _tool("draw_chart")
 SEARCH = {"type": "web_search"}
+# Two remote MCP servers: built-in tools of one type, told apart only by their labels.
+GITHUB, SLACK = (
+    {"type": "mcp", "server_label": label, "server_url": f"https://{label}.example.com/mcp",
+     "require_approval": "never"}
+    for label in ("github", "slack")
+)
 
 
 def _saved(note, origin=_PLAN.origin) -> dict:
@@ -150,6 +156,36 @@ def test_layout_resets_to_the_full_list(monkeypatch, rounds, options, reason):
     assert bodies[-1]["tools"] == rounds[-1]
     assert _announced(bodies[-1]) == []
     assert log.lines == [f"Responses request sends the whole tool list at the top again: {reason}."]
+
+
+def test_built_in_tools_of_one_type_keep_the_layout(monkeypatch):
+    """Two MCP servers stay apart, so a function tool added later is still announced, and nothing resets."""
+    log = _Log()
+    monkeypatch.setattr(responses_utils, "logger", log)
+
+    bodies = _task([[LOOKUP, GITHUB, SLACK], [LOOKUP, GITHUB, SLACK, PRICE]])
+
+    assert bodies[1]["tools"] == bodies[0]["tools"] == [LOOKUP, GITHUB, SLACK]
+    assert _announced(bodies[1]) == [(3, ["get_price"])]
+    assert log.lines == ["Responses request announces tools added mid-task: get_price"]
+
+
+@pytest.mark.parametrize(("rounds", "lines"), [
+    # Nothing was laid out before, so nothing is sent "again".
+    pytest.param([[LOOKUP, _tool("lookup_code", "Twice.")]], [], id="first_request"),
+    pytest.param([[LOOKUP], [LOOKUP, _tool("lookup_code", "Twice.")]],
+                 ["Responses request sends the whole tool list at the top again: the tools have no unique names."],
+                 id="after_a_layout"),
+])
+def test_tools_without_unique_names_go_at_the_top(monkeypatch, rounds, lines):
+    log = _Log()
+    monkeypatch.setattr(responses_utils, "logger", log)
+
+    bodies = _task(rounds)
+
+    assert bodies[-1]["tools"] == rounds[-1]
+    assert _announced(bodies[-1]) == []
+    assert log.lines == lines
 
 
 def test_layout_resets_when_a_context_cut_drops_an_announcement(monkeypatch):
