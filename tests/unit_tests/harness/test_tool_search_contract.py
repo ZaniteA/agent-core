@@ -32,6 +32,7 @@ from openjiuwen.core.single_agent.rail.base import (
 from openjiuwen.harness.manifest.harness_elements import _build_progressive_tool_rail
 from openjiuwen.harness.prompts.builder import PromptSection, SystemPromptBuilder
 from openjiuwen.harness.prompts.sections.progressive_tool_rail import build_progressive_tool_rules_prompt
+from openjiuwen.harness.prompts.tools.tool_call import DESCRIPTION as TOOL_CALL_DESCRIPTION
 from openjiuwen.harness.prompts.tools.tool_search import tool_search_description
 from openjiuwen.harness.rails.progressive_tool_rail import ProgressiveToolRail
 from openjiuwen.harness.schema.config import DeepAgentConfig
@@ -619,6 +620,29 @@ async def test_direct_mode_offers_found_tools_in_the_order_found():
     assert _names(ctx) == ["tool_search", "tool_call", "slack_send_message", "cron_create_job"]
     assert ctx.inputs.tools[0].description == tool_search_description("cn", "direct")
     assert "按它自己的名称直接调用" in agent.system_prompt_builder.build()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("exposure", "language", "says"), [
+    pytest.param("direct", "cn", "请按其自身名称直接调用", id="direct_cn"),
+    pytest.param("direct", "en", "call a result directly by its own name", id="direct_en"),
+    pytest.param("relay", "en", "do not call a result tool by its own name", id="relay_guard"),
+])
+async def test_tool_call_description_follows_the_exposure(exposure, language, says):
+    """Direct mode's tool_call says to call found tools by name; relay keeps the card's text (the guard)."""
+
+    rail, agent, _manager = _rail_and_agent(exposure=exposure)
+    rail.seed_cached_tools(all_tool_infos=[_CRON_INFO])
+    ctx = _model_call_ctx(agent, _FakeSession())
+    agent.system_prompt_builder = SystemPromptBuilder(language=language)
+    card_text = TOOL_CALL_DESCRIPTION[language]
+    ctx.inputs.tools[1] = ToolInfo(name="tool_call", description=card_text)
+
+    await rail.before_model_call(ctx)
+
+    (tool_call,) = [tool for tool in ctx.inputs.tools if tool.name == "tool_call"]
+    assert says in tool_call.description
+    assert (tool_call.description == card_text) is (exposure == "relay")
 
 
 @pytest.mark.asyncio
