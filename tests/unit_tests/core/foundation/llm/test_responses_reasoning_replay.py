@@ -850,6 +850,23 @@ async def test_a_summary_the_caller_set_is_sent_as_given_even_when_refused(fake_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("client", _BOTH_CLIENTS)
+async def test_a_caller_summary_left_after_a_refused_thinking_off_still_fails_as_given(fake_model_server, client):
+    """The thinking-off retry rebuilds ``reasoning``; the caller's summary in it stays theirs and is not retried."""
+    fake_model_server.add_error(400, "Unsupported value: 'none' is not supported with this model.",
+                                param="reasoning.effort", code="unsupported_value")
+    fake_model_server.add_error(400, "Invalid value: 'concise'.", param="reasoning.summary")
+    model = Model(_config(client), ModelRequestConfig(model=_MODEL))
+
+    with pytest.raises(BaseError, match="concise"):
+        await model.invoke("hello", reasoning={"effort": "none", "summary": "concise"})
+
+    assert [request.body.get("reasoning") for request in fake_model_server.requests] == [
+        {"effort": "none", "summary": "concise"}, {"summary": "concise"}
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client", _BOTH_CLIENTS)
 async def test_a_refusal_whose_param_names_another_field_is_not_a_summary_refusal(fake_model_server, client):
     """``param`` decides: an error about the effort that also speaks of summaries fails as given."""
     fake_model_server.add_error(400, "This reasoning.effort value can't be used with a reasoning summary.",
