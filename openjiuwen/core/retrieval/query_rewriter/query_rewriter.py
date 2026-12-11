@@ -25,7 +25,7 @@ from openjiuwen.core.foundation.llm import (
     ModelRequestConfig,
     SystemMessage,
 )
-from openjiuwen.core.foundation.llm.schema.mode_info import ModelConfig, split_api_mode
+from openjiuwen.core.foundation.llm.schema.mode_info import ModelConfig
 from openjiuwen.core.foundation.llm.output_parsers.json_output_parser import JsonOutputParser
 
 
@@ -261,7 +261,6 @@ class QueryRewriter:
                 verify_ssl=verify_ssl,
                 ssl_cert=ssl_cert,
                 custom_headers=getattr(mi, "custom_headers", None),
-                api_mode=split_api_mode(mi.model_extra)[0],
             ),
             model_config=ModelRequestConfig(
                 model=self.model_config.model_info.model_name,
