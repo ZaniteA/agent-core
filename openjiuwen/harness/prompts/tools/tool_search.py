@@ -9,7 +9,7 @@ from openjiuwen.harness.prompts.tools.base import ToolMetadataProvider
 
 
 # How a found tool is run: the one sentence of the description that differs by mode.
-_RESULT_USE: Dict[str, Dict[str, str]] = {
+_RESULT_USE: dict[str, dict[str, str]] = {
     "relay": {
         "cn": "搜索结果不会加入顶层 tools；要执行搜索结果，必须下一轮调用固定的 tool_call，并使用返回的准确工具名称和参数。",
         "en": (
@@ -26,7 +26,7 @@ _RESULT_USE: Dict[str, Dict[str, str]] = {
     },
 }
 
-_DESCRIPTION_HEAD: Dict[str, str] = {
+_DESCRIPTION_HEAD: dict[str, str] = {
     "cn": (
         "根据用户意图搜索已注册且可用的 deferred 工具。"
         "当 direct 工具不能明确支持用户所需能力，或者你不确定应该使用哪个工具时，调用本工具。"
@@ -44,7 +44,7 @@ _DESCRIPTION_HEAD: Dict[str, str] = {
     ),
 }
 
-_DESCRIPTION_TAIL: Dict[str, str] = {
+_DESCRIPTION_TAIL: dict[str, str] = {
     "cn": (
         "只返回当前仍注册且可用的 deferred 工具。当前目录和当前注册表是判断当前能力的唯一依据；"
         "历史消息、历史成功结果，或其它工具/子代理描述中的名称不能恢复当前已删除或已修改的工具。"

@@ -109,7 +109,7 @@ PROGRESSIVE_TOOL_RULES_BODY: Dict[str, str] = {
 }
 
 # Direct mode: found tools join the tool list and are called by their own name.
-PROGRESSIVE_TOOL_RULES_BODY_DIRECT: Dict[str, str] = {
+PROGRESSIVE_TOOL_RULES_BODY_DIRECT: dict[str, str] = {
     "cn": (
         "当前启用了渐进式工具加载。工具分为两类：\n"
         "- direct 工具：可以直接调用。\n"

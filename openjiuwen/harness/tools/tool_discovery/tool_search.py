@@ -16,7 +16,7 @@ from openjiuwen.harness.tools.base_tool import ToolOutput
 
 
 # Closing line of a direct-mode result: the found tools join the tool list.
-_DIRECT_RESULT_NOTE: Dict[str, str] = {
+_DIRECT_RESULT_NOTE: dict[str, str] = {
     "cn": "从下一步起，这些工具会出现在你的工具列表中：请按它们自己的名称直接调用。",
     "en": "From your next step these tools are in your tool list: call them by their own name.",
 }
@@ -57,7 +57,7 @@ class ToolSearchTool(Tool):
         language: str = "cn",
         agent_id: Optional[str] = None,
         result_limit: int = DEFAULT_TOOL_SEARCH_LIMIT,
-        exposure_for: Optional[Callable[[Any], str]] = None,
+        exposure_for: Callable[[Any], str] | None = None,
     ):
         super().__init__(
             build_tool_card(self.TOOL_NAME, self.TOOL_ID, language, agent_id=agent_id)
