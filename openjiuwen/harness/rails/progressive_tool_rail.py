@@ -24,7 +24,7 @@ from openjiuwen.core.foundation.llm.utils.responses_plan import resolve_request_
 from openjiuwen.core.foundation.tool import Tool, ToolCard, ToolExposure, ToolInfo, ToolSearchInfo
 from openjiuwen.core.foundation.tool.schema import LOADED_TOOLS_KEY
 from openjiuwen.core.single_agent.interrupt.exception import ToolInterruptException
-from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
+from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, AgentTerminationReason
 from openjiuwen.harness.prompts.builder import SystemPromptBuilder
 from openjiuwen.harness.prompts.prompt_attachment_manager import PromptAttachmentKind
 from openjiuwen.harness.prompts.sections.progressive_tool_rail import (
@@ -166,7 +166,8 @@ class ProgressiveToolRail(DeepAgentRail):
         self._tool_search_registry: Any = None
         # Tools activate_tools registered for some sessions only: name -> (the card
         # it registered, the ids of the sessions that activated it). Other sessions
-        # don't see them in their tool list, the directory or search results.
+        # don't see them in their tool list, the directory or search results. A
+        # session lets go when its run ends; a tool no session holds is unregistered.
         self._session_tools: dict[str, tuple[ToolCard, set[str]]] = {}
 
     def _resolve_catalog_language(self, agent: Any = None) -> str:
@@ -296,7 +297,13 @@ class ProgressiveToolRail(DeepAgentRail):
         self._ensure_initial_deferred_catalog(ctx)
 
     async def after_invoke(self, ctx: AgentCallbackContext) -> None:
-        _ = ctx
+        """Release the tools activate_tools registered for this session, now that its run has ended.
+
+        A run that paused for input (a tool interrupt) keeps them for the run that resumes it.
+        """
+        if getattr(ctx, "termination_reason", None) == AgentTerminationReason.TOOL_INTERRUPT:
+            return
+        self._release_session_tools(getattr(ctx, "session", None))
 
     async def before_model_call(self, ctx: AgentCallbackContext) -> None:
         """Update builder sections and filter callable tools for the current turn."""
@@ -893,6 +900,13 @@ class ProgressiveToolRail(DeepAgentRail):
         their own name in every exposure mode, after the same checks as found tools:
         still registered, hidden and unchanged.
 
+        A tool new to the agent lives for the session's run: when the run ends, the
+        session lets go of it and it is unregistered, so a later task may register its
+        own tool under that name. A run that paused for input (a tool interrupt) keeps
+        it for the run that resumes it, and a ``Tool`` that several sessions activated
+        stays until the last of their runs ends. The session's own activations end with
+        its run too.
+
         Args:
             session: The task's session (the one its rails see as ``ctx.session``).
             names: Names of registered hidden tools, or ``Tool`` objects.
@@ -903,7 +917,8 @@ class ProgressiveToolRail(DeepAgentRail):
         Raises:
             BaseError: Before anything changes, for an unknown name, a tool that is
                 already visible to every session, one of this rail's helper tools,
-                or a new tool whose name another tool already holds.
+                or a new tool whose name another tool already holds; and when a new
+                tool can't be registered, after undoing the batch's registrations.
         """
         if session is None:
             raise build_error(StatusCode.AGENT_TOOL_NOT_FOUND, error_msg="activate_tools needs the task's session")
@@ -922,18 +937,8 @@ class ProgressiveToolRail(DeepAgentRail):
                 error_msg="activate_tools needs a session with an id to register a new tool",
             )
 
-        for name, (card, tool) in planned.items():
-            if tool is not None and registry.get(name) is None:
-                card.exposure = ToolExposure.DEFERRED
-                card.set_exposure_declared(True)
-                result = registry.add_ability(card, tool)
-                if not getattr(result, "added", False):
-                    raise build_error(
-                        StatusCode.TOOL_CARD_INVALID,
-                        card=name,
-                        reason="activate_tools could not register the tool",
-                    )
-                self._session_tools[name] = (card, set())
+        self._register_session_tools(registry, planned)
+        for name, (card, _tool) in planned.items():
             if self._is_session_tool_card(card):
                 self._session_tools[name][1].add(session_id)
 
@@ -946,6 +951,59 @@ class ProgressiveToolRail(DeepAgentRail):
         self._append_trace(session, {"action": "activate_tools", "names": activated})
         logger.info("[ProgressiveToolRail] activated tools for one session: %s", activated)
         return activated
+
+    def _register_session_tools(self, registry: Any, planned: dict[str, tuple[ToolCard, Tool | None]]) -> None:
+        """Register the planned tools new to the agent, hidden; all of them or, on a failure, none."""
+        previous: dict[str, tuple[ToolExposure, bool | None]] = {}
+        try:
+            for name, (card, tool) in planned.items():
+                if tool is None or registry.get(name) is not None:
+                    continue
+                previous[name] = (card.exposure, card.get_exposure_declared())
+                card.exposure = ToolExposure.DEFERRED
+                card.set_exposure_declared(True)
+                result = registry.add_ability(card, tool)
+                if not getattr(result, "added", False):
+                    raise build_error(
+                        StatusCode.TOOL_CARD_INVALID,
+                        card=name,
+                        reason="activate_tools could not register the tool",
+                    )
+                self._session_tools[name] = (card, set())
+        except Exception:
+            for name, (exposure, declared) in previous.items():
+                card = planned[name][0]
+                if self._is_session_tool_card(card):
+                    self._unregister_session_tool(name)
+                card.exposure = exposure
+                card.set_exposure_declared(declared)
+            raise
+
+    def _release_session_tools(self, session: Any) -> None:
+        """Let this session go of the tools activate_tools registered; unregister those no session holds."""
+        session_id = _session_id_of(session)
+        released: set[str] = set()
+        for name, (_card, owners) in list(self._session_tools.items()):
+            if session_id is None or session_id not in owners:
+                continue
+            owners.discard(session_id)
+            released.add(name)
+            if not owners:
+                self._unregister_session_tool(name)
+        if released:
+            self._invalidate_discovered_tools(session, released)
+            logger.info("[ProgressiveToolRail] released activated tools of an ended run: %s", sorted(released))
+
+    def _unregister_session_tool(self, name: str) -> None:
+        """Forget the tool activate_tools registered as ``name``; unregister it while it still holds the name."""
+        card, _owners = self._session_tools.pop(name)
+        registry = self._tool_search_registry
+        if registry is None or registry.get(name) is not card:
+            return
+        try:
+            registry.remove_ability(name)
+        except Exception as exc:
+            logger.warning("[ProgressiveToolRail] failed to remove activated tool '%s': %s", name, exc)
 
     def _activation_card(
         self,
