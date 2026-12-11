@@ -292,9 +292,10 @@ async def test_not_found_from_responses_adds_an_address_hint(api_base, shown_add
         await _call(model, stream=stream)
 
     message = str(error.value)
-    assert f"Error code: {status_code} - Not Found" in message
+    # The provider's text ends with a full stop before the hint starts.
+    assert f"Error code: {status_code} - Not Found. A 404 or 405 can also mean" in message
     assert f"this address ({shown_address}) has no Responses API" in message
-    assert "leave api_mode unset to use Chat Completions" in message
+    assert "With an API key, leaving api_mode unset uses Chat Completions instead." in message
     assert "secret" not in message and "key=abc" not in message
 
 
