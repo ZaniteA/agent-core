@@ -16,6 +16,7 @@ from openjiuwen.core.common.exception.errors import BaseError
 from openjiuwen.core.context_engine.context.context import SessionModelContext
 from openjiuwen.core.context_engine.schema.config import ContextEngineConfig
 from openjiuwen.core.foundation.llm import AssistantMessage, BaseMessage, UserMessage
+from openjiuwen.core.foundation.llm.model_clients.responses_model_client import ResponsesModelClient
 from openjiuwen.core.foundation.llm.schema.mode_info import BaseModelInfo, ModelConfig
 from openjiuwen.core.retrieval.query_rewriter.query_rewriter import (
     QueryRewriter,
@@ -126,6 +127,23 @@ class TestQueryRewriterModelConfigPropagation:
 
         model_client_config = mock_model.call_args.kwargs["model_client_config"]
         assert model_client_config.custom_headers == {"X-Tenant": "tenant-a"}
+
+    def test_init_takes_api_mode_from_model_info(self, session_context):
+        """api_mode in model_info chooses the client, as it does for the agents' model_info builders."""
+        cfg = ModelConfig(
+            model_provider="OpenAI",
+            model_info=BaseModelInfo(
+                api_key="test-key",
+                api_base="https://test.api",
+                model_name="gpt-4",
+                verify_ssl=False,
+                api_mode="responses",
+            ),
+        )
+
+        rewriter = QueryRewriter(cfg=cfg, ctx=session_context, compress_range=5)
+
+        assert type(rewriter.llm._client) is ResponsesModelClient
 
 
 # =============================================================================
