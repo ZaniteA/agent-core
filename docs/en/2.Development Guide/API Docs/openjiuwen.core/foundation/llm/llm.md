@@ -292,6 +292,8 @@ Settings written for Chat Completions are translated:
 
 Tools of a type other than `function` (`web_search`, `mcp`, ...) are sent unchanged; whether they work depends on the provider.
 
+On OpenAI's own API, the ChatGPT login and Kimi, a function tool added mid-task goes in an `additional_tools` input item, not the top-level `tools` list, so the cached start of the prompt stays the same. Each reply's `responses_items` notes how its tools were sent (`tool_layout`). A removed or changed tool, a new tool of another type, or a history that no longer matches the notes sends the whole list at the top again. A refused item is retried like a refused Chat field above, with those tools at the top. `extensions.responses.announce_tools: "off"` turns this off.
+
 **Parameters**:
 
 * **model_config** (ModelRequestConfig): Model request parameters.

@@ -296,6 +296,8 @@ class openjiuwen.core.foundation.llm.model_clients.responses_model_client.Respon
 
 类型不是 `function` 的工具（`web_search`、`mcp` 等）按原样发出；是否可用取决于 provider。
 
+在 OpenAI 自己的 API、ChatGPT 登录与 Kimi 上，任务中途新增的函数工具放入 `additional_tools` 输入项，而不是顶层 `tools` 列表，因此提示已缓存的开头保持不变。每次回复的 `responses_items` 会记录工具的发送方式（`tool_layout`）。移除或修改工具、新增其他类型的工具，或历史与记录不再相符时，完整列表重新放在顶层发送。被拒绝的输入项与上文被拒绝的 Chat 字段一样重试，只是把这些工具放在顶层。设置 `extensions.responses.announce_tools: "off"` 可关闭此行为。
+
 **参数**：
 
 * **model_config**(ModelRequestConfig)：模型请求参数。
