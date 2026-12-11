@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -31,6 +32,7 @@ _QUERY = {"type": "object", "properties": {"query": {"type": "string"}}, "requir
 _SEARCH = ToolSearchInfo(name="tool_search", description="Find tools by what they do.", parameters=_QUERY)
 _RELAY = ToolInfo(name="tool_call", description="Run a found tool.", parameters={"type": "object"})
 _PRICE = {"name": "get_price", "description": "Latest price of a stock code.", "parameters": {"type": "object"}}
+_NEWS = {"name": "get_news", "description": "Latest news on a stock code.", "parameters": {"type": "object"}}
 _NATIVE = {"type": "tool_search", "execution": "client", "description": "Find tools by what they do.",
            "parameters": _QUERY}
 _AS_FUNCTION = {"type": "function", "name": "tool_search", "description": "Find tools by what they do.",
@@ -90,6 +92,53 @@ def test_search_call_and_result_go_back_as_deepseek_items():
          "tools": [{"type": "function", **_PRICE}]},
         {"type": "function_call", "call_id": "call_2", "name": "get_price", "arguments": '{"code": "ACME"}'},
         {"type": "function_call_output", "call_id": "call_2", "output": "12.5"},
+    ]
+
+
+def _search(call_id: str, query: str) -> ToolCall:
+    return ToolCall(id=call_id, type="function", name="tool_search", arguments=json.dumps({"query": query}))
+
+
+def _found(call_id: str, *tools: dict) -> ToolMessage:
+    return ToolMessage(content=f"{len(tools)} tool(s) matched.", tool_call_id=call_id,
+                       metadata={"loaded_tools": list(tools)})
+
+
+@pytest.mark.parametrize(("history", "loaded"), [
+    pytest.param(
+        [UserMessage(content="Price and news of ACME?"),
+         AssistantMessage(content="", tool_calls=[_search("call_1", "price"), _search("call_2", "stock")]),
+         _found("call_1", _PRICE), _found("call_2", _PRICE, _NEWS)],
+        [["get_price"], ["get_news"]], id="same_turn",
+    ),
+    pytest.param(
+        [UserMessage(content="Price of ACME?"),
+         AssistantMessage(content="", tool_calls=[_search("call_1", "price")]), _found("call_1", _PRICE),
+         AssistantMessage(content="", tool_calls=[_search("call_2", "stock price")]), _found("call_2", _PRICE)],
+        [["get_price"], []], id="later_turn",
+    ),
+])
+def test_a_tool_loads_once_however_many_searches_find_it(history, loaded):
+    """DeepSeek refuses a request that loads one name twice ("Tool names must be unique")."""
+    body = _body(history, [_SEARCH])
+
+    outputs = [item for item in body["input"] if item.get("type") == "tool_search_output"]
+    assert [[tool["name"] for tool in item["tools"]] for item in outputs] == loaded
+
+
+def test_a_search_result_goes_only_to_its_own_call():
+    """A later call that reuses a search call's id gets its own result back as usual."""
+    price_call = ToolCall(id="call_1", type="function", name="get_price", arguments='{"code": "ACME"}')
+    history = _searched(
+        AssistantMessage(content="", tool_calls=[price_call]),
+        ToolMessage(content="12.5", tool_call_id="call_1"),
+    )
+
+    body = _body(history, [_SEARCH])
+
+    assert body["input"][-2:] == [
+        {"type": "function_call", "call_id": "call_1", "name": "get_price", "arguments": '{"code": "ACME"}'},
+        {"type": "function_call_output", "call_id": "call_1", "output": "12.5"},
     ]
 
 
