@@ -92,7 +92,7 @@ _ZHIPU_IMAGE_LIMITS = ImageLimits(max_bytes=5_000_000, max_side=6000)
 _DASHSCOPE_IMAGE_LIMITS = ImageLimits(
     max_data_url_chars=50 * 1_048_576, max_side=7680, min_side=11, max_aspect_ratio=200
 )
-_MINIMAX_IMAGE_LIMITS = ImageLimits(max_bytes=10 * 1_048_576, max_aspect_ratio=200)
+_MINIMAX_IMAGE_LIMITS = ImageLimits(max_bytes=10_000_000, max_aspect_ratio=200)
 
 
 DEFAULT_RESPONSES_RULES = ResponsesEndpointRules()
