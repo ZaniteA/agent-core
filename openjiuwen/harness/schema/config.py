@@ -339,7 +339,8 @@ class DeepAgentConfig:
     event_subagent_configs: Optional[List["SubAgentConfig"]] = None
     # How tools found by tool_search reach the model: "relay" (only through tool_call),
     # "direct" (added to the tool list, called by their own name) or "auto" (direct where
-    # the model announces new tools in place, relay elsewhere; decided once per session).
+    # the model announces new tools in place or loads found tools in place, as on DeepSeek's
+    # deepseek-flash; relay elsewhere; decided once per session).
     progressive_tool_discovered_exposure: Literal["relay", "direct", "auto"] = "relay"
 
     def __post_init__(self) -> None:
