@@ -71,14 +71,20 @@ class ResponsesExtensionConfig(BaseModel):
             client on the ChatGPT login. Any other new tool sends the whole list at the top. ``"off"``
             always sends the whole tool list at the top, as before.
             YAML's bare ``on`` and ``off`` work as for ``reasoning_replay``.
+        tool_search: ``"auto"`` (the default) declares a ``ToolSearchInfo`` tool as the provider's own
+            tool search where the client runs it (DeepSeek's deepseek-flash), so the tools a search
+            finds load in place and the cached start of the request is kept. ``"off"`` always sends
+            it as a function tool, as before. YAML's bare ``on`` and ``off`` work as for
+            ``reasoning_replay``.
     """
 
     model_config = {"extra": "forbid"}
 
     reasoning_replay: Literal["auto", "off"] = "auto"
     announce_tools: Literal["auto", "off"] = "auto"
+    tool_search: Literal["auto", "off"] = "auto"
 
-    @field_validator("reasoning_replay", "announce_tools", mode="before")
+    @field_validator("reasoning_replay", "announce_tools", "tool_search", mode="before")
     @classmethod
     def _yaml_switch(cls, value: Any) -> Any:
         # YAML reads an unquoted on/off as a boolean.

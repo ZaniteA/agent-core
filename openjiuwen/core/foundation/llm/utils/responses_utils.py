@@ -41,7 +41,8 @@ from openjiuwen.core.foundation.llm.utils.responses_tool_layout import (
     announcement_item,
     plan_tool_layout,
 )
-from openjiuwen.core.foundation.tool import ToolInfo
+from openjiuwen.core.foundation.tool import ToolInfo, ToolSearchInfo
+from openjiuwen.core.foundation.tool.schema import LOADED_TOOLS_KEY
 
 if TYPE_CHECKING:
     from openjiuwen.core.foundation.llm.utils.endpoint_profiles import ResponsesEndpointRules
@@ -152,18 +153,27 @@ def build_request_body(
     Where the plan announces tools (``plan.announces_tools``), a tool added since the earlier
     requests is announced with an ``additional_tools`` item at the end of the input, and the
     top-level list stays as it was (see ``responses_tool_layout``).
+
+    Where the plan loads searched tools (``plan.loads_searched_tools``), a ``ToolSearchInfo`` tool
+    is declared as the client-run ``tool_search``, its calls and results go back as
+    ``tool_search_call`` and ``tool_search_output`` items, and a tool a result loaded is left out
+    of the top-level list.
     """
     if not model:
         raise OpenAIAccountResponsesError("OpenAI account Responses request requires a model.")
 
     response_tools = convert_tools(tools)
+    search_name = _tool_search_name(tools) if plan is not None and plan.loads_searched_tools else None
     layout = (
         plan_tool_layout(messages, response_tools, origin=plan.origin)
         if plan is not None and plan.announces_tools and response_tools
         else None
     )
     instructions, input_items = convert_messages(
-        messages, plan=plan, tool_announcements=layout.earlier if layout is not None else None
+        messages,
+        plan=plan,
+        tool_announcements=layout.earlier if layout is not None else None,
+        tool_search_name=search_name,
     )
     if layout is not None:
         _log_tool_layout(layout)
@@ -188,7 +198,10 @@ def build_request_body(
             body[key] = value
 
     if response_tools:
-        body["tools"] = layout.tools if layout is not None else response_tools
+        top_level = layout.tools if layout is not None else response_tools
+        if search_name:
+            top_level = _with_client_tool_search(top_level, search_name, input_items)
+        body["tools"] = top_level
         body["parallel_tool_calls"] = parallel_tool_calls
         if tool_choice is not None:
             body["tool_choice"] = tool_choice
@@ -299,6 +312,7 @@ def convert_messages(
     *,
     plan: Optional[ResponsesRequestPlan] = None,
     tool_announcements: Optional[Mapping[int, dict[str, Any]]] = None,
+    tool_search_name: Optional[str] = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Map OpenJiuwen messages to Responses ``instructions`` and ``input``.
 
@@ -307,10 +321,14 @@ def convert_messages(
     names (see :class:`_ReasoningReplay`).
     ``tool_announcements`` maps the position of a message in ``messages`` to an ``additional_tools``
     item, which goes just before that message's first item.
+    ``tool_search_name`` names the tool declared as the client-run ``tool_search``: a call of it
+    goes as a ``tool_search_call`` item, and its result as a ``tool_search_output`` item holding
+    the tools the result loads.
     """
     instructions: list[str] = []
     inputs: list[dict[str, Any]] = []
     fallback_tool_call_index = 0
+    search_call_ids: set[str] = set()
     replay = _ReasoningReplay.for_plan(plan)
 
     for position, message in enumerate(_message_dicts(messages)):
@@ -331,6 +349,9 @@ def convert_messages(
             continue
 
         if role == "tool":
+            if str(message.get("tool_call_id") or message.get("call_id") or "").strip() in search_call_ids:
+                inputs.append(_tool_search_output_item(message))
+                continue
             tool_result = _tool_result_item(message, content_text)
             if tool_result is not None:
                 inputs.append(tool_result)
@@ -339,7 +360,11 @@ def convert_messages(
         if role == "assistant":
             call_items = []
             for tool_call in message.get("tool_calls") or []:
-                call_items.append(_response_input_tool_call(tool_call, fallback_index=fallback_tool_call_index))
+                call_item = _response_input_tool_call(tool_call, fallback_index=fallback_tool_call_index)
+                if tool_search_name and call_item["name"] == tool_search_name:
+                    call_item = _tool_search_call_item(call_item)
+                    search_call_ids.add(call_item["call_id"])
+                call_items.append(call_item)
                 fallback_tool_call_index += 1
             before_text, before_call = (
                 replay.placed_reasoning(message, has_text=bool(content_text), call_items=call_items)
@@ -380,9 +405,15 @@ def convert_tools(tools: Union[list[ToolInfo], list[dict], None]) -> list[dict[s
     return converted
 
 
-def parse_response(payload: dict[str, Any], *, model_name: str = "") -> AssistantMessage:
-    """Turn a complete Responses API payload into an ``AssistantMessage``."""
-    content_parts, reasoning_parts, tool_calls = _read_output_items(payload.get("output"))
+def parse_response(
+    payload: dict[str, Any], *, model_name: str = "", tool_search_name: Optional[str] = None
+) -> AssistantMessage:
+    """Turn a complete Responses API payload into an ``AssistantMessage``.
+
+    ``tool_search_name`` names the tool declared as the client-run ``tool_search``: a
+    ``tool_search_call`` item is read as a call of it. Without one, such an item is skipped.
+    """
+    content_parts, reasoning_parts, tool_calls = _read_output_items(payload.get("output"), tool_search_name)
     if not content_parts and payload.get("output_text"):
         content_parts.append(str(payload.get("output_text") or ""))
 
@@ -418,6 +449,10 @@ class ResponsesStreamParser:
     Reasoning parts (summary parts, ``reasoning_text`` parts, reasoning items)
     are separated by a newline, as :func:`parse_response` joins them.
 
+    With ``tool_search_name``, a client-run ``tool_search_call`` item is read as a call of the
+    tool of that name, the one the request declared as the ``tool_search``; the saved items keep
+    the item as it came.
+
     The stream ends with ``response.completed`` or ``response.incomplete``
     (:attr:`finished`); later events are ignored. ``response.failed``, ``error``
     and ``response.cancelled`` raise :class:`OpenAIAccountResponsesError`.
@@ -447,8 +482,10 @@ class ResponsesStreamParser:
         model_name: str = "",
         origin: Optional[Mapping[str, str]] = None,
         stream_events: bool = False,
+        tool_search_name: Optional[str] = None,
     ) -> None:
         self._model_name = model_name
+        self._tool_search_name = tool_search_name
         self._origin = dict(origin) if origin is not None else {"provider": "", "host": "", "model": model_name}
         # Items closed by output_item.done events, as (output index, item), in the order they closed.
         self._closed_output: list[tuple[Any, dict[str, Any]]] = []
@@ -652,6 +689,9 @@ class ResponsesStreamParser:
             return None
         self._closed_output.append((event.get("output_index"), item))
         item_type = item.get("type")
+        if item_type == "tool_search_call" and self._tool_search_name:
+            item = _tool_search_call_as_function_call(item, self._tool_search_name)
+            item_type = "function_call"
         if item_type in ("message", "reasoning", "function_call"):
             self._note_streamed_item(item.get("id"), item.get("call_id"))
         if item_type == "function_call":
@@ -1525,7 +1565,14 @@ def _message_dicts(messages: Union[str, list[BaseMessage], list[dict]]) -> list[
         if isinstance(item, dict):
             converted.append(dict(item))
         elif isinstance(item, ToolMessage):
-            converted.append({"role": item.role, "content": item.content, "tool_call_id": item.tool_call_id})
+            converted.append(
+                {
+                    "role": item.role,
+                    "content": item.content,
+                    "tool_call_id": item.tool_call_id,
+                    "metadata": item.metadata,
+                }
+            )
         elif isinstance(item, BaseMessage):
             converted.append(item.model_dump())
         else:
@@ -1683,6 +1730,106 @@ def _input_image_part(part: Any) -> Optional[dict[str, Any]]:
     return image
 
 
+def _goes_back_as_call(item: Mapping[str, Any], call_ids: Container[str]) -> bool:
+    """Whether a saved reply item is a tool call that goes back with the message.
+
+    A function call always is. A ``tool_search_call`` is when the message holds it as a tool call
+    (the client-run tool search); a provider's own search step isn't sent back.
+    """
+    item_type = item.get("type")
+    return item_type == "function_call" or (item_type == "tool_search_call" and item.get("call_id") in call_ids)
+
+
+def _tool_search_name(tools: Union[list[ToolInfo], list[dict], None]) -> Optional[str]:
+    """The name of the first ``ToolSearchInfo`` tool in ``tools``, or None."""
+    for tool in tools or ():
+        if isinstance(tool, ToolSearchInfo) and tool.name:
+            return tool.name
+    return None
+
+
+def client_tool_search_name(
+    body: Mapping[str, Any], tools: Union[list[ToolInfo], list[dict], None]
+) -> Optional[str]:
+    """The name a reply's ``tool_search_call`` is read under, or None.
+
+    That is the ``ToolSearchInfo`` tool's name, when ``body`` declares the client-run ``tool_search``.
+    """
+    for tool in body.get("tools") or ():
+        if isinstance(tool, Mapping) and tool.get("type") == "tool_search":
+            return _tool_search_name(tools)
+    return None
+
+
+def _with_client_tool_search(
+    tools: list[dict[str, Any]], search_name: str, input_items: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The top-level tools with ``search_name`` declared as the client-run ``tool_search``.
+
+    A function tool that a ``tool_search_output`` item of ``input_items`` loaded is left out: it is
+    available from that item on, and leaving it out keeps the top-level list, and so the cached
+    start of the request, as it was before the search.
+    """
+    loaded: set[str] = set()
+    for item in input_items:
+        if item.get("type") == "tool_search_output":
+            loaded.update(str(tool.get("name") or "") for tool in item["tools"])
+    declared = []
+    for tool in tools:
+        name = tool.get("name") if tool.get("type") == "function" else None
+        if name == search_name:
+            declared.append(
+                {
+                    "type": "tool_search",
+                    "execution": "client",
+                    "description": tool.get("description") or "",
+                    "parameters": tool.get("parameters") or {},
+                }
+            )
+        elif name not in loaded:
+            declared.append(tool)
+    return declared
+
+
+def _tool_search_call_item(call_item: dict[str, Any]) -> dict[str, Any]:
+    """A ``function_call`` item of the tool search, as the client-run ``tool_search_call`` item."""
+    try:
+        arguments = json.loads(call_item["arguments"])
+    except (TypeError, ValueError):
+        arguments = None
+    return {
+        "type": "tool_search_call",
+        "call_id": call_item["call_id"],
+        "execution": "client",
+        "arguments": arguments if isinstance(arguments, dict) else {},
+    }
+
+
+def _tool_search_output_item(message: dict[str, Any]) -> dict[str, Any]:
+    """The ``tool_search_output`` item for a result of the client-run tool search.
+
+    It holds the tools the result loads (``metadata["loaded_tools"]``) as function tools. A result
+    that lists none (nothing found, or the search failed) loads none.
+    """
+    metadata = message.get("metadata")
+    loaded = metadata.get(LOADED_TOOLS_KEY) if isinstance(metadata, Mapping) else None
+    tools = []
+    for tool in loaded if isinstance(loaded, list) else ():
+        if isinstance(tool, Mapping) and tool.get("name"):
+            tools.append(_function_tool(dict(tool), other_keys={}))
+    return {
+        "type": "tool_search_output",
+        "call_id": str(message.get("tool_call_id") or message.get("call_id") or "").strip(),
+        "execution": "client",
+        "tools": tools,
+    }
+
+
+def _tool_search_call_as_function_call(item: dict[str, Any], name: str) -> dict[str, Any]:
+    """A client-run ``tool_search_call`` item read as a ``function_call`` of the tool named ``name``."""
+    return {**item, "type": "function_call", "name": name, "arguments": item.get("arguments") or {}}
+
+
 def _tool_result_item(message: dict[str, Any], output: str) -> Optional[dict[str, Any]]:
     tool_call_id = str(message.get("tool_call_id") or message.get("call_id") or "").strip()
     if not tool_call_id:
@@ -1746,7 +1893,8 @@ class _ReasoningReplay:
 
     Text and tool calls always come from the message. A saved reasoning item goes just before
     the first item that followed it in the reply: before the message's text for a ``message``
-    item, before the tool call with the same ``call_id`` for a ``function_call``. Only the
+    item, before the tool call with the same ``call_id`` for a ``function_call`` (or a client-run
+    ``tool_search_call`` the message still holds as a tool call). Only the
     reply's own saved items are matched, since some providers number call ids per reply. A
     reasoning item whose text or tool call the message no longer has (compressed away, or
     replaced by an extension) is dropped, with a debug log. So is one that led to a built-in
@@ -1804,7 +1952,7 @@ class _ReasoningReplay:
                 else:
                     _log_dropped_reasoning(len(pending), "the message no longer has its text")
                 pending = []
-            elif item_type == "function_call" and pending:
+            elif pending and _goes_back_as_call(item, call_ids):
                 call_id = item.get("call_id")
                 if call_id in call_ids:
                     before_call.setdefault(call_id, []).extend(self._replayed(pending, same_origin=same_origin))
@@ -1976,7 +2124,9 @@ def _schema_dict(schema: Any) -> dict[str, Any]:
     return {"type": "object", "properties": {}}
 
 
-def _read_output_items(output: Any) -> tuple[list[str], list[str], list[ToolCall]]:
+def _read_output_items(
+    output: Any, tool_search_name: Optional[str] = None
+) -> tuple[list[str], list[str], list[ToolCall]]:
     content_parts: list[str] = []
     reasoning_parts: list[str] = []
     tool_calls: list[ToolCall] = []
@@ -1995,6 +2145,9 @@ def _read_output_items(output: Any) -> tuple[list[str], list[str], list[ToolCall
             reasoning_parts.extend(_reasoning_text(item))
         elif item_type == "function_call":
             tool_calls.append(_tool_call_from_response_item(item, index=len(tool_calls)))
+        elif item_type == "tool_search_call" and tool_search_name:
+            call = _tool_search_call_as_function_call(item, tool_search_name)
+            tool_calls.append(_tool_call_from_response_item(call, index=len(tool_calls)))
 
     return content_parts, reasoning_parts, tool_calls
 
