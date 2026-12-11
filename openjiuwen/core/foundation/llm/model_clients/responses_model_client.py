@@ -173,14 +173,24 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
                 StatusCode.MODEL_SERVICE_CONFIG_ERROR,
                 error_msg=f"{type(self).__name__} needs api_mode='responses', not '{api_mode}'.",
             )
-        glm_responses_base = glm_responses_base_for(self.model_client_config.api_base)
+        api_base = self.model_client_config.api_base
+        glm_responses_base = glm_responses_base_for(api_base)
         if glm_responses_base:
+            if "/coding/" in str(api_base):
+                # Accounts that ever had a coding plan can use GLM-5.3 only through Chat Completions.
+                advice = (
+                    "Leave api_mode unset to use Chat Completions: coding plan accounts may not be able to "
+                    f"use GLM's Responses API at '{glm_responses_base}'."
+                )
+            else:
+                advice = (
+                    f"Use '{glm_responses_base}' as api_base in Responses mode, or leave api_mode unset to use "
+                    "Chat Completions."
+                )
             raise build_error(
                 StatusCode.MODEL_SERVICE_CONFIG_ERROR,
                 error_msg=(
-                    f"api_base '{self.model_client_config.api_base}' is GLM's Chat Completions address, which "
-                    f"has no Responses API. Use '{glm_responses_base}' as api_base in Responses mode, or leave "
-                    "api_mode unset to use Chat Completions."
+                    f"api_base '{api_base}' is GLM's Chat Completions address, which has no Responses API. {advice}"
                 ),
             )
 
