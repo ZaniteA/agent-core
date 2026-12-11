@@ -25,6 +25,7 @@ from openjiuwen.core.foundation.tool import Tool, ToolCard, ToolExposure, ToolIn
 from openjiuwen.core.single_agent.interrupt.exception import ToolInterruptException
 from openjiuwen.core.single_agent.interrupt.response import InterruptRequest
 from openjiuwen.core.single_agent.rail.base import (
+    AgentTerminationReason,
     AgentCallbackContext,
     ModelCallInputs,
     ToolCallInputs,
@@ -652,6 +653,8 @@ async def test_direct_mode_drops_a_found_tool_that_changed_or_left(change):
     rail.seed_cached_tools(all_tool_infos=[_CRON_INFO, _SLACK_INFO, _HIDDEN_INFO])
     session = _FakeSession()
     await manager.registered["tool_search"][1].invoke({"query": "calendar", "limit": 1}, session=session)
+    before = _model_call_ctx(agent, session)
+    await rail.before_model_call(before)
     card = manager.get("cron_create_job")
     if change == "changed":
         card.description = "Create a calendar reminder with a colour"
@@ -661,6 +664,7 @@ async def test_direct_mode_drops_a_found_tool_that_changed_or_left(change):
 
     await rail.before_model_call(ctx)
 
+    assert _names(before) == ["tool_search", "tool_call", "cron_create_job"]
     assert _names(ctx) == ["tool_search", "tool_call"]
 
 
@@ -809,8 +813,8 @@ def test_discovered_exposure_setting_is_checked_and_passed_through():
 
 
 class _PriceTool(Tool):
-    def __init__(self, description="Latest price of a stock code."):
-        super().__init__(ToolCard(id="get_price", name="get_price", description=description, input_params={}))
+    def __init__(self, description="Latest price of a stock code.", name="get_price"):
+        super().__init__(ToolCard(id=name, name=name, description=description, input_params={}))
 
     async def invoke(self, inputs, **kwargs):
         return "12.5"
@@ -894,6 +898,50 @@ def test_activate_tools_refuses_before_changing_anything(entries, message):
 
     assert rail._get_discovered_tools(session) == []
     assert rail._get_activated_tools(session) == []
+
+
+def test_activate_tools_undoes_a_batch_whose_new_tool_fails_to_register():
+    rail, _agent_instance, manager = _rail_and_agent()
+    rail.seed_cached_tools(all_tool_infos=[_CRON_INFO])
+    price_tool, news_tool = _PriceTool(), _PriceTool("Latest news on a stock code.", name="get_news")
+    card_before = (price_tool.card.exposure, price_tool.card.get_exposure_declared())
+    add_ability = manager.add_ability
+    manager.add_ability = lambda card, tool: (
+        add_ability(card, tool) if card.name == "get_price" else SimpleNamespace(added=False)
+    )
+    session = _FakeSession(session_id="a")
+
+    with pytest.raises(BaseError, match="could not register"):
+        rail.activate_tools(session, [price_tool, news_tool])
+
+    assert "get_price" not in manager.registered
+    assert rail._session_tools == {}
+    assert (price_tool.card.exposure, price_tool.card.get_exposure_declared()) == card_before
+    assert rail._get_activated_tools(session) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("holders", "ended", "reason", "registered", "a_activated"), [
+    pytest.param(["a"], ["a"], AgentTerminationReason.TOOL_INTERRUPT, True, ["get_price"],
+                 id="paused_run_keeps_it_guard"),
+    pytest.param(["a", "b"], ["a"], AgentTerminationReason.TEXT_TERMINATION, True, [],
+                 id="another_session_still_holds_it_guard"),
+    pytest.param(["a", "b"], ["a", "b"], AgentTerminationReason.TEXT_TERMINATION, False, [],
+                 id="last_run_holding_it_ended"),
+])
+async def test_a_new_tool_lives_until_the_last_run_holding_it_ends(holders, ended, reason, registered, a_activated):
+    rail, _agent_instance, manager = _rail_and_agent()
+    rail.seed_cached_tools(all_tool_infos=[_CRON_INFO])
+    sessions = {session_id: _FakeSession(session_id=session_id) for session_id in ("a", "b")}
+    price_tool = _PriceTool()
+    for session_id in holders:
+        rail.activate_tools(sessions[session_id], [price_tool])
+
+    for session_id in ended:
+        await rail.after_invoke(SimpleNamespace(session=sessions[session_id], termination_reason=reason))
+
+    assert ("get_price" in manager.registered) is registered
+    assert rail._get_activated_tools(sessions["a"]) == a_activated
 
 
 def test_activate_tools_refuses_a_new_tool_whose_name_is_taken():

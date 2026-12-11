@@ -158,6 +158,57 @@ async def test_found_tool_loads_in_place_through_deepseeks_tool_search(fake_mode
 
 
 @pytest.mark.asyncio
+async def test_overlapping_searches_load_the_found_tool_once(fake_model_server, runner):
+    price_tool = _PriceTool("get_price_twice")
+    agent = _agent(
+        "twice_agent", [price_tool], client=_DEEPSEEK, model_name="deepseek-flash",
+        progressive_tool_discovered_exposure="auto",
+    )
+    fake_model_server.add_reply(tool_calls=[
+        FakeToolCall(name="", arguments={"query": "stock price"}, call_id="call_1", tool_search=True),
+        FakeToolCall(name="", arguments={"query": "price of a stock code"}, call_id="call_2", tool_search=True),
+    ])
+    fake_model_server.add_reply(
+        tool_calls=[FakeToolCall(name="get_price", arguments={"code": "ACME"}, call_id="call_3")]
+    )
+    fake_model_server.add_reply(text="ACME trades at 12.5.")
+
+    result = await agent.invoke({"query": "What does ACME trade at?", "conversation_id": "twice_task"})
+
+    later = [request.body for request in fake_model_server.requests[1:]]
+    assert result["output"] == "ACME trades at 12.5."
+    assert price_tool.codes == ["ACME"]
+    for body in later:
+        outputs = [item for item in body["input"] if item.get("type") == "tool_search_output"]
+        assert [[tool["name"] for tool in item["tools"]] for item in outputs] == [["get_price"], []]
+
+
+@pytest.mark.asyncio
+async def test_each_task_can_add_its_own_tool_under_one_name(fake_model_server, runner):
+    """A task's new tool is released when its run ends, so the next task can add its own."""
+    price_tools = [_PriceTool("get_price_first"), _PriceTool("get_price_second")]
+    activated: list[list[str]] = []
+    agent = None
+
+    def add_price_tool(session):
+        (rail,) = agent.find_rails_by_type((ProgressiveToolRail,))
+        activated.append(rail.activate_tools(session, [price_tools[len(activated)]]))
+
+    agent = _agent("two_tasks_agent", [_LookupTool("lookup_code_two_tasks", add_price_tool)])
+    for task in ("first_task", "second_task"):
+        fake_model_server.add_reply(tool_calls=[FakeToolCall(name="lookup_code", arguments={"company": "ACME"})])
+        fake_model_server.add_reply(
+            tool_calls=[FakeToolCall(name="get_price", arguments={"code": "ACME-7731"}, call_id="call_2")]
+        )
+        fake_model_server.add_reply(text="ACME-7731 trades at 12.5.")
+        await agent.invoke({"query": "Price of ACME?", "conversation_id": task})
+
+    assert activated == [["get_price"], ["get_price"]]
+    assert [tool.codes for tool in price_tools] == [["ACME-7731"], ["ACME-7731"]]
+    assert agent.ability_manager.get("get_price") is None
+
+
+@pytest.mark.asyncio
 async def test_tool_activated_mid_task_is_used_and_stays_in_that_task(fake_model_server, runner):
     price_tool = _PriceTool("get_price_activated")
     activated: list[list[str]] = []
