@@ -146,7 +146,7 @@ DeepAgent 运行时配置。
 | `audio_model_config` | `Optional[AudioModelConfig]` | `None` | 音频模型配置 |
 | `rails` | `Optional[List[AgentRail]]` | `None` | 要注册的 Rails 列表 |
 | `progressive_tool_enabled` | `bool` | `False` | 是否启用渐进式工具暴露 |
-| `progressive_tool_discovered_exposure` | `Literal["relay", "direct", "auto"]` | `"relay"` | `tool_search` 找到的工具如何交给模型：`relay` 只经 `tool_call` 调用；`direct` 按找到顺序加入工具列表，按自身名称调用；`auto` 在模型支持任务中途原位宣告新工具时取 direct，否则取 relay，每个会话判定一次 |
+| `progressive_tool_discovered_exposure` | `Literal["relay", "direct", "auto"]` | `"relay"` | `tool_search` 找到的工具如何交给模型：`relay` 只经 `tool_call` 调用；`direct` 按找到顺序加入工具列表，按自身名称调用；`auto` 在模型可原位接收找到的工具时取 direct（原位宣告任务中途新增的工具，或像 DeepSeek 的 deepseek-flash 那样经 provider 由客户端执行的工具搜索原位加载），否则取 relay，每个会话判定一次 |
 
 ---
 
