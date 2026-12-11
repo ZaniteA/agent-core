@@ -6,7 +6,7 @@
 An image within the limits is sent unchanged. Otherwise it is shrunk, or converted to PNG when
 the provider doesn't take its format. An image that can't be read, or can't be fitted, becomes a
 short note for the model. Pillow reads the image header and checks the data before anything is
-decoded, so a broken or oversized image never fills memory.
+decoded, and an image with too many pixels is never decoded, so neither fills memory.
 """
 
 from __future__ import annotations
@@ -24,6 +24,9 @@ from openjiuwen.core.foundation.llm.utils.endpoint_profiles import ImageLimits
 
 # An image this many times over a byte limit is not decoded at all.
 _FAR_OVER_FACTOR = 10
+# Nor is an image with more pixels than this (Pillow's own default limit, about 256 MB as RGB):
+# a small file can declare a huge picture.
+_MAX_PIXELS = 89_478_485
 # Each shrinking round scales the sides by this much, for at most this many rounds.
 _SHRINK_STEP = 0.7
 _MAX_SHRINK_ROUNDS = 8
@@ -72,13 +75,17 @@ def _fit(data_url: str, limits: ImageLimits) -> ImageFit:
         with Image.open(io.BytesIO(raw)) as probe:
             probe.verify()
         image = Image.open(io.BytesIO(raw))
-    except Exception as exc:  # Pillow raises many types for bad data, including decompression bombs
+    except Image.DecompressionBombError:
+        return _note("it has too many pixels to process")
+    except Exception as exc:  # Pillow raises many types for bad data
         logger.debug("Tool image is not readable: %s", exc)
         return _note("its data is not a readable image")
     mime_type = Image.MIME.get(image.format or "", "")
     width, height = image.size
     if not width or not height:
         return _note("it has no pixels")
+    if width * height > _MAX_PIXELS:
+        return _note(f"at {width}x{height} pixels it has too many pixels to process")
     if limits.max_aspect_ratio and max(width, height) / min(width, height) > limits.max_aspect_ratio:
         return _note(
             f"at {width}x{height} pixels it is too long and thin for the provider "
