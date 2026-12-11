@@ -51,8 +51,9 @@ class ResponsesEndpointRules(BaseModel):
             which is left out when the model that answered is compared with the one requested.
         announces_tools: A function tool added mid-task is announced with an ``additional_tools`` input
             item where it first appeared, so the top-level tool list and the cached start of the request
-            stay the same. Only where the provider documents the item: DeepSeek drops unknown items
-            silently, and vLLM moves the tools into the top-level list.
+            stay the same. Only where the provider takes the item (documented by OpenAI and Kimi, used by
+            OpenAI's Codex client on the ChatGPT login): DeepSeek drops unknown items silently, and vLLM
+            moves the tools into the top-level list.
     """
 
     model_config = ConfigDict(frozen=True)

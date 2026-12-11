@@ -4,8 +4,9 @@
 """Where each tool goes in a Responses request, so a tool added mid-task keeps the cached start.
 
 OpenAI puts the top-level ``tools`` list at the very start of the prompt, so any change to it
-throws away the whole cached prompt. Where the provider documents it, a tool that wasn't in the
-previous request is announced instead with an input item at the point it first appeared::
+throws away the whole cached prompt. Where the provider takes it (documented by OpenAI and Kimi,
+used by OpenAI's Codex client on the ChatGPT login), a tool that wasn't in the previous request is
+announced instead with an input item at the point it first appeared::
 
     {"type": "additional_tools", "role": "developer", "tools": [...]}
 

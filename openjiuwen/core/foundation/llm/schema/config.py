@@ -67,8 +67,9 @@ class ResponsesExtensionConfig(BaseModel):
             text, and token counters still count saved reasoning. YAML's bare ``on`` and ``off``
             (read as true and false) mean ``"auto"`` and ``"off"``.
         announce_tools: ``"auto"`` (the default) announces a function tool added mid-task in place
-            where the provider documents it (OpenAI, the ChatGPT login, Kimi); any other new tool sends
-            the whole list at the top. ``"off"`` always sends the whole tool list at the top, as before.
+            where the provider takes the item: documented by OpenAI and Kimi, used by OpenAI's Codex
+            client on the ChatGPT login. Any other new tool sends the whole list at the top. ``"off"``
+            always sends the whole tool list at the top, as before.
             YAML's bare ``on`` and ``off`` work as for ``reasoning_replay``.
     """
 
