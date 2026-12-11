@@ -182,9 +182,16 @@ async def test_refused_inside_layout_is_retried_once_with_a_separate_message(fak
     [
         pytest.param(404, "No endpoints found that support image input", id="openrouter_text_only_model"),
         pytest.param(400, 'image format ".bmp" not allowed', id="minimax_bmp"),
+        pytest.param(
+            400,
+            "Invalid 'input[3].output': string too long. Expected a string with maximum length 10485760, "
+            "but got a string with length 10485761 instead.",
+            id="openai_string_too_long",
+        ),
+        pytest.param(400, "Invalid 'input[2].output[1]': image data must be a base64 string.", id="image_in_output"),
     ],
 )
-async def test_image_refusals_are_not_retried_as_layout_refusals(fake_model_server, status, message):
+async def test_refusals_the_other_layout_cannot_fix_are_not_retried(fake_model_server, status, message):
     fake_model_server.add_error(status, message)
 
     with pytest.raises(BaseError) as refused:

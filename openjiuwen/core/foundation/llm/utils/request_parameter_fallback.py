@@ -103,9 +103,11 @@ _MAX_TOOL_IMAGE_LAYOUT_CACHE_ENTRIES = 128
 # A refusal of the list-shaped tool output names the output and its shape ("expected a string") ...
 _TOOL_OUTPUT_FIELD = re.compile(r"function_call_output|(?<![\w])output(?![\w])")
 _TOOL_OUTPUT_SHAPE = re.compile(r"\b(?:string|str|array|list)\b")
-# ... and is not about the image itself, which the other layout can't fix.
-_IMAGE_PROBLEM = re.compile(
-    r"image (?:format|input|size|url|data)|aspect ratio|too large|exceeds|size limit|dimension|pixels?\b"
+# ... and is not about the image itself or a value's length, which the other layout can't fix. OpenAI's
+# "string too long ... maximum length" names an output and a string too.
+_NOT_THE_LAYOUT = re.compile(
+    r"image[ _](?:format|input|size|url|data)|aspect ratio|too large|too long|maximum length|exceeds|size limit"
+    r"|dimension|pixels?\b"
 )
 _TOOL_OUTPUT_MEDIA_TYPES = frozenset({"input_image", "input_file"})
 
@@ -535,14 +537,15 @@ class RequestParameterFallback:
     def _rejects_tool_output_list(cls, exc: BaseException) -> bool:
         """Whether ``exc`` refuses the list shape of a tool output, not an image in it.
 
-        An image refused for its format, size or shape fails the same way in the other layout,
-        and OpenRouter's "No endpoints found that support image input" means a text-only model.
+        An image refused for its format, size or shape, or a value refused as too long, fails the same
+        way in the other layout, and OpenRouter's "No endpoints found that support image input" means a
+        text-only model.
         """
         status_code = cls._exception_status_code(exc)
         if status_code is None or not 400 <= status_code < 500 or status_code in _DISABLED_THINKING_NON_RETRY_STATUSES:
             return False
         text = cls._exception_text(exc).lower()
-        if _IMAGE_PROBLEM.search(text):
+        if _NOT_THE_LAYOUT.search(text):
             return False
         return bool(_TOOL_OUTPUT_FIELD.search(text) and _TOOL_OUTPUT_SHAPE.search(text))
 
