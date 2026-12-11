@@ -40,6 +40,7 @@ def make_tool_image(
 
     Args:
         image: The picture as raw bytes, as base64 text, or as a ``data:image/...;base64,`` URL.
+            Whitespace in text, such as line breaks, is removed.
             An http(s) URL is refused: the tool downloads the picture itself.
         mime_type: The picture's type, such as ``"image/png"``. Without it, raw bytes and base64
             text are recognised by their first bytes (PNG, JPEG, GIF, WebP, BMP). A data URL
@@ -62,7 +63,8 @@ def make_tool_image(
         mime = mime_type or _sniffed_mime_type(data)
         data_url = f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
     elif isinstance(image, str):
-        text = image.strip()
+        # Base64 often comes in lines (base64.encodebytes, MIME); providers and the image check want it whole.
+        text = "".join(image.split())
         if text.startswith("data:"):
             mime, data_url = _data_url_mime_type(text), text
         elif text.startswith(("http://", "https://")):
