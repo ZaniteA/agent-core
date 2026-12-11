@@ -71,6 +71,13 @@ def test_build_runtime_settings_reads_model_api_mode(env, expected) -> None:
         assert build_runtime_settings().api_mode == expected
 
 
+def test_build_runtime_settings_refuses_an_unknown_model_api_mode() -> None:
+    # Refused up front, naming the variable, rather than when the first browser task builds the worker.
+    with patch.dict(os.environ, {"MODEL_API_MODE": "response"}, clear=True):
+        with pytest.raises(ValueError, match="Unsupported MODEL_API_MODE 'response'"):
+            build_runtime_settings()
+
+
 def test_create_browser_agent_passes_the_model_api_mode_to_the_runtime() -> None:
     model = init_model(
         provider="OpenAI",
