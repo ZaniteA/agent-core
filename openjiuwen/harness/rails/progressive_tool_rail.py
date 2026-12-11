@@ -16,10 +16,12 @@ from openjiuwen.core.common.exception.errors import build_error
 from openjiuwen.core.common.logging import logger
 from openjiuwen.core.foundation.llm.model_clients import uses_responses_api
 from openjiuwen.core.foundation.llm.schema.config import ModelClientConfig
+from openjiuwen.core.foundation.llm.schema.message import ToolMessage
 from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
 from openjiuwen.core.foundation.llm.utils.endpoint_profiles import normalize_model_client_config
 from openjiuwen.core.foundation.llm.utils.responses_plan import resolve_request_plan
-from openjiuwen.core.foundation.tool import Tool, ToolCard, ToolExposure, ToolInfo
+from openjiuwen.core.foundation.tool import Tool, ToolCard, ToolExposure, ToolInfo, ToolSearchInfo
+from openjiuwen.core.foundation.tool.schema import LOADED_TOOLS_KEY
 from openjiuwen.core.single_agent.interrupt.exception import ToolInterruptException
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 from openjiuwen.harness.prompts.builder import SystemPromptBuilder
@@ -89,23 +91,27 @@ class _DeferredToolDocument:
     display_description: str = ""
 
 
-def _announces_tools_in_place(agent: Any) -> bool:
-    """Whether the agent's model announces a tool added mid-task in place.
+def _takes_found_tools_in_place(agent: Any) -> bool:
+    """Whether the agent's model takes found tools in place, keeping the cached start of the request.
 
-    That is a Responses-mode model whose rules row announces tools (and the
-    ``announce_tools`` option isn't off): there a longer tool list keeps the
-    cached start of the request, so found tools can join the list cheaply.
+    That is a Responses-mode model whose rules row announces a tool added mid-task (and the
+    ``announce_tools`` option isn't off), or whose provider runs a tool search on the client's
+    side that loads the tools it finds in place (DeepSeek's deepseek-flash, unless the
+    ``tool_search`` option is off).
     """
     get_llm = getattr(agent, "get_llm", None)
     if not callable(get_llm):
         return False
     try:
-        config = getattr(get_llm(), "model_client_config", None)
+        llm = get_llm()
     except Exception:
         return False
+    config = getattr(llm, "model_client_config", None)
     if not isinstance(config, ModelClientConfig) or not uses_responses_api(config):
         return False
-    return resolve_request_plan(normalize_model_client_config(config), model="").announces_tools
+    model = str(getattr(getattr(llm, "model_config", None), "model_name", "") or "")
+    plan = resolve_request_plan(normalize_model_client_config(config), model=model)
+    return plan.announces_tools or plan.loads_searched_tools
 
 
 def _session_id_of(session: Any) -> Optional[str]:
@@ -799,8 +805,9 @@ class ProgressiveToolRail(DeepAgentRail):
     def _discovered_exposure(self, session: Any, agent: Any = None) -> str:
         """How this session's found tools reach the model: ``"relay"`` or ``"direct"``.
 
-        ``"auto"`` is direct where the agent's model announces new tools in place,
-        and relay elsewhere. It is decided at the session's first model call and
+        ``"auto"`` is direct where the agent's model takes found tools in place (it
+        announces new tools, or loads them through the provider's client-run tool
+        search), and relay elsewhere. It is decided at the session's first model call and
         kept in session state, so the system prompt doesn't flip mid-session.
         """
         configured = getattr(self._config, "progressive_tool_discovered_exposure", "relay")
@@ -811,7 +818,7 @@ class ProgressiveToolRail(DeepAgentRail):
             return stored
         if agent is None:
             return "relay"
-        decided = "direct" if _announces_tools_in_place(agent) else "relay"
+        decided = "direct" if _takes_found_tools_in_place(agent) else "relay"
         if session is not None:
             session.update_state({_DISCOVERED_EXPOSURE_KEY: decided})
         logger.info("[ProgressiveToolRail] auto exposure for found tools: %s", decided)
@@ -847,11 +854,15 @@ class ProgressiveToolRail(DeepAgentRail):
         return offered
 
     def _meta_tool_for_exposure(self, tool: Any, exposure: str, agent: Any) -> Any:
-        """``tool_search`` with the direct-mode description in direct mode; other tools as they are."""
+        """In direct mode, ``tool_search`` as a ``ToolSearchInfo`` with the direct-mode description.
+
+        The marker lets a provider with a client-run tool search load the found tools in place
+        (see ``after_tool_call``). Other tools, and every tool in relay mode, go as they are.
+        """
         if exposure != "direct" or not isinstance(tool, ToolInfo) or tool.name != ToolSearchTool.TOOL_NAME:
             return tool
         description = tool_search_description(self._resolve_catalog_language(agent), "direct")
-        return tool.model_copy(update={"description": description})
+        return ToolSearchInfo(type=tool.type, name=tool.name, description=description, parameters=tool.parameters)
 
     def _is_session_tool_card(self, card: Any) -> bool:
         """Whether ``card`` is a tool activate_tools registered for some sessions only."""
@@ -1061,6 +1072,31 @@ class ProgressiveToolRail(DeepAgentRail):
         still_activated = [tool_name for tool_name in activated if tool_name not in names]
         if still_activated != activated:
             session.update_state({_ACTIVATED_TOOLS_KEY: still_activated})
+
+    async def after_tool_call(self, ctx: AgentCallbackContext) -> None:
+        """In direct mode, list the tools a ``tool_search`` found under ``loaded_tools`` in its result message.
+
+        Where the model's provider runs the tool search on the client's side (DeepSeek's
+        deepseek-flash), the request loads them in place from that list; elsewhere the list changes
+        nothing. Only tools that still pass the ``tool_call`` checks are listed.
+        """
+        inputs = getattr(ctx, "inputs", None)
+        if getattr(inputs, "tool_name", "") != ToolSearchTool.TOOL_NAME:
+            return
+        tool_msg = getattr(inputs, "tool_msg", None)
+        result = getattr(inputs, "tool_result", None)
+        if not isinstance(tool_msg, ToolMessage) or not isinstance(result, ToolOutput) or not result.success:
+            return
+        session = getattr(ctx, "session", None)
+        if self._discovered_exposure(session, ctx.agent) != "direct":
+            return
+        ability_manager = getattr(ctx.agent, "ability_manager", None)
+        loaded = []
+        for found in result.data.get("results") or ():
+            if self._discovered_tool_error(found["name"], session, ability_manager) is None:
+                loaded.append({"name": found["name"], "description": found["description"],
+                               "parameters": found["parameters"]})
+        tool_msg.metadata = {**tool_msg.metadata, LOADED_TOOLS_KEY: loaded}
 
     async def before_tool_call(self, ctx: AgentCallbackContext) -> None:
         """Allow direct tools and only wrapper-dispatched deferred tools."""
