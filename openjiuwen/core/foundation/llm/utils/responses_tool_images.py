@@ -64,6 +64,17 @@ def tool_image_content(
     return parts or None
 
 
+def has_tool_images(messages: Any) -> bool:
+    """Whether ``messages`` hold a picture message with tool images (one with the call-id map)."""
+    if not isinstance(messages, list):
+        return False
+    for message in messages:
+        metadata = message.get("metadata") if isinstance(message, dict) else getattr(message, "metadata", None)
+        if isinstance(metadata, dict) and metadata.get(OPENJIUWEN_TOOL_IMAGE_CALL_IDS_METADATA):
+            return True
+    return False
+
+
 def _images_inside(plan: ResponsesRequestPlan) -> bool:
     placement = plan.options.tool_image_placement
     return placement == "inside" or (placement == "auto" and plan.rules.tool_result_images)
