@@ -634,7 +634,12 @@ class RequestParameterFallback:
 
         reasoning = params.get("reasoning")
         if isinstance(reasoning, Mapping):
-            reasoning_params = dict(reasoning)
+            # A caller's summary keeps its mark, so it is still sent, and refused, as given.
+            reasoning_params = (
+                ReasoningWithCallerSummary(reasoning)
+                if isinstance(reasoning, ReasoningWithCallerSummary)
+                else dict(reasoning)
+            )
             if cls._is_false_flag(reasoning.get("enabled")):
                 reasoning_params.pop("enabled")
             if cls._is_disabled_reasoning_effort(reasoning.get("effort")):
