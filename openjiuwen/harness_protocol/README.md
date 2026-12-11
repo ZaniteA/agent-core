@@ -68,12 +68,11 @@ contain turns from multiple agents. The single-agent harness API therefore uses
   `HostCapability.MODEL_REQUEST_OBSERVATION`. Usage follows the GenAI
   conventions: `input_tokens` is the whole prompt and cached input is a
   breakdown inside it.
-- Model stream items: when the host declares
-  `HostCapability.MODEL_STREAM_OBSERVATION`, each output item the model writes
-  (reasoning, message, function call) is one `ItemLifecycleEvent` sequence with
-  that `item_type`; text and reasoning still arrive as `OutputEvent` deltas.
-  Only a model in Responses mode streams these updates: with Chat Completions
-  or another API the host gets no model items.
+- `HostCapability.MODEL_STREAM_OBSERVATION`: when the host declares it, each
+  output item the model writes (reasoning, message, function call) is one
+  `ItemLifecycleEvent` sequence with that `item_type`; text and reasoning still
+  arrive as `OutputEvent` deltas. Only a model in Responses mode streams these
+  updates: with Chat Completions or another API the host gets no model items.
 - `HarnessEventCursor`: a closable async cursor that releases the observation
   consumer lease on normal completion or early `aclose()`.
 - `EventBufferConfig` and `event_retention`: bounded backpressure with derived
