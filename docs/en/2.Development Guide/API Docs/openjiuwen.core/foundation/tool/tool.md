@@ -144,7 +144,7 @@ Build one image item for a tool result.
 
 **Parameters**:
 
-* **image** (bytes | str): The picture as raw bytes, base64 text, or a `data:image/...;base64,` URL. An http(s) URL is refused: the tool downloads the picture itself.
+* **image** (bytes | str): The picture as raw bytes, base64 text, or a `data:image/...;base64,` URL. Whitespace in text, such as line breaks, is removed. An http(s) URL is refused: the tool downloads the picture itself.
 * **mime_type** (str, optional): The picture's type, such as `"image/png"`. Without it, bytes and base64 text are recognised by their first bytes (PNG, JPEG, GIF, WebP, BMP).
 * **source** (str): Who made the picture. The model reads `Image loaded from {source}: {source_path}`. Default value: `"tool"`.
 * **source_path** (str): What the picture is, such as a file path. Default value: `""`.
@@ -172,11 +172,15 @@ Build a tool result that carries attachments for the model.
 * **attachments** (Iterable[dict]): Items from `make_tool_image`.
 * **success** (bool): Whether the call succeeded. Default value: `True`.
 * **error** (str, optional): The error text of a failed call. Default value: `None`.
-* **\*\*data**: More fields for `data`, for rails and hosts; the model doesn't read them.
+* **\*\*data**: More fields for `data`, for rails and hosts; the model doesn't read them. Images go in `attachments`, not in a `multimodal` field.
 
 **Returns**:
 
 **ToolOutput**, whose `data` holds `content`, the extra fields and, when there are attachments, the `multimodal` list.
+
+**Exceptions**:
+
+* **BaseError**: `TOOL_ATTACHMENT_INVALID` when an attachment isn't an image item, or when `data` has a `multimodal` field.
 
 **Example**:
 

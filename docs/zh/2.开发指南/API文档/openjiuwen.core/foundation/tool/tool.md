@@ -145,7 +145,7 @@ def make_tool_image(image: bytes | str, *, mime_type: str | None = None, source:
 
 **参数**：
 
-* **image**(bytes | str)：图片的原始字节、base64 文本或 `data:image/...;base64,` URL。不接受 http(s) URL：图片由工具自行下载。
+* **image**(bytes | str)：图片的原始字节、base64 文本或 `data:image/...;base64,` URL。文本中的空白（如换行）会被去掉。不接受 http(s) URL：图片由工具自行下载。
 * **mime_type**(str，可选)：图片类型，例如 `"image/png"`。未提供时，字节与 base64 文本按开头字节识别（PNG、JPEG、GIF、WebP、BMP）。
 * **source**(str)：图片来源。模型看到 `Image loaded from {source}: {source_path}`。默认值：`"tool"`。
 * **source_path**(str)：图片内容的说明，例如文件路径。默认值：`""`。
@@ -173,11 +173,15 @@ def tool_output_with_attachments(content: str, attachments: Iterable[dict], *, s
 * **attachments**(Iterable[dict])：由 `make_tool_image` 构建的图片项。
 * **success**(bool)：调用是否成功。默认值：`True`。
 * **error**(str，可选)：调用失败时的错误文本。默认值：`None`。
-* **\*\*data**：放入 `data` 的其他字段，供 rail 与宿主使用，模型不读取。
+* **\*\*data**：放入 `data` 的其他字段，供 rail 与宿主使用，模型不读取。图片放在 `attachments` 中，不放在 `multimodal` 字段中。
 
 **返回**：
 
 **ToolOutput**，其 `data` 包含 `content`、其他字段，以及有附件时的 `multimodal` 列表。
+
+**异常**：
+
+* **BaseError**：附件不是图片项，或 `data` 含 `multimodal` 字段时抛出 `TOOL_ATTACHMENT_INVALID`。
 
 **样例**：
 
