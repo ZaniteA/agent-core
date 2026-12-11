@@ -297,7 +297,7 @@ class openjiuwen.core.foundation.llm.model_clients.responses_model_client.Respon
 
 在 OpenAI 自己的 API 主机、ChatGPT 登录与 Kimi 上，任务中途新增的函数工具以 `additional_tools` 输入项声明，而不加入顶层 `tools` 列表，因此提示已缓存的开头保持不变。每次回复的 `responses_items` 会记录工具的发送方式（`tool_layout`）；工具或历史与记录不再相符时，完整列表重新放在顶层发送，与其他 provider 相同。被拒绝的输入项与上文被拒绝的参数一样重试，只是把这些工具放入顶层列表。设置 `extensions.responses.announce_tools: "off"` 可关闭此行为。
 
-在 DeepSeek 的 deepseek-flash 上，以 `ToolSearchInfo`（用于搜索其他工具的工具的 `ToolInfo`）传入的工具声明为 DeepSeek 由客户端执行的 `tool_search`，模型返回的 `tool_search_call` 作为对该工具的普通调用返回。之后的请求把该调用作为 `tool_search_call` 输入项发回，把其结果作为 `tool_search_output` 输入项发回，其中包含结果消息 `metadata["loaded_tools"]` 列出的工具（每个含 `name`、`description` 与 `parameters`）。这些工具自此可以调用，且不加入顶层 `tools` 列表，因此提示已缓存的开头保持不变。设置 `extensions.responses.tool_search: "off"` 可对该模型关闭此行为；请求被拒绝时不会重试。在其他情况下，`ToolSearchInfo` 作为普通函数工具发送。
+在 DeepSeek 的 deepseek-flash 上，以 `ToolSearchInfo`（用于搜索其他工具的工具的 `ToolInfo`）传入的工具声明为 DeepSeek 由客户端执行的 `tool_search`，模型返回的 `tool_search_call` 作为对该工具的普通调用返回。之后的请求把该调用作为 `tool_search_call` 输入项发回，把其结果作为 `tool_search_output` 输入项发回，其中包含结果消息 `metadata["loaded_tools"]` 列出的工具（每个含 `name`、`description` 与 `parameters`）。这些工具自此可以调用，且不加入顶层 `tools` 列表，因此提示已缓存的开头保持不变。同一请求中每个工具只加载一次：输出项会去掉较早输出项已加载的工具，因为 DeepSeek 会拒绝重复加载的名称。发回的只有工具，不含结果文本，因此未找到工具或搜索失败时，发回的输出项不含任何工具。设置 `extensions.responses.tool_search: "off"` 可对该模型关闭此行为；请求被拒绝时不会重试。在其他情况下，`ToolSearchInfo` 作为普通函数工具发送。
 
 **参数**：
 
