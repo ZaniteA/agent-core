@@ -952,6 +952,8 @@ def raise_for_http_error(response: httpx.Response) -> None:
         detail = "Responses request failed without an error body."
     message = f"Error code: {response.status_code} - {detail}"
     if response.status_code in (404, 405):
+        if not message.endswith((".", "!", "?")):
+            message += "."
         message += _responses_address_hint(response)
     # Same shape as the OpenAI SDK's errors in Chat Completions mode, so logs and
     # text-based classifiers see the HTTP status in both API modes.
@@ -970,10 +972,11 @@ def _responses_address_hint(response: httpx.Response) -> str:
         address = f" ({url})"
     except RuntimeError:  # A response built without its request.
         address = ""
+    # Worded for both transports: the ChatGPT login has no Chat Completions mode to fall back to.
     return (
         f" A 404 or 405 can also mean that this address{address} has no Responses API. Check that "
-        "api_base is the provider's Responses base (requests go to api_base + /responses), or leave "
-        "api_mode unset to use Chat Completions."
+        "api_base is the provider's Responses base (requests go to api_base + /responses). With an "
+        "API key, leaving api_mode unset uses Chat Completions instead."
     )
 
 
