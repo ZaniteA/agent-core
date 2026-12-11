@@ -33,7 +33,10 @@ from openjiuwen.core.foundation.llm.utils.provider_utils import (
     openai_connection_key,
     should_omit_authorization,
 )
-from openjiuwen.core.foundation.llm.utils.request_parameter_fallback import RequestParameterFallback
+from openjiuwen.core.foundation.llm.utils.request_parameter_fallback import (
+    ReasoningWithCallerSummary,
+    RequestParameterFallback,
+)
 from openjiuwen.core.foundation.llm.utils.responses_items import body_without_sealed_reasoning, without_reply_items
 from openjiuwen.core.foundation.llm.utils.responses_plan import (
     ResponsesRequestPlan,
@@ -128,6 +131,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
             retry_without_top_p=True,
             retry_without_fields=TRIED_FIELDS,
             retry_without_disabled_reasoning=True,
+            retry_without_reasoning_summary=True,
         )
         # Set once this client has warned that KV-cache affinity is off.
         self._affinity_warning_logged = False
@@ -250,6 +254,9 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         Chat-only settings are handled first (see ``responses_settings``): the old thinking
         switches become the reasoning setting, ``max_completion_tokens`` the output limit, and
         settings Responses has no use for are left out.
+
+        A ``reasoning.summary`` the caller set, rather than one added here (this client's default,
+        or the ask for what later turns send back), is marked (see ``ReasoningWithCallerSummary``).
         """
         final_model = model or self.model_config.model_name
         if not final_model:
@@ -341,12 +348,13 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         reasoning_params: dict[str, Any] = {}
         apply_reasoning_plan(reasoning_params, reasoning_plan)
         reasoning = reasoning_params.get("reasoning")
-        if (
+        default_reasoning = (
             "reasoning" not in reasoning_params
             and defaults.reasoning is not None
             and explicit_reasoning is UNSET_REASONING
             and getattr(self.model_config, "reasoning", None) is None
-        ):
+        )
+        if default_reasoning:
             # Neither the call nor the model config sets reasoning: send this backend's default.
             reasoning = dict(defaults.reasoning)
         plan = resolve_request_plan(self.model_client_config, model=final_model)
@@ -358,6 +366,8 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         sent_extra_body = expand_nested_extra_body(resolved_extra_body)
         reasoning_in_extra_body = "reasoning" in sent_extra_body
         sent_reasoning = sent_extra_body["reasoning"] if reasoning_in_extra_body else reasoning
+        # A summary added here (this backend's default, or the asks below), not one the caller set.
+        summary_added = default_reasoning and not reasoning_in_extra_body and "summary" in sent_reasoning
         thinking_on = turns_thinking_on_without_effort(planned_reasoning)
         if sent_reasoning is None and thinking_on:
             # Thinking on with the model's own effort sends no reasoning dict; the asks start one.
@@ -367,6 +377,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
             sent_reasoning = dict(sent_reasoning)
             if "summary" not in sent_reasoning:
                 sent_reasoning["summary"] = "auto"
+                summary_added = True
             if final_model.lower().startswith(plan.rules.all_turns_models):
                 sent_reasoning.setdefault("context", "all_turns")
             if reasoning_in_extra_body:
@@ -385,7 +396,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
             # The caller's own include list (or tuple) would replace the ask for the sealed copy; it joins it instead.
             resolved_extra_body["include"] = [*caller_include, _SEALED_COPY_INCLUDE]
 
-        return build_request_body(
+        body = build_request_body(
             model=final_model,
             messages=messages,
             tools=tools,
@@ -400,6 +411,9 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
             extra_body=resolved_extra_body or None,
             plan=plan,
         )
+        if not summary_added and isinstance(body.get("reasoning"), dict) and "summary" in body["reasoning"]:
+            body["reasoning"] = ReasoningWithCallerSummary(body["reasoning"])
+        return body
 
     def _make_responses_transport(self, *, timeout: Optional[float]) -> OpenAIAccountResponsesTransport:
         """Build a per-call Responses transport.
