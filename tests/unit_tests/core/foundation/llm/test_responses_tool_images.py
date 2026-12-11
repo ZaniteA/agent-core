@@ -199,3 +199,18 @@ async def test_refusals_the_other_layout_cannot_fix_are_not_retried(fake_model_s
 
     assert message in str(refused.value)
     assert len(fake_model_server.requests) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client", ["api_key", "chatgpt_login"])
+async def test_a_caller_summary_keeps_its_mark_through_the_layout_retry(fake_model_server, client):
+    """The layout retry copies the body without rebuilding ``reasoning``, so the caller's summary stays theirs."""
+    fake_model_server.add_error(400, _LAYOUT_REFUSAL)
+    fake_model_server.add_error(400, "Invalid value: 'concise'.", param="reasoning.summary")
+
+    with pytest.raises(BaseError, match="concise"):
+        await _model(client).invoke(_HISTORY, reasoning={"effort": "high", "summary": "concise"})
+
+    bodies = [request.body for request in fake_model_server.requests]
+    assert [_layout(body) for body in bodies] == ["inside", "separate"]
+    assert [body["reasoning"].get("summary") for body in bodies] == ["concise", "concise"]
