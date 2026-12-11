@@ -64,7 +64,7 @@ def fit_image(data_url: str, limits: ImageLimits) -> ImageFit:
 
 
 def _fit(data_url: str, limits: ImageLimits) -> ImageFit:
-    from PIL import Image
+    from PIL import Image, ImageOps
 
     raw = _decoded(data_url)
     if raw is None:
@@ -97,6 +97,9 @@ def _fit(data_url: str, limits: ImageLimits) -> ImageFit:
         return ImageFit(data_url=data_url)
     try:
         image.load()
+        # The new file carries no EXIF tags, so a photo stored turned (a phone's "rotate 90°") is turned upright.
+        image = ImageOps.exif_transpose(image)
+        width, height = image.size
         image = _with_encodable_mode(image, target)
         for _ in range(_MAX_SHRINK_ROUNDS):
             size = (max(1, round(width * scale)), max(1, round(height * scale)))
