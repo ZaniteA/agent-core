@@ -440,7 +440,7 @@ class BrowserAgentRuntime:
         guardrails: BrowserRunGuardrails,
         instance: Optional[BrowserInstanceConfig] = None,
         allowed_tool_names: Optional[Iterable[str]] = None,
-        api_mode: Optional[str] = None,
+        api_mode: str | None = None,
     ) -> None:
         ensure_browser_runtime_client_patch()
         self._instance = instance

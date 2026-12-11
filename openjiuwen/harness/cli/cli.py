@@ -191,7 +191,7 @@ class CLIOptions:
     model: Optional[str] = None
     api_key: Optional[str] = None
     api_base: Optional[str] = None
-    api_mode: Optional[str] = None
+    api_mode: str | None = None
     remote: Optional[str] = None
     verbose: bool = False
     workspace: Optional[str] = None
