@@ -38,3 +38,13 @@ def test_make_tool_image_builds_the_item_the_agent_reads(image):
     assert output.success is True
     assert output.data == {"content": "Chart drawn.", "rows": 12, "multimodal": [item]}
     assert ReActAgent._iter_multimodal_image_items(output) == [item]
+
+
+@pytest.mark.parametrize(
+    "image",
+    [base64.encodebytes(_PNG).decode(), _PNG_DATA_URL[:40] + "\n" + _PNG_DATA_URL[40:] + "\n"],
+    ids=["base64_lines", "data_url_lines"],
+)
+def test_make_tool_image_removes_line_breaks(image):
+    assert "\n" in image.strip(), "a line break inside the text"
+    assert make_tool_image(image)["data_url"] == _PNG_DATA_URL
