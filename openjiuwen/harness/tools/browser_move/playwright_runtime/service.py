@@ -218,7 +218,7 @@ class BrowserService:
         cancel_store: Optional[BaseKVStore] = None,
         instance: Optional[BrowserInstanceConfig] = None,
         allowed_tool_names: Optional[Iterable[str]] = None,
-        api_mode: Optional[str] = None,
+        api_mode: str | None = None,
     ) -> None:
         self.provider = provider
         self.api_key = api_key

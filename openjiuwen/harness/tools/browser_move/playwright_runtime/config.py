@@ -95,7 +95,7 @@ class RuntimeSettings:
     instance: Optional[BrowserInstanceConfig] = None
     decision: BrowserDecisionConfig = BrowserDecisionConfig()
     # The worker model's ``api_mode``; None means Chat Completions.
-    api_mode: Optional[str] = None
+    api_mode: str | None = None
 
 
 def resolve_playwright_mcp_cwd() -> str:

@@ -159,7 +159,7 @@ def load_config(
     server_url: Optional[str] = None,
     workspace: Optional[str] = None,
     verbose: bool = False,
-    api_mode: Optional[str] = None,
+    api_mode: str | None = None,
 ) -> CLIConfig:
     """Build a :class:`CLIConfig` by merging three layers.
 
