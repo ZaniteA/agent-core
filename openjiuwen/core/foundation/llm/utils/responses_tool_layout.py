@@ -43,6 +43,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Any, Iterator, Mapping, Optional, Sequence
 
@@ -52,6 +53,9 @@ from openjiuwen.core.foundation.llm.utils.responses_items import RESPONSES_ITEMS
 
 TOOL_LAYOUT_KEY = "tool_layout"
 ANNOUNCEMENT_TYPE = "additional_tools"
+
+# The key of a tool without a name (see ``_tool_key``): its type, then a hash of its definition.
+_UNNAMED_KEY = re.compile(r"(.+)#[0-9a-f]{12}")
 
 
 @dataclass(frozen=True)
@@ -130,7 +134,8 @@ def plan_tool_layout(
     known = list(top) + [name for _, names in runs for name in names]
     removed = [name for name in known if name not in by_key]
     if removed:
-        return ToolLayout(tools, reset_reason=f"tools were removed: {', '.join(removed)}")
+        offered = [tool for key, tool in by_key.items() if key not in known]
+        return ToolLayout(tools, reset_reason=_removal_reason(removed, offered))
     if len(known) != base_note["count"] or len(set(known)) != len(known):
         return ToolLayout(tools, reset_reason="an earlier announcement is no longer in the history")
     if _digest([by_key[name] for name in known]) != base_note["digest"]:
@@ -248,8 +253,34 @@ def _tool_key(tool: Any) -> Optional[str]:
 
 
 def _label(tool: Mapping[str, Any]) -> str:
-    """How ``tool`` is named in a log line: by name, else by type."""
-    return str(tool.get("name") or tool.get("type"))
+    """How ``tool`` is named in a log line: by name, else by type and, for an MCP server, its label."""
+    if tool.get("name"):
+        return str(tool["name"])
+    label = tool.get("server_label")
+    return f"{tool.get('type')} ({label})" if label else str(tool.get("type"))
+
+
+def _removal_reason(removed: Sequence[str], offered: Sequence[Mapping[str, Any]]) -> str:
+    """Why the whole list goes at the top again when the tools keyed ``removed`` are gone.
+
+    ``offered`` are the tools new to this request. A built-in tool whose definition changed gets a new
+    key, so it looks gone, with a new tool of its type offered: that is reported as a change, named by
+    the new tool. A built-in tool really gone is named by its type alone; the note keeps only its key.
+    """
+    unnamed = [tool for tool in offered if not tool.get("name")]
+    gone, changed = [], []
+    for key in removed:
+        match = _UNNAMED_KEY.fullmatch(key)
+        same_type = next((tool for tool in unnamed if match and tool.get("type") == match.group(1)), None)
+        if same_type is None:
+            gone.append(match.group(1) if match else key)
+        else:
+            unnamed.remove(same_type)
+            changed.append(_label(same_type))
+    reasons = [f"tools were removed: {', '.join(gone)}"] if gone else []
+    if changed:
+        reasons.append(f"a tool's definition changed: {', '.join(changed)}")
+    return "; ".join(reasons)
 
 
 def _announced_tools(item: Mapping[str, Any]) -> list[dict[str, Any]]:
