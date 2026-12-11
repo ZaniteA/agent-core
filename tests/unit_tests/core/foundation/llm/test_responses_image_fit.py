@@ -95,6 +95,17 @@ def test_unreadable_images_become_a_short_note(monkeypatch, data_url, limits):
     assert decoded == [], "the image must not be decoded"
 
 
+def test_a_turned_photo_stays_upright_when_shrunk():
+    exif = Image.Exif()
+    exif[0x0112] = 6  # Orientation: stored landscape, shown turned 90 degrees clockwise
+    buffer = io.BytesIO()
+    Image.new("RGB", (400, 200), (200, 30, 30)).save(buffer, format="JPEG", exif=exif.tobytes())
+
+    fit = fit_image(_data_url(buffer.getvalue(), "image/jpeg"), ImageLimits(max_side=300))
+
+    assert _opened(fit.data_url).size == (150, 300)
+
+
 @pytest.mark.filterwarnings("ignore::PIL.Image.DecompressionBombWarning")
 @pytest.mark.parametrize(
     "size",
