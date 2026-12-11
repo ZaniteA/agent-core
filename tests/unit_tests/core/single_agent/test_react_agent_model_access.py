@@ -61,29 +61,20 @@ def test_get_llm_respects_the_existing_model_resolution_hook() -> None:
 
 
 @pytest.mark.level0
-def test_configure_model_client_api_mode_chooses_the_responses_client() -> None:
+@pytest.mark.parametrize(
+    ("mode_kwargs", "expected_mode", "expected_client"),
+    [({"api_mode": "responses"}, LLMApiMode.Responses, ResponsesModelClient), ({}, None, OpenAIModelClient)],
+    ids=["responses", "unset"],
+)
+def test_configure_model_client_api_mode_chooses_the_client(mode_kwargs, expected_mode, expected_client) -> None:
     config = ReActAgentConfig().configure_model_client(
         provider="OpenAI",
         api_key="test",
         api_base="https://example.test/v1",
         model_name="test-model",
-        api_mode="responses",
+        **mode_kwargs,
     )
-    assert config.model_client_config.api_mode == LLMApiMode.Responses
+    assert config.model_client_config.api_mode == expected_mode
 
-    model = ReActAgent(AgentCard(name="responses-model-access")).configure(config).get_llm()
-    assert isinstance(model._client, ResponsesModelClient)
-
-
-@pytest.mark.level0
-def test_configure_model_client_without_api_mode_stays_on_chat() -> None:
-    config = ReActAgentConfig().configure_model_client(
-        provider="OpenAI",
-        api_key="test",
-        api_base="https://example.test/v1",
-        model_name="test-model",
-    )
-    assert config.model_client_config.api_mode is None
-
-    model = ReActAgent(AgentCard(name="chat-model-access")).configure(config).get_llm()
-    assert type(model._client) is OpenAIModelClient
+    model = ReActAgent(AgentCard(name="api-mode-model-access")).configure(config).get_llm()
+    assert type(model._client) is expected_client
