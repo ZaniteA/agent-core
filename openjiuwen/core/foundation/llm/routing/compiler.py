@@ -225,7 +225,9 @@ def _compile_model_group(
 def _warn_responses_routes(model_group_id: str, routes: list[ResolvedRoute]) -> None:
     """Warn for each route that asks for Responses mode: a routed model group stays on Chat Completions."""
     for route in routes:
-        api_mode = _normalize_provider((route.model.client_options or {}).get("api_mode"))
+        api_mode = (route.model.client_options or {}).get("api_mode")
+        # str() of an LLMApiMode is "LLMApiMode.Responses", so read the enum's value first.
+        api_mode = _normalize_provider(getattr(api_mode, "value", api_mode))
         if api_mode == LLMApiMode.Responses.value:
             llm_logger.warning(
                 "model_group_id=%s route_id=%s sets api_mode='responses', but a model group with a routing "
