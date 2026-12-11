@@ -109,7 +109,8 @@ class ProgressiveToolInput(ConstructionInput):
         description=(
             "How found tools reach the model: relay (only through tool_call), direct "
             "(added to the tool list and called by their own name) or auto (direct where the "
-            "model announces new tools in place, relay elsewhere)."
+            "model announces new tools in place or loads found tools in place, as on DeepSeek's "
+            "deepseek-flash; relay elsewhere)."
         ),
     )
 
