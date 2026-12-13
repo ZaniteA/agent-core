@@ -323,15 +323,17 @@ def convert_messages(
     item, which goes just before that message's first item.
     ``tool_search_name`` names the tool declared as the client-run ``tool_search``: a call of it
     goes as a ``tool_search_call`` item, and its result as a ``tool_search_output`` item holding
-    the tools the result loads. A tool loads once per request: an output leaves out the tools an
-    earlier output already loaded (the provider refuses a name loaded twice), so it may hold none.
+    the tools the result loads. A tool loads once per request (the provider refuses a name loaded
+    twice): an output leaves out a tool an earlier output already loaded with the same definition,
+    so it may hold none. A tool found again with a changed definition loads in the later output and
+    leaves the earlier one, so the latest definition wins.
     Each result is matched to its own call: a later call that reuses the id goes as usual.
     """
     instructions: list[str] = []
     inputs: list[dict[str, Any]] = []
     fallback_tool_call_index = 0
     search_call_ids: set[str] = set()
-    loaded_names: set[str] = set()
+    loaded_tools: dict[str, list[dict[str, Any]]] = {}
     replay = _ReasoningReplay.for_plan(plan)
 
     for position, message in enumerate(_message_dicts(messages)):
@@ -355,7 +357,7 @@ def convert_messages(
             call_id = str(message.get("tool_call_id") or message.get("call_id") or "").strip()
             if call_id in search_call_ids:
                 search_call_ids.discard(call_id)
-                inputs.append(_tool_search_output_item(message, loaded_names))
+                inputs.append(_tool_search_output_item(message, loaded_tools))
                 continue
             tool_result = _tool_result_item(message, content_text)
             if tool_result is not None:
@@ -1810,20 +1812,31 @@ def _tool_search_call_item(call_item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _tool_search_output_item(message: dict[str, Any], loaded_names: set[str]) -> dict[str, Any]:
+def _tool_search_output_item(
+    message: dict[str, Any], loaded_tools: dict[str, list[dict[str, Any]]],
+) -> dict[str, Any]:
     """The ``tool_search_output`` item for a result of the client-run tool search.
 
-    It holds the tools the result loads (``metadata["loaded_tools"]``) as function tools, leaving out
-    those in ``loaded_names`` (loaded by an earlier output of the request), and adds the rest to it.
+    It holds the tools the result loads (``metadata["loaded_tools"]``) as function tools.
+    ``loaded_tools`` maps each name loaded so far in the request to the ``tools`` list of the
+    output that loads it. A tool loaded there with the same definition is left out; one loaded
+    with another definition moves here from that list, so the latest definition wins.
     A result that lists none (nothing found, or the search failed) loads none.
     """
     metadata = message.get("metadata")
     loaded = metadata.get(LOADED_TOOLS_KEY) if isinstance(metadata, Mapping) else None
-    tools = []
+    tools: list[dict[str, Any]] = []
     for tool in loaded if isinstance(loaded, list) else ():
-        if isinstance(tool, Mapping) and tool.get("name") and tool["name"] not in loaded_names:
-            loaded_names.add(tool["name"])
-            tools.append(_function_tool(dict(tool), other_keys={}))
+        if not (isinstance(tool, Mapping) and tool.get("name")):
+            continue
+        function_tool = _function_tool(dict(tool), other_keys={})
+        earlier = loaded_tools.get(tool["name"])
+        if earlier is not None:
+            if function_tool in earlier:
+                continue
+            earlier[:] = [item for item in earlier if item["name"] != tool["name"]]
+        loaded_tools[tool["name"]] = tools
+        tools.append(function_tool)
     return {
         "type": "tool_search_output",
         "call_id": str(message.get("tool_call_id") or message.get("call_id") or "").strip(),
