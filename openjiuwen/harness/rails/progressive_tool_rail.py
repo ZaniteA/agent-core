@@ -23,6 +23,7 @@ from openjiuwen.core.foundation.llm.utils.endpoint_profiles import normalize_mod
 from openjiuwen.core.foundation.llm.utils.responses_plan import resolve_request_plan
 from openjiuwen.core.foundation.tool import Tool, ToolCard, ToolExposure, ToolInfo, ToolSearchInfo
 from openjiuwen.core.foundation.tool.schema import LOADED_TOOLS_KEY
+from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
 from openjiuwen.core.single_agent.interrupt.exception import ToolInterruptException
 from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
@@ -122,6 +123,12 @@ def _session_id_of(session: Any) -> str | None:
     get_session_id = getattr(session, "get_session_id", None)
     session_id = get_session_id() if callable(get_session_id) else getattr(session, "session_id", None)
     return str(session_id) if session_id else None
+
+
+def _is_paused(session: Any) -> bool:
+    """Whether the session holds a paused run's state, kept there for the run that resumes it."""
+    get_state = getattr(session, "get_state", None)
+    return callable(get_state) and get_state(INTERRUPTION_KEY) is not None
 
 
 def _relayed_result(target_result: Any) -> Dict[str, Any]:
@@ -293,20 +300,28 @@ class ProgressiveToolRail(DeepAgentRail):
         self._tool_search_registry = None
 
     async def before_invoke(self, ctx: AgentCallbackContext) -> None:
-        """Cache the full registered tool inventory for discovery authorization."""
+        """Cache the full registered tool inventory for discovery authorization.
+
+        A run that starts on a paused session with new input, not an ``InteractiveInput``, doesn't
+        resume the paused run: it starts a new turn, after which the paused run can't be resumed. So it
+        first releases the tools activate_tools registered for that paused run.
+        """
+        session = getattr(ctx, "session", None)
+        query = getattr(getattr(ctx, "inputs", None), "query", None)
+        if _is_paused(session) and not isinstance(query, InteractiveInput):
+            self._release_session_tools(session)
         self._cached_all_tool_infos = await self._list_tool_infos(ctx.agent)
         self._ensure_initial_deferred_catalog(ctx)
 
     async def after_invoke(self, ctx: AgentCallbackContext) -> None:
         """Release the tools activate_tools registered for this session, now that its run has ended.
 
-        A run that paused for input keeps them for the session's next run, normally the one that resumes
-        it. The pause is read from the session, where the agent keeps it for that resume: a DeepAgent's
-        own context carries no reason for it, as its inner round records the pause in its own scope.
+        A run that paused for input keeps them for the run that resumes it. The pause is read from the
+        session, where the agent keeps it for that resume: a DeepAgent's own context carries no reason
+        for it, as its inner round records the pause in its own scope.
         """
         session = getattr(ctx, "session", None)
-        get_state = getattr(session, "get_state", None)
-        if callable(get_state) and get_state(INTERRUPTION_KEY) is not None:
+        if _is_paused(session):
             return
         self._release_session_tools(session)
 
@@ -907,9 +922,10 @@ class ProgressiveToolRail(DeepAgentRail):
 
         A tool new to the agent lives for the session's run: when the run ends, the
         session lets go of it and it is unregistered, so a later task may register its
-        own tool under that name. A run that paused for input keeps it until the
-        session's next run ends, normally the one that resumes it; if the session never
-        runs again, it stays until the rail is removed. A ``Tool`` that several sessions
+        own tool under that name. A run that paused for input keeps it for the run that
+        resumes it (with an ``InteractiveInput``). If the session starts a new turn
+        instead, it is released as that run starts; if the session never runs again, it
+        stays until the rail is removed. A ``Tool`` that several sessions
         activated stays until the last of their runs ends. The session's activation of
         such a new tool ends with its run; a registered hidden tool activated by name
         stays activated for the rest of the session.
