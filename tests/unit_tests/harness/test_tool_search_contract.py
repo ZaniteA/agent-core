@@ -922,7 +922,7 @@ def test_activate_tools_undoes_a_batch_whose_new_tool_fails_to_register():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("holders", "ended", "paused", "registered", "a_activated"), [
-    pytest.param(["a"], ["a"], True, True, ["get_price"], id="paused_run_keeps_it_guard"),
+    pytest.param(["a"], ["a"], True, True, ["get_price"], id="paused_run_keeps_it"),
     pytest.param(["a", "b"], ["a"], False, True, [], id="another_session_still_holds_it_guard"),
     pytest.param(["a", "b"], ["a", "b"], False, False, [], id="last_run_holding_it_ended"),
 ])
@@ -941,6 +941,26 @@ async def test_a_new_tool_lives_until_the_last_run_holding_it_ends(holders, ende
 
     assert ("get_price" in manager.registered) is registered
     assert rail._get_activated_tools(sessions["a"]) == a_activated
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("paused", "registered"), [
+    pytest.param(True, False, id="new_turn_on_a_paused_session"),
+    pytest.param(False, True, id="session_not_paused_guard"),
+])
+async def test_new_input_on_a_paused_session_releases_the_paused_runs_tools(paused, registered):
+    """The release keys on the pause: tools a session holds for another reason, such as another run, stay."""
+    rail, agent_instance, manager = _rail_and_agent()
+    rail.seed_cached_tools(all_tool_infos=[_CRON_INFO])
+    session = _FakeSession(session_id="a")
+    rail.activate_tools(session, [_PriceTool()])
+    session.update_state({INTERRUPTION_KEY: "paused" if paused else None})
+
+    await rail.before_invoke(
+        SimpleNamespace(agent=agent_instance, session=session, inputs=SimpleNamespace(query="Price of BETA?"))
+    )
+
+    assert ("get_price" in manager.registered) is registered
 
 
 def test_activate_tools_refuses_a_new_tool_whose_name_is_taken():
