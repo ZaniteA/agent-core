@@ -268,6 +268,47 @@ async def test_a_paused_task_keeps_its_new_tool_for_the_run_that_resumes_it(fake
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("streamed", [False, True], ids=["invoke", "stream"])
+async def test_a_new_task_after_a_pause_adds_and_uses_its_own_tool(fake_model_server, runner, streamed):
+    """New input on a paused session starts a new turn, so the paused task's new tool is released first."""
+    mode = "stream" if streamed else "invoke"
+    price_tools = [_PriceTool(f"get_price_left_{mode}"), _PriceTool(f"get_price_next_{mode}")]
+    activated: list[list[str]] = []
+    agent = None
+
+    def add_price_tool(session):
+        (rail,) = agent.find_rails_by_type((ProgressiveToolRail,))
+        activated.append(rail.activate_tools(session, [price_tools[len(activated)]]))
+
+    agent = _agent(f"left_agent_{mode}", [
+        _LookupTool(f"lookup_code_left_{mode}", add_price_tool), _ConfirmTool(f"confirm_left_{mode}"),
+    ])
+
+    async def run(query):
+        inputs = {"query": query, "conversation_id": f"left_task_{mode}"}
+        if not streamed:
+            return await agent.invoke(inputs)
+        return [chunk async for chunk in agent.stream(inputs)]
+
+    fake_model_server.add_reply(tool_calls=[FakeToolCall(name="lookup_code", arguments={"company": "ACME"})])
+    fake_model_server.add_reply(tool_calls=[FakeToolCall(name="confirm", arguments={}, call_id="call_2")])
+    await run("Price of ACME?")
+    fake_model_server.add_reply(
+        tool_calls=[FakeToolCall(name="lookup_code", arguments={"company": "BETA"}, call_id="call_3")]
+    )
+    fake_model_server.add_reply(
+        tool_calls=[FakeToolCall(name="get_price", arguments={"code": "BETA-7731"}, call_id="call_4")]
+    )
+    fake_model_server.add_reply(text="BETA-7731 trades at 12.5.")
+
+    await run("Price of BETA?")
+
+    assert activated == [["get_price"], ["get_price"]]
+    assert [tool.codes for tool in price_tools] == [[], ["BETA-7731"]]
+    assert agent.ability_manager.get("get_price") is None
+
+
+@pytest.mark.asyncio
 async def test_a_found_tool_that_changed_loads_its_new_definition_when_found_again(fake_model_server, runner):
     """On DeepSeek the search again that the rail asks for brings the tool's new definition."""
     price_tool = _PriceTool("get_price_changed")
