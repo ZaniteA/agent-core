@@ -24,7 +24,8 @@ from openjiuwen.core.foundation.llm.utils.responses_plan import resolve_request_
 from openjiuwen.core.foundation.tool import Tool, ToolCard, ToolExposure, ToolInfo, ToolSearchInfo
 from openjiuwen.core.foundation.tool.schema import LOADED_TOOLS_KEY
 from openjiuwen.core.single_agent.interrupt.exception import ToolInterruptException
-from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, AgentTerminationReason
+from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY
+from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 from openjiuwen.harness.prompts.builder import SystemPromptBuilder
 from openjiuwen.harness.prompts.prompt_attachment_manager import PromptAttachmentKind
 from openjiuwen.harness.prompts.sections.progressive_tool_rail import (
@@ -299,11 +300,15 @@ class ProgressiveToolRail(DeepAgentRail):
     async def after_invoke(self, ctx: AgentCallbackContext) -> None:
         """Release the tools activate_tools registered for this session, now that its run has ended.
 
-        A run that paused for input (a tool interrupt) keeps them for the run that resumes it.
+        A run that paused for input keeps them for the session's next run, normally the one that resumes
+        it. The pause is read from the session, where the agent keeps it for that resume: a DeepAgent's
+        own context carries no reason for it, as its inner round records the pause in its own scope.
         """
-        if getattr(ctx, "termination_reason", None) == AgentTerminationReason.TOOL_INTERRUPT:
+        session = getattr(ctx, "session", None)
+        get_state = getattr(session, "get_state", None)
+        if callable(get_state) and get_state(INTERRUPTION_KEY) is not None:
             return
-        self._release_session_tools(getattr(ctx, "session", None))
+        self._release_session_tools(session)
 
     async def before_model_call(self, ctx: AgentCallbackContext) -> None:
         """Update builder sections and filter callable tools for the current turn."""
@@ -902,10 +907,12 @@ class ProgressiveToolRail(DeepAgentRail):
 
         A tool new to the agent lives for the session's run: when the run ends, the
         session lets go of it and it is unregistered, so a later task may register its
-        own tool under that name. A run that paused for input (a tool interrupt) keeps
-        it for the run that resumes it, and a ``Tool`` that several sessions activated
-        stays until the last of their runs ends. The session's own activations end with
-        its run too.
+        own tool under that name. A run that paused for input keeps it until the
+        session's next run ends, normally the one that resumes it; if the session never
+        runs again, it stays until the rail is removed. A ``Tool`` that several sessions
+        activated stays until the last of their runs ends. The session's activation of
+        such a new tool ends with its run; a registered hidden tool activated by name
+        stays activated for the rest of the session.
 
         Args:
             session: The task's session (the one its rails see as ``ctx.session``).
