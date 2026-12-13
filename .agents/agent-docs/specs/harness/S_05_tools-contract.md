@@ -18,7 +18,7 @@ author_email: yangzequ1@huawei.com
 |---|---|
 | 类型 | spec |
 | 关联模块 | `openjiuwen/harness/tools/`（130 文件）、`openjiuwen/harness/schema/task.py`、`openjiuwen/core/foundation/tool/base.py`（`Tool.render_for_llm`） |
-| 最近一次修订日期 | 2026-12-12 |
+| 最近一次修订日期 | 2026-12-13 |
 | 关联 feature | `F_04_tool-result-llm-rendering.md`、`F_05_browser-task-integrity.md`、F_12_browser-jev-shared-observation、F_13_browser-local-decision-loop、F_21_cua-desktop-subagent、F_23_progressive-tool-discovery-metadata、F_20261104_1720_tool-execution-environment |
 
 ## 范围 / 边界
@@ -80,8 +80,10 @@ i18n、工具生命周期。`tools/` 是 harness 最大的子模块（130 文件
    运行中的任务（任何模式下都生效）：拒绝未知工具、已对所有会话可见的工具和
    `tool_search` / `tool_call` 本身，任一条目被拒时整批不生效；对本 agent 新的 `Tool`
    以 deferred 注册并只归属该会话，不进入目录、BM25 索引和目录指纹，其他会话直调按未知
-   工具拒绝。会话的运行结束时释放其持有的这些工具（因工具中断暂停的运行保留到恢复后的运行结束），
-   同时结束该会话的激活；不再有会话持有的工具即注销（校验 card 身份），之后的任务可用同名的新工具。
+   工具拒绝。会话的运行结束时释放其持有的这些工具，并结束该会话对它们的激活；按名称激活的已注册
+   隐藏工具在该会话余下的运行中保持激活。会话状态中留有待恢复的暂停状态（`INTERRUPTION_KEY`）时，
+   该运行视为暂停，保留这些工具到该会话下一次运行（通常即恢复它的运行）结束；会话不再运行时保留到
+   rail 移除。不再有会话持有的工具即注销（校验 card 身份），之后的任务可用同名的新工具。
    一批新工具要么全部注册，要么在失败时全部撤销并恢复 card。rail `uninit` 时撤销其余注册。
 4. **工具分组簇**：
    - web：`create_web_tools()`（fetch / free_search / paid_search）+ `WebFreeSearchTool` /
