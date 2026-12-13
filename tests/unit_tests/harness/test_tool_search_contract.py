@@ -24,8 +24,8 @@ from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
 from openjiuwen.core.foundation.tool import Tool, ToolCard, ToolExposure, ToolInfo, ToolSearchInfo
 from openjiuwen.core.single_agent.interrupt.exception import ToolInterruptException
 from openjiuwen.core.single_agent.interrupt.response import InterruptRequest
+from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY
 from openjiuwen.core.single_agent.rail.base import (
-    AgentTerminationReason,
     AgentCallbackContext,
     ModelCallInputs,
     ToolCallInputs,
@@ -921,15 +921,13 @@ def test_activate_tools_undoes_a_batch_whose_new_tool_fails_to_register():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("holders", "ended", "reason", "registered", "a_activated"), [
-    pytest.param(["a"], ["a"], AgentTerminationReason.TOOL_INTERRUPT, True, ["get_price"],
-                 id="paused_run_keeps_it_guard"),
-    pytest.param(["a", "b"], ["a"], AgentTerminationReason.TEXT_TERMINATION, True, [],
-                 id="another_session_still_holds_it_guard"),
-    pytest.param(["a", "b"], ["a", "b"], AgentTerminationReason.TEXT_TERMINATION, False, [],
-                 id="last_run_holding_it_ended"),
+@pytest.mark.parametrize(("holders", "ended", "paused", "registered", "a_activated"), [
+    pytest.param(["a"], ["a"], True, True, ["get_price"], id="paused_run_keeps_it_guard"),
+    pytest.param(["a", "b"], ["a"], False, True, [], id="another_session_still_holds_it_guard"),
+    pytest.param(["a", "b"], ["a", "b"], False, False, [], id="last_run_holding_it_ended"),
 ])
-async def test_a_new_tool_lives_until_the_last_run_holding_it_ends(holders, ended, reason, registered, a_activated):
+async def test_a_new_tool_lives_until_the_last_run_holding_it_ends(holders, ended, paused, registered, a_activated):
+    """A paused run is one whose session holds the paused state its resume picks up."""
     rail, _agent_instance, manager = _rail_and_agent()
     rail.seed_cached_tools(all_tool_infos=[_CRON_INFO])
     sessions = {session_id: _FakeSession(session_id=session_id) for session_id in ("a", "b")}
@@ -938,7 +936,8 @@ async def test_a_new_tool_lives_until_the_last_run_holding_it_ends(holders, ende
         rail.activate_tools(sessions[session_id], [price_tool])
 
     for session_id in ended:
-        await rail.after_invoke(SimpleNamespace(session=sessions[session_id], termination_reason=reason))
+        sessions[session_id].update_state({INTERRUPTION_KEY: "paused" if paused else None})
+        await rail.after_invoke(SimpleNamespace(session=sessions[session_id]))
 
     assert ("get_price" in manager.registered) is registered
     assert rail._get_activated_tools(sessions["a"]) == a_activated
