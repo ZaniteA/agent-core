@@ -33,6 +33,7 @@ _SEARCH = ToolSearchInfo(name="tool_search", description="Find tools by what the
 _RELAY = ToolInfo(name="tool_call", description="Run a found tool.", parameters={"type": "object"})
 _PRICE = {"name": "get_price", "description": "Latest price of a stock code.", "parameters": {"type": "object"}}
 _NEWS = {"name": "get_news", "description": "Latest news on a stock code.", "parameters": {"type": "object"}}
+_NEW_PRICE = {**_PRICE, "parameters": {"type": "object", "properties": {"symbol": {"type": "string"}}}}
 _NATIVE = {"type": "tool_search", "execution": "client", "description": "Find tools by what they do.",
            "parameters": _QUERY}
 _AS_FUNCTION = {"type": "function", "name": "tool_search", "description": "Find tools by what they do.",
@@ -124,6 +125,31 @@ def test_a_tool_loads_once_however_many_searches_find_it(history, loaded):
 
     outputs = [item for item in body["input"] if item.get("type") == "tool_search_output"]
     assert [[tool["name"] for tool in item["tools"]] for item in outputs] == loaded
+
+
+@pytest.mark.parametrize(("same_turn", "found_again", "loaded", "price_params"), [
+    pytest.param(True, [_NEW_PRICE, _NEWS], [[], ["get_price", "get_news"]], _NEW_PRICE["parameters"],
+                 id="changed_same_turn"),
+    pytest.param(False, [_NEW_PRICE], [[], ["get_price"]], _NEW_PRICE["parameters"], id="changed_later_turn"),
+    pytest.param(False, [_PRICE], [["get_price"], []], _PRICE["parameters"], id="same_definition_guard"),
+])
+def test_a_tool_found_again_loads_its_latest_definition(same_turn, found_again, loaded, price_params):
+    """A changed tool moves to the later output, so the model sees only its new definition."""
+    first, second = _search("call_1", "price"), _search("call_2", "stock price")
+    if same_turn:
+        searches = [AssistantMessage(content="", tool_calls=[first, second]), _found("call_1", _PRICE)]
+    else:
+        searches = [AssistantMessage(content="", tool_calls=[first]), _found("call_1", _PRICE),
+                    AssistantMessage(content="", tool_calls=[second])]
+    history = [UserMessage(content="Price and news of ACME?"), *searches, _found("call_2", *found_again)]
+
+    body = _body(history, [_SEARCH])
+
+    outputs = [item for item in body["input"] if item.get("type") == "tool_search_output"]
+    assert [[tool["name"] for tool in item["tools"]] for item in outputs] == loaded
+    assert [tool["parameters"] for item in outputs for tool in item["tools"] if tool["name"] == "get_price"] == [
+        price_params
+    ]
 
 
 def test_a_search_result_goes_only_to_its_own_call():

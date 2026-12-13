@@ -21,6 +21,9 @@ import pytest_asyncio
 from openjiuwen.core.foundation.llm import Model, ModelClientConfig, ModelRequestConfig
 from openjiuwen.core.foundation.tool import Tool, ToolCard, ToolExposure
 from openjiuwen.core.runner import Runner
+from openjiuwen.core.session import InteractiveInput
+from openjiuwen.core.single_agent.interrupt.exception import ToolInterruptException
+from openjiuwen.core.single_agent.interrupt.response import InterruptRequest
 from openjiuwen.harness import create_deep_agent
 from openjiuwen.harness.rails.progressive_tool_rail import ProgressiveToolRail
 from tests.unit_tests.fixtures.fake_llm_servers import (  # noqa: F401  (fake_model_server is a fixture)
@@ -69,6 +72,26 @@ class _LookupTool(Tool):
     async def invoke(self, inputs, **kwargs):
         self._on_lookup(kwargs.get("session"))
         return f"{inputs['company']}-7731"
+
+    async def stream(self, inputs, **kwargs):
+        yield await self.invoke(inputs, **kwargs)
+
+
+class _ConfirmTool(Tool):
+    """Asks the user to go on: its first call pauses the run for input, the resumed call goes on."""
+
+    def __init__(self, card_id: str):
+        super().__init__(ToolCard(
+            id=card_id, name="confirm", description="Ask the user to go on.",
+            input_params={"type": "object", "properties": {}}, exposure=ToolExposure.DIRECT,
+        ))
+        self.calls = 0
+
+    async def invoke(self, inputs, **kwargs):
+        self.calls += 1
+        if self.calls == 1:
+            raise ToolInterruptException(request=InterruptRequest(message="Go on?"))
+        return "Go on."
 
     async def stream(self, inputs, **kwargs):
         yield await self.invoke(inputs, **kwargs)
@@ -206,6 +229,84 @@ async def test_each_task_can_add_its_own_tool_under_one_name(fake_model_server, 
     assert activated == [["get_price"], ["get_price"]]
     assert [tool.codes for tool in price_tools] == [["ACME-7731"], ["ACME-7731"]]
     assert agent.ability_manager.get("get_price") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streamed", [False, True], ids=["invoke", "stream"])
+async def test_a_paused_task_keeps_its_new_tool_for_the_run_that_resumes_it(fake_model_server, runner, streamed):
+    mode = "stream" if streamed else "invoke"
+    price_tool, confirm_tool = _PriceTool(f"get_price_paused_{mode}"), _ConfirmTool(f"confirm_paused_{mode}")
+    agent = None
+
+    def add_price_tool(session):
+        (rail,) = agent.find_rails_by_type((ProgressiveToolRail,))
+        rail.activate_tools(session, [price_tool])
+
+    agent = _agent(f"paused_agent_{mode}", [_LookupTool(f"lookup_code_paused_{mode}", add_price_tool), confirm_tool])
+
+    async def run(query):
+        inputs = {"query": query, "conversation_id": f"paused_task_{mode}"}
+        if not streamed:
+            return await agent.invoke(inputs)
+        return [chunk async for chunk in agent.stream(inputs)]
+
+    fake_model_server.add_reply(tool_calls=[FakeToolCall(name="lookup_code", arguments={"company": "ACME"})])
+    fake_model_server.add_reply(tool_calls=[FakeToolCall(name="confirm", arguments={}, call_id="call_2")])
+    fake_model_server.add_reply(
+        tool_calls=[FakeToolCall(name="get_price", arguments={"code": "ACME-7731"}, call_id="call_3")]
+    )
+    fake_model_server.add_reply(text="ACME-7731 trades at 12.5.")
+    await run("Price of ACME?")
+    paused_with_tool = agent.ability_manager.get("get_price") is not None
+    resume = InteractiveInput()
+    resume.update("call_2", "yes")
+
+    await run(resume)
+
+    assert (paused_with_tool, confirm_tool.calls, price_tool.codes) == (True, 2, ["ACME-7731"])
+    assert agent.ability_manager.get("get_price") is None
+
+
+@pytest.mark.asyncio
+async def test_a_found_tool_that_changed_loads_its_new_definition_when_found_again(fake_model_server, runner):
+    """On DeepSeek the search again that the rail asks for brings the tool's new definition."""
+    price_tool = _PriceTool("get_price_changed")
+    new_params = {"type": "object", "properties": {"code": {"type": "string"}, "market": {"type": "string"}},
+                  "required": ["code", "market"]}
+
+    def change_price_tool(_session):
+        price_tool.card.input_params = new_params
+
+    agent = _agent(
+        "changed_agent", [price_tool, _LookupTool("lookup_code_changed", change_price_tool)],
+        client=_DEEPSEEK, model_name="deepseek-flash", progressive_tool_discovered_exposure="auto",
+    )
+    fake_model_server.add_reply(
+        tool_calls=[FakeToolCall(name="", arguments={"query": "stock price"}, call_id="call_1", tool_search=True)]
+    )
+    fake_model_server.add_reply(tool_calls=[FakeToolCall(name="lookup_code", arguments={"company": "ACME"},
+                                                         call_id="call_2")])
+    fake_model_server.add_reply(
+        tool_calls=[FakeToolCall(name="get_price", arguments={"code": "ACME-7731"}, call_id="call_3")]
+    )
+    fake_model_server.add_reply(
+        tool_calls=[FakeToolCall(name="", arguments={"query": "stock price"}, call_id="call_4", tool_search=True)]
+    )
+    fake_model_server.add_reply(tool_calls=[
+        FakeToolCall(name="get_price", arguments={"code": "ACME-7731", "market": "XNAS"}, call_id="call_5")
+    ])
+    fake_model_server.add_reply(text="ACME-7731 trades at 12.5.")
+
+    result = await agent.invoke({"query": "What does ACME trade at?", "conversation_id": "changed_task"})
+
+    last = fake_model_server.requests[-1].body
+    outputs = [item for item in last["input"] if item.get("type") == "tool_search_output"]
+    refused = next(item for item in last["input"] if item.get("call_id") == "call_3" and "output" in item)
+    assert result["output"] == "ACME-7731 trades at 12.5."
+    assert "search" in refused["output"]
+    assert [[tool["name"] for tool in item["tools"]] for item in outputs] == [[], ["get_price"]]
+    assert outputs[1]["tools"][0]["parameters"]["properties"] == new_params["properties"]
+    assert price_tool.codes == ["ACME-7731"]
 
 
 @pytest.mark.asyncio
