@@ -434,9 +434,9 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
 
     async def _request_body(self, *, messages: Any, **kwargs) -> dict[str, Any]:
         """Build the request body, in a worker thread when its tool images are fitted to limits, or
-        when a user PDF goes as its text.
+        when a user message has a file, whose PDF is opened.
 
-        Decoding and re-encoding a picture (see ``image_fit``), or reading a PDF's text (see
+        Decoding and re-encoding a picture (see ``image_fit``), or opening a PDF (see
         ``message_attachments``), would otherwise hold up every other agent and stream on the event
         loop. The builder only reads the client's state, apart from its warn-once flags (a race repeats
         a warning at worst) and the fit and PDF-text caches, which have a lock; the remembered refusals
@@ -444,7 +444,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         ``asyncio.to_thread`` carries the caller's context variables over.
         """
         rules = resolve_responses_rules(self.model_client_config)
-        if (has_tool_images(messages) and rules.image_limits is not None) or reads_user_files(messages, rules):
+        if (has_tool_images(messages) and rules.image_limits is not None) or reads_user_files(messages):
             return await asyncio.to_thread(
                 partial(self._build_responses_request_body, messages=list(messages), **kwargs)
             )
