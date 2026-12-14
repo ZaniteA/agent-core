@@ -73,6 +73,7 @@ class ClientToolResult(BaseModel):
             way (``"file"``, ``"audio"``, ``"video"``), or in OpenAI's shapes:
             ``{"type": "file", "file": {"filename": ..., "file_data": "data:..."}}``
             and ``{"type": "input_audio", "input_audio": {"data": ..., "format": "wav"}}``.
+            A block without data is shown to the model as JSON.
         is_error: The client ran the call and it failed.
         data: Structured result for rails and hosts; not shown to the model.
     """

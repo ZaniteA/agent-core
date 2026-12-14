@@ -258,7 +258,7 @@ class ClientTool(Tool)
 宿主的答复。
 
 * **status**(ClientToolStatus)：`completed`、`error`、`timeout`、`client_gone`、`cancelled`。除 `completed` 外均为失败；`timeout` / `client_gone` / `cancelled` 为可重试错误（`data["retryable"]=True`）。默认值：`"completed"`。
-* **content**(str | List[dict])：结果文本或内容块：`{"type": "text", "text": ...}`、`{"type": "image", "data_url": "data:image/png;base64,..."}` 或 `{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": ...}}`。图片经多模态路径交给模型。
+* **content**(str | List[dict])：结果文本或内容块：`{"type": "text", "text": ...}`、`{"type": "image", "data_url": "data:image/png;base64,..."}` 或 `{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": ...}}`。文件、音频与视频以同样方式给出（`"file"`、`"audio"`、`"video"`），或使用 OpenAI 的形式：`{"type": "file", "file": {"filename": ..., "file_data": "data:..."}}` 与 `{"type": "input_audio", "input_audio": {"data": ..., "format": "wav"}}`。图片经多模态路径交给模型；文件、音频与视频按上文“工具结果中的文件、音频与视频”处理，服务商无法接收时改为 PDF 的文本或一条说明。不含数据的块以 JSON 展示给模型。
 * **is_error**(bool)：客户端执行了但失败。
 * **data**(Any)：结构化结果，供 Rail 与宿主使用，不展示给模型。
 
