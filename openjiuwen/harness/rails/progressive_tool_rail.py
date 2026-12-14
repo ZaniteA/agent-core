@@ -62,6 +62,9 @@ _PROGRESSIVE_DISCOVERY_PROPERTY = "progressive_discovery"
 # Tools code added to the session with activate_tools, in order; they are also in
 # the discovered list, which holds their fingerprints.
 _ACTIVATED_TOOLS_KEY = "__progressive_activated_tool_names__"
+# Names of tools new to the agent that the session's ended runs let go of. On DeepSeek
+# one found by search stays loaded from the history, and the model may still call it.
+_RELEASED_TOOLS_KEY = "__progressive_released_tool_names__"
 # "relay" or "direct": the "auto" exposure, decided at the session's first model call.
 _DISCOVERED_EXPOSURE_KEY = "__progressive_discovered_exposure__"
 
@@ -967,7 +970,9 @@ class ProgressiveToolRail(DeepAgentRail):
 
         A tool new to the agent lives for the session's run: when the run ends, the
         session lets go of it and it is unregistered, so a later task may register its
-        own tool under that name. A run that paused for input keeps it for the session's
+        own tool under that name. A later call to it gets a tool error saying it is no
+        longer available (on DeepSeek a tool the session found by search stays loaded
+        from the history). A run that paused for input keeps it for the session's
         next run, whatever its input: the agent answers the paused call with that input
         (an ``InteractiveInput``, a dict or plain text) and the paused task goes on, and
         a call that pauses again keeps the run paused. That next run may activate a
@@ -1079,6 +1084,7 @@ class ProgressiveToolRail(DeepAgentRail):
                 self._unregister_session_tool(name)
         if released:
             self._invalidate_discovered_tools(session, released)
+            session.update_state({_RELEASED_TOOLS_KEY: sorted(set(self._get_released_tools(session)) | released)})
             logger.info("[ProgressiveToolRail] released activated tools of an ended run: %s", sorted(released))
 
     def _unregister_session_tool(self, name: str) -> None:
@@ -1138,6 +1144,17 @@ class ProgressiveToolRail(DeepAgentRail):
         if isinstance(state, list):
             return [str(item).strip() for item in state if str(item).strip()]
         return []
+
+    @staticmethod
+    def _get_released_tools(session: Any) -> list[str]:
+        state = session.get_state(_RELEASED_TOOLS_KEY) if session is not None else None
+        return [str(item) for item in state] if isinstance(state, list) else []
+
+    def _unknown_tool_message(self, name: str, session: Any) -> str:
+        """The refusal of a call to a tool this session doesn't have; one an ended run let go of says so."""
+        if name in self._get_released_tools(session):
+            return f"Tool '{name}' is no longer available. Search again with tool_search for a tool that does this."
+        return f"Unknown tool '{name}'."
 
     def _authorize_discovered_tools(
         self,
@@ -1272,7 +1289,7 @@ class ProgressiveToolRail(DeepAgentRail):
                 }
             ):
                 return
-            self._reject_tool_call(ctx, f"Unknown tool '{tool_name}'.")
+            self._reject_tool_call(ctx, self._unknown_tool_message(tool_name, session))
             return
 
         exposure = getattr(card, "exposure", ToolExposure.DIRECT)
@@ -1300,7 +1317,7 @@ class ProgressiveToolRail(DeepAgentRail):
             return
 
         if self._is_other_sessions_tool(card, session):
-            self._reject_tool_call(ctx, f"Unknown tool '{tool_name}'.")
+            self._reject_tool_call(ctx, self._unknown_tool_message(tool_name, session))
             return
 
         self._reject_tool_call(
