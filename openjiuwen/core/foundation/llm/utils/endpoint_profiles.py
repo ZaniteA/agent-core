@@ -44,14 +44,16 @@ class AttachmentLimits(BaseModel):
     """How large a file, audio or video may be on one kind of endpoint; None means no limit.
 
     Sizes are counted from the base64 data's length. A file over ``max_file_bytes`` (decoded) goes
-    as its text, or a note when it has none; audio or video whose data URL is over
-    ``max_media_data_url_chars`` gets a note. Files, audio and video given by a link or an ID go as
-    they are.
+    as its text, or a note when it has none. When the files one request sends natively are over
+    ``max_request_file_bytes`` together, the newest are kept while they fit and the older ones go the
+    same way. Audio or video whose data URL is over ``max_media_data_url_chars`` gets a note. Files,
+    audio and video given by a link or an ID go as they are.
     """
 
     model_config = ConfigDict(frozen=True)
 
     max_file_bytes: int | None = None
+    max_request_file_bytes: int | None = None
     max_media_data_url_chars: int | None = None
 
 
@@ -136,8 +138,8 @@ _DASHSCOPE_IMAGE_LIMITS = ImageLimits(
 )
 _MINIMAX_IMAGE_LIMITS = ImageLimits(max_bytes=10_000_000, max_aspect_ratio=200)
 # File, audio and video limits, from these pages (read 14 Dec 2026). OpenRouter documents none.
-# - OpenAI, also used for the ChatGPT login: "each file must be under 50 MB" (and 50 MB for all files of a
-#   request, not checked): https://developers.openai.com/api/docs/guides/file-inputs
+# - OpenAI, also used for the ChatGPT login: "each file must be under 50 MB", and "The combined limit
+#   across all files in the request is 50 MB.": https://developers.openai.com/api/docs/guides/file-inputs
 # - OpenAI audio: an inline data URL of up to 50 MiB, "including its prefix and base64 encoding":
 #   https://developers.openai.com/api/docs/guides/audio-understanding
 # - GLM: its Responses page gives none; its Chat page gives 50M per file, used here as its image limits are:
@@ -146,7 +148,9 @@ _MINIMAX_IMAGE_LIMITS = ImageLimits(max_bytes=10_000_000, max_aspect_ratio=200)
 #   https://www.alibabacloud.com/help/en/model-studio/qwen-omni
 # - MiniMax: "video file ≤ 50 MB" by link or base64, so a data URL up to the base64 length of 50 MB:
 #   https://platform.minimax.io/docs/api-reference/responses-create
-_OPENAI_ATTACHMENT_LIMITS = AttachmentLimits(max_file_bytes=50_000_000, max_media_data_url_chars=50 * 1_048_576)
+_OPENAI_ATTACHMENT_LIMITS = AttachmentLimits(
+    max_file_bytes=50_000_000, max_request_file_bytes=50_000_000, max_media_data_url_chars=50 * 1_048_576
+)
 _ZHIPU_ATTACHMENT_LIMITS = AttachmentLimits(max_file_bytes=50_000_000)
 _DASHSCOPE_ATTACHMENT_LIMITS = AttachmentLimits(max_media_data_url_chars=10_000_000)
 _MINIMAX_ATTACHMENT_LIMITS = AttachmentLimits(max_media_data_url_chars=50_000_000 * 4 // 3)
