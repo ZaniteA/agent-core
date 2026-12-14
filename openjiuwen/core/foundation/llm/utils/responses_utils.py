@@ -34,6 +34,7 @@ from openjiuwen.core.foundation.llm.utils.responses_items import (
     saved_reply_items,
     sealed_copy_key,
 )
+from openjiuwen.core.foundation.llm.utils.responses_tool_images import tool_image_content
 from openjiuwen.core.foundation.tool import ToolInfo
 
 if TYPE_CHECKING:
@@ -320,10 +321,17 @@ def convert_messages(
                 inputs.append(call_item)
             continue
 
+        content = message.get("content")
+        if plan is not None:
+            # Tool images go with their calls and fit the provider's limits (see responses_tool_images).
+            content = tool_image_content(message, inputs, plan)
+            if content is None:
+                continue
+            content_text = _content_as_text(content)
         inputs.append(
             {
                 "role": "user",
-                "content": _user_content_parts(message.get("content"), content_text),
+                "content": _user_content_parts(content, content_text),
             }
         )
 
