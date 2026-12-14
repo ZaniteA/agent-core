@@ -163,7 +163,8 @@ _OPENAI_AUDIO_MODELS = ("gpt-6.3-astra",)
 
 
 DEFAULT_RESPONSES_RULES = ResponsesEndpointRules()
-# The ChatGPT-login backend has no endpoint profile of its own.
+# The ChatGPT-login backend has no endpoint profile of its own. It follows OpenAI's documented rules, as
+# for images and files: user audio for gpt-6.3-astra in the audio_url shape, which it took live on 14 Dec 2026.
 CHATGPT_RESPONSES_RULES = ResponsesEndpointRules(
     name="chatgpt",
     reasoning_replay="sealed",
@@ -173,6 +174,8 @@ CHATGPT_RESPONSES_RULES = ResponsesEndpointRules(
     attachment_limits=_OPENAI_ATTACHMENT_LIMITS,
     tool_result_files=True,
     user_files=True,
+    audio=_OPENAI_AUDIO_MODELS,
+    audio_part="url",
 )
 
 
