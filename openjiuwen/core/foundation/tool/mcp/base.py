@@ -112,6 +112,9 @@ def extract_mcp_tool_result_content(
                 attachment = _mcp_attachment(data, mime_type, source_path)
                 if isinstance(attachment, str):
                     text_parts.append(attachment)
+                elif attachment["type"] == "image" and not include_image_content:
+                    # Bytes without a type that turn out to be an image stay out like any other image.
+                    text_parts.append(f"[image content: {attachment['mime_type']}, {len(str(data))} base64 chars]")
                 else:
                     attachments.append(attachment)
                 continue
@@ -134,8 +137,9 @@ def extract_mcp_tool_result_content(
     text = "\n\n".join(text_parts)
 
     if images or attachments:
-        if images:
-            note = f"{len(images)} image(s) attached as multimodal input."
+        image_count = len(images) + sum(item["type"] == "image" for item in attachments)
+        if image_count:
+            note = f"{image_count} image(s) attached as multimodal input."
             text = f"{text}\n\n{note}" if text else note
         result = McpToolResult(
             data={

@@ -635,6 +635,22 @@ class TestMcpToolResultImageBridge(unittest.TestCase):
         (item,) = bridged.data["multimodal"]
         self.assertEqual((item["type"], item["data_url"]), ("image", "data:image/png;base64,abc123"))
 
+    def test_an_untyped_resource_that_is_an_image_follows_the_image_setting(self):
+        from mcp.types import BlobResourceContents, CallToolResult, EmbeddedResource
+
+        png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + bytes(8)).decode()
+        tool_result = CallToolResult(
+            content=[EmbeddedResource(type="resource", resource=BlobResourceContents(uri="file:///logo", blob=png))]
+        )
+
+        kept_out = extract_mcp_tool_result_content(tool_result, tool_name="fetch_logo")
+        bridged = extract_mcp_tool_result_content(tool_result, include_image_content=True, tool_name="fetch_logo")
+
+        self.assertEqual(kept_out, f"[image content: image/png, {len(png)} base64 chars]")
+        self.assertEqual(bridged.data["content"], "1 image(s) attached as multimodal input.")
+        (item,) = bridged.data["multimodal"]
+        self.assertEqual((item["type"], item["mime_type"]), ("image", "image/png"))
+
     def test_opted_in_without_images_returns_plain_text(self):
         tool_result = SimpleNamespace(content=[SimpleNamespace(text="no screenshot here")])
 
