@@ -223,7 +223,7 @@ def _user_file_part(part: dict[str, Any], rules: ResponsesEndpointRules) -> dict
     too_large = has_bytes and _file_too_large(file_data, rules)
     reference = {key: fields[key] for key in ("file_id", "file_url") if fields.get(key)}
     if rules.user_files and not too_large:
-        if part.get("type") == "input_file" and rules.file_data_url:
+        if part.get("type") == "input_file" and rules.file_names:
             return dict(part)
         if has_bytes:
             return _input_file(filename, file_data, rules)
@@ -280,12 +280,10 @@ def _user_video_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[s
 
 
 def _input_file(filename: Any, data_url: str, rules: ResponsesEndpointRules) -> dict[str, Any]:
-    """An ``input_file`` part in the row's shape: a filename and a data URL, or bare base64."""
+    """An ``input_file`` part in the row's shape: a data URL, with the filename where the row takes one."""
     if not data_url.startswith("data:"):
         data_url = f"data:application/octet-stream;base64,{data_url}"
-    if not rules.file_data_url:
-        return {"type": "input_file", "file_data": data_url.partition(",")[2]}
-    named = {"filename": str(filename)} if filename else {}
+    named = {"filename": str(filename)} if filename and rules.file_names else {}
     return {"type": "input_file", **named, "file_data": data_url}
 
 
