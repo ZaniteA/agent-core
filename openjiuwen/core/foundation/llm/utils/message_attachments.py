@@ -274,6 +274,8 @@ def _user_video_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[s
     mime_type = _data_url_type(url) if isinstance(url, str) else ""
     if not _takes(plan.rules.video, plan.model) or not isinstance(url, str) or not url:
         return _note(attachment_fallback({"type": "video", "mime_type": mime_type or None}))
+    if mime_type and plan.rules.video_needs_link:
+        return _note(f"[Video attachment ({mime_type}) not attached: only video links can be sent here, not base64.]")
     if mime_type and _media_too_large(plan.rules, url):
         return _note(attachment_fallback({"type": "video", "mime_type": mime_type}, too_large=True))
     return {"type": "input_video", "video_url": url}

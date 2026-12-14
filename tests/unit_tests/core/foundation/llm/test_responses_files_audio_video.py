@@ -243,6 +243,7 @@ _USER_AUDIO = {"type": "input_audio", "input_audio": {"data": _WAV, "format": "w
 _USER_VIDEO = {"type": "video_url", "video_url": {"url": _VIDEO_URL}}
 _AUDIO_TAKEN_NOTE = "[Audio attachment (audio/wav) not attached: this model can't take audio here.]"
 _VIDEO_TAKEN_NOTE = "[Video attachment (video/mp4) not attached: this model can't take video here.]"
+_VIDEO_LINKS_NOTE = "[Video attachment (video/mp4) not attached: only video links can be sent here, not base64.]"
 
 
 @pytest.mark.parametrize(
@@ -257,7 +258,7 @@ _VIDEO_TAKEN_NOTE = "[Video attachment (video/mp4) not attached: this model can'
         pytest.param(
             "dashscope", "qwen3.8-omni-flash",
             {"type": "input_audio", "format": "wav", "data": f"data:audio/wav;base64,{_WAV}"},
-            {"type": "input_video", "video_url": _VIDEO_URL},
+            {"type": "input_text", "text": _VIDEO_LINKS_NOTE},
             id="qwen_omni",
         ),
         pytest.param(
@@ -265,6 +266,12 @@ _VIDEO_TAKEN_NOTE = "[Video attachment (video/mp4) not attached: this model can'
             {"type": "input_text", "text": _AUDIO_TAKEN_NOTE},
             {"type": "input_text", "text": _VIDEO_TAKEN_NOTE},
             id="qwen_without_omni",
+        ),
+        pytest.param(
+            "dashscope", "qwen3.8-omni-plus",
+            {"type": "input_text", "text": _AUDIO_TAKEN_NOTE},
+            {"type": "input_text", "text": _VIDEO_TAKEN_NOTE},
+            id="qwen_omni_not_listed",
         ),
         pytest.param(
             "openai", "gpt-test",
@@ -281,6 +288,15 @@ def test_user_audio_and_video_go_natively_where_accepted_and_as_a_note_elsewhere
         {"type": "input_text", "text": "What is said and shown?"},
         audio,
         video,
+    ]
+
+
+def test_a_video_link_goes_as_it_is_to_qwen_omni():
+    # DashScope's Responses page describes video_url only as "The URL of the video".
+    link = {"type": "video_url", "video_url": {"url": "https://example.com/clip.mp4"}}
+
+    assert _input("dashscope", [UserMessage(content=[link])], model="qwen3.8-omni-flash")[0]["content"] == [
+        {"type": "input_video", "video_url": "https://example.com/clip.mp4"},
     ]
 
 
@@ -366,32 +382,32 @@ _USER_AUDIO_URL = {"type": "input_audio", "input_audio": {"audio_url": _AUDIO_UR
 
 def test_user_audio_and_video_over_the_row_limit_get_a_note():
     limits = AttachmentLimits(max_media_data_url_chars=len(_VIDEO_URL) - 1)
-    parts = [_USER_AUDIO, _USER_AUDIO_URL, _USER_VIDEO]
-    content = _input("dashscope", [UserMessage(content=parts)], "qwen3.8-omni-flash", limits)
+    audio = _input("dashscope", [UserMessage(content=[_USER_AUDIO, _USER_AUDIO_URL])], "qwen3.8-omni-flash", limits)
+    video = _input("openrouter", [UserMessage(content=[_USER_VIDEO])], "google/gemini-3-flash", limits)
     audio_note = "[Audio attachment (audio/wav) not attached: it's over this model's size limit for audio.]"
 
-    assert content[0]["content"] == [
-        {"type": "input_text", "text": audio_note},
-        {"type": "input_text", "text": audio_note},
+    assert audio[0]["content"] == [{"type": "input_text", "text": audio_note}] * 2
+    assert video[0]["content"] == [
         {"type": "input_text", "text": "[Video attachment (video/mp4) not attached: "
                                        "it's over this model's size limit for video.]"},
     ]
 
 
 @pytest.mark.parametrize(
-    ("part", "size", "sent"),
+    ("row", "model", "part", "size", "sent"),
     [
-        pytest.param(_USER_AUDIO, len(_AUDIO_URL), {"type": "input_audio", "format": "wav", "data": _AUDIO_URL},
-                     id="audio"),
-        pytest.param(_USER_AUDIO_URL, len(_AUDIO_URL),
+        pytest.param("dashscope", "qwen3.8-omni-flash", _USER_AUDIO, len(_AUDIO_URL),
+                     {"type": "input_audio", "format": "wav", "data": _AUDIO_URL}, id="audio"),
+        pytest.param("dashscope", "qwen3.8-omni-flash", _USER_AUDIO_URL, len(_AUDIO_URL),
                      {"type": "input_audio", "format": "wav", "audio_url": _AUDIO_URL}, id="audio_url"),
-        pytest.param(_USER_VIDEO, len(_VIDEO_URL), {"type": "input_video", "video_url": _VIDEO_URL}, id="video"),
+        pytest.param("openrouter", "google/gemini-3-flash", _USER_VIDEO, len(_VIDEO_URL),
+                     {"type": "input_video", "video_url": _VIDEO_URL}, id="video"),
     ],
 )
-def test_user_audio_and_video_at_the_row_limit_go_natively(part, size, sent):
+def test_user_audio_and_video_at_the_row_limit_go_natively(row, model, part, size, sent):
     limits = AttachmentLimits(max_media_data_url_chars=size)
 
-    assert _input("dashscope", [UserMessage(content=[part])], "qwen3.8-omni-flash", limits)[0]["content"] == [sent]
+    assert _input(row, [UserMessage(content=[part])], model, limits)[0]["content"] == [sent]
 
 
 def test_a_user_pdf_is_read_off_the_loop_where_a_size_limit_may_need_its_text():
