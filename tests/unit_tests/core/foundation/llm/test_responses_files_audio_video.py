@@ -305,6 +305,27 @@ def test_bare_base64_in_lines_goes_as_a_data_url_without_its_line_breaks(row):
     assert [item["file_data"] for item in sent] == [_PDF_URL]
 
 
+_LINE_BREAKS = pytest.mark.parametrize("line_break", ["\n", "\r\n", "\t"], ids=["lf", "crlf", "tab"])
+
+
+def _in_lines(b64: str, line_break: str) -> str:
+    """``b64`` with ``line_break`` after every 16 characters: base64.encodebytes writes LF lines, MIME CRLF lines."""
+    return "".join(b64[start:start + 16] + line_break for start in range(0, len(b64), 16))
+
+
+@_LINE_BREAKS
+@pytest.mark.parametrize("row", ["openai", "chatgpt", "openrouter", "zhipu"])
+def test_a_file_data_url_in_lines_goes_without_its_line_breaks(row, line_break):
+    # Both OpenAI hosts refused a PDF data URL in lines (HTTP 400, "got an invalid base64-encoded value").
+    data_url = "data:application/pdf;base64," + _in_lines(_BARE_PDF, line_break)
+    responses_part = {"type": "input_file", "filename": "q3.pdf", "file_data": data_url}
+    chat_part = {"type": "file", "file": {"filename": "q3.pdf", "file_data": data_url}}
+
+    sent = _input(row, [UserMessage(content=[responses_part, chat_part])])[0]["content"]
+
+    assert [item["file_data"] for item in sent] == [_PDF_URL, _PDF_URL]
+
+
 def test_a_responses_file_part_in_bare_base64_goes_as_a_data_url():
     part = {"type": "input_file", "filename": "q3.pdf", "file_data": _BARE_PDF}
 
@@ -939,6 +960,40 @@ def test_user_audio_and_video_at_the_row_limit_go_natively(row, model, part, siz
     limits = AttachmentLimits(max_media_data_url_chars=size)
 
     assert _input(row, [UserMessage(content=[part])], model, limits)[0]["content"] == [sent]
+
+
+@_LINE_BREAKS
+@pytest.mark.parametrize(
+    ("row", "model", "sent"),
+    [
+        ("openai", "gpt-6.3-astra", {"type": "input_audio", "audio_url": _AUDIO_URL}),
+        ("chatgpt", "gpt-6.3-astra", {"type": "input_audio", "audio_url": _AUDIO_URL}),
+        ("openrouter", "google/gemini-3-flash", _USER_AUDIO),  # OpenRouter's own shape
+        ("dashscope", "qwen3.8-omni-flash", {"type": "input_audio", "format": "wav", "data": _AUDIO_URL}),
+    ],
+)
+def test_audio_base64_in_lines_goes_without_its_line_breaks(row, model, sent, line_break):
+    # A WAV in base64.encodebytes lines was refused by the ChatGPT login and by OpenRouter (HTTP 400,
+    # "Invalid audio URL. Expected a raw base64 data URL…").
+    bare = {"type": "input_audio", "input_audio": {"data": _in_lines(_WAV, line_break), "format": "wav"}}
+    data_url = {"type": "input_audio", "input_audio": {"data": "data:audio/wav;base64," + _in_lines(_WAV, line_break)}}
+
+    assert _input(row, [UserMessage(content=[bare, data_url])], model=model)[0]["content"] == [sent, sent]
+
+
+@_LINE_BREAKS
+@pytest.mark.parametrize(
+    ("row", "model", "sent"),
+    [
+        ("openai", "gpt-6.3-astra", {"type": "input_audio", "audio_url": _AUDIO_URL}),
+        ("chatgpt", "gpt-6.3-astra", {"type": "input_audio", "audio_url": _AUDIO_URL}),
+        ("dashscope", "qwen3.8-omni-flash", {"type": "input_audio", "format": "wav", "audio_url": _AUDIO_URL}),
+    ],
+)
+def test_an_audio_data_url_in_lines_goes_without_its_line_breaks(row, model, sent, line_break):
+    part = {"type": "input_audio", "audio_url": "data:audio/wav;base64," + _in_lines(_WAV, line_break)}
+
+    assert _input(row, [UserMessage(content=[part])], model=model)[0]["content"] == [sent]
 
 
 def test_a_request_is_built_off_the_loop_only_when_a_user_message_has_a_file():

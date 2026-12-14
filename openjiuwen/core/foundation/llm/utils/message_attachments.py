@@ -310,6 +310,8 @@ def _user_file_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[st
     filename = fields.get("filename")
     file_data = fields.get("file_data")
     has_bytes = isinstance(file_data, str) and bool(file_data)
+    if has_bytes:
+        file_data = _without_whitespace(file_data)
     mime_type = _file_type(file_data) if has_bytes else ""
     text = _pdf_text(file_data) if mime_type == "application/pdf" else ""
     if text is None:
@@ -323,7 +325,7 @@ def _user_file_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[st
     reference = {key: fields[key] for key in ("file_id", "file_url") if fields.get(key)}
     if rules.user_files and not too_large:
         if part.get("type") == "input_file" and rules.file_names and not (has_bytes and _is_bare(file_data)):
-            return dict(part)
+            return {**part, "file_data": file_data} if has_bytes else dict(part)
         if has_bytes:
             return _input_file(filename, file_data, rules, mime_type)
         return {"type": "input_file", **reference}
@@ -345,8 +347,10 @@ def _user_audio_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[s
         declared = _AUDIO_TYPE_FORMATS.get(given_type, given_type.partition("/")[2])
     else:
         declared = str(nested.get("format") or "").lower()
-    data = str(nested.get("data") or "")
+    data = _without_whitespace(str(nested.get("data") or ""))
     audio_url = nested.get("audio_url")
+    if isinstance(audio_url, str) and audio_url.startswith("data:"):
+        audio_url = _without_whitespace(audio_url)  # a link goes as it is
     file_id = nested.get("file_id")
     # A data URL's own type wins over the declared format when it's a known one: it describes the bytes,
     # and OpenAI refuses a "declared audio format" that doesn't match it.
@@ -413,11 +417,10 @@ def _user_video_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[s
 def _input_file(filename: Any, data_url: str, rules: ResponsesEndpointRules, mime_type: str = "") -> dict[str, Any]:
     """An ``input_file`` part in the row's shape: a data URL, with the filename where the row takes one.
 
-    Bare base64 is wrapped in a data URL of ``mime_type``, the type its first bytes show (see ``_file_type``),
-    without its whitespace: base64 often comes in lines (``base64.encodebytes``), which OpenAI refuses in a data URL.
+    Bare base64 is wrapped in a data URL of ``mime_type``, the type its first bytes show (see ``_file_type``).
     """
     if _is_bare(data_url):
-        data_url = f"data:{mime_type or 'application/octet-stream'};base64,{''.join(data_url.split())}"
+        data_url = f"data:{mime_type or 'application/octet-stream'};base64,{data_url}"
     named = {"filename": str(filename)} if filename and rules.file_names else {}
     return {"type": "input_file", **named, "file_data": data_url}
 
@@ -458,10 +461,9 @@ def _takes(models: bool | tuple[str, ...], model: str) -> bool:
 
 
 def _pdf_text(data_url: str) -> Optional[str]:
-    """The text of a PDF data URL or bare base64: "" when it has none, None when it can't be read
-    (see ``_PDF_TEXTS``)."""
-    # Whitespace goes first, as in make_tool_image: base64 often comes in lines.
-    payload = "".join((data_url if _is_bare(data_url) else data_url.partition(",")[2]).split())
+    """The text of a PDF data URL or bare base64, without whitespace (see ``_without_whitespace``): "" when it has
+    none, None when it can't be read (see ``_PDF_TEXTS``)."""
+    payload = data_url if _is_bare(data_url) else data_url.partition(",")[2]
     key = hashlib.sha256(payload.encode("utf-8", "surrogatepass")).digest()
     kept = _PDF_TEXTS.get(key)
     if kept is not None:
@@ -477,14 +479,14 @@ def _pdf_text(data_url: str) -> Optional[str]:
 
 
 def _file_type(file_data: str) -> str:
-    """The MIME type of base64 ``file_data``: its data URL's, or what its first bytes show when it gives none
-    or only ``application/octet-stream`` (bare base64 is untyped); "" when neither says."""
+    """The MIME type of base64 ``file_data``, without whitespace: its data URL's, or what its first bytes show when
+    it gives none or only ``application/octet-stream`` (bare base64 is untyped); "" when neither says."""
     given = _data_url_type(file_data)
     if given and given != "application/octet-stream":
         return given
     payload = file_data if _is_bare(file_data) else file_data.partition(",")[2]
     try:
-        head = base64.b64decode("".join(payload[:64].split())[:16], validate=True)
+        head = base64.b64decode(payload[:16], validate=True)
     except (binascii.Error, ValueError):
         return given
     return sniffed_attachment_type(head) or given
@@ -492,6 +494,12 @@ def _file_type(file_data: str) -> str:
 
 def _is_bare(file_data: str) -> bool:
     return not file_data.startswith("data:")
+
+
+def _without_whitespace(base64_data: str) -> str:
+    """Base64 ``base64_data``, bare or a data URL, as it is sent: without whitespace. Base64 often comes in lines
+    (``base64.encodebytes`` writes LF, MIME CRLF), which OpenAI refuses, in audio and files alike."""
+    return "".join(base64_data.split())
 
 
 def _data_url_type(url: str) -> str:
