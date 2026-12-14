@@ -157,7 +157,8 @@ def build_request_body(
     Where the plan loads searched tools (``plan.loads_searched_tools``), a ``ToolSearchInfo`` tool
     is declared as the client-run ``tool_search``, its calls and results go back as
     ``tool_search_call`` and ``tool_search_output`` items, and a tool a result loaded is left out
-    of the top-level list.
+    of the top-level list unless the list carries it with another definition (see
+    ``_with_client_tool_search``).
     """
     if not model:
         raise OpenAIAccountResponsesError("OpenAI account Responses request requires a model.")
@@ -1777,7 +1778,8 @@ def _with_client_tool_search(
     definition is left out: it is available from that item on, and leaving it out keeps the
     top-level list, and so the cached start of the request, as it was before the search. One loaded
     there with another definition stays in the list and leaves that item, so the current definition
-    wins, as between outputs; the request then changes from that item on.
+    wins, as between outputs. Then both change: the top-level list, which the tool joins as any
+    added tool would, and the input from that item on.
     """
     loaded: dict[str, list[dict[str, Any]]] = {}
     for item in input_items:
