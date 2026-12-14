@@ -520,6 +520,89 @@ def test_user_audio_other_than_wav_or_mp3_gets_a_note():
     ]
 
 
+_ASTRA_ROWS = pytest.mark.parametrize("row", ["openai", "chatgpt"])
+
+
+@_ASTRA_ROWS
+@pytest.mark.parametrize(
+    ("audio_format", "mime_type"),
+    [("m4a", "audio/mp4"), ("webm", "audio/webm"), ("ogg", "audio/ogg"), ("mp3", "audio/mpeg")],
+)
+def test_gpt_astra_takes_the_audio_formats_openai_lists(row, audio_format, mime_type):
+    # OpenAI's audio guide lists WAV, MP3, M4A, WebM, OGG and PCM, each sent with its media type.
+    chat_part = {"type": "input_audio", "input_audio": {"data": "AAAA", "format": audio_format}}
+    data_url = {"type": "input_audio", "input_audio": {"data": f"data:{mime_type};base64,AAAA"}}
+    responses_part = {"type": "input_audio", "audio_url": f"data:{mime_type};base64,AAAA"}
+
+    sent = _input(row, [UserMessage(content=[chat_part, data_url, responses_part])], model="gpt-6.3-astra")
+
+    assert sent[0]["content"] == [{"type": "input_audio", "audio_url": f"data:{mime_type};base64,AAAA"}] * 3
+
+
+@_ASTRA_ROWS
+def test_gpt_astra_takes_pcm_audio_with_its_sample_rate(row):
+    pcm_format = {"type": "audio/pcm", "sample_rate": 16000}
+    pcm = {"type": "input_audio", "audio_url": "data:audio/pcm;base64,AAAA", "format": pcm_format}
+    no_rate = {"type": "input_audio", "input_audio": {"data": "AAAA", "format": "pcm"}}
+
+    assert _input(row, [UserMessage(content=[pcm, no_rate])], model="gpt-6.3-astra")[0]["content"] == [
+        pcm,
+        {"type": "input_text", "text": "[Audio attachment (audio/pcm) not attached: PCM audio needs its sample rate.]"},
+    ]
+
+
+@_ASTRA_ROWS
+def test_gpt_astra_takes_audio_given_by_a_file_id(row):
+    # OpenAI documents {"type": "input_audio", "file_id": "file-abc123"}; the file has its own type.
+    by_id = {"type": "input_audio", "file_id": "file-a1"}
+    chat_by_id = {"type": "input_audio", "input_audio": {"file_id": "file-a1", "format": "wav"}}
+    pcm_by_id = {"type": "input_audio", "file_id": "file-a1", "format": {"type": "audio/pcm", "sample_rate": 8000}}
+
+    assert _input(row, [UserMessage(content=[by_id, chat_by_id, pcm_by_id])], model="gpt-6.3-astra")[0]["content"] == [
+        by_id,
+        by_id,
+        pcm_by_id,
+    ]
+
+
+_FLAC = {"type": "input_audio", "audio_url": "data:audio/flac;base64,AAAA", "format": {"type": "audio/flac"}}
+_M4A = {"type": "input_audio", "input_audio": {"data": "AAAA", "format": "m4a"}}
+_OGG = {"type": "input_audio", "input_audio": {"data": "data:audio/ogg;base64,AAAA"}}
+
+
+_OPENAI_FORMATS_ONLY = "only WAV, MP3, M4A, WebM, OGG and PCM audio can be sent here."
+
+
+@pytest.mark.parametrize(
+    ("row", "model", "part", "note"),
+    [
+        ("openai", "gpt-6.3-astra", _FLAC, f"[Audio attachment (audio/flac) not attached: {_OPENAI_FORMATS_ONLY}]"),
+        ("openai", "gpt-test", _M4A, "[Audio attachment (audio/mp4) not attached: this model can't take audio here.]"),
+        ("openrouter", "google/gemini-3-flash", _M4A,
+         "[Audio attachment (audio/mp4) not attached: only WAV and MP3 audio can be sent here.]"),
+        ("dashscope", "qwen3.8-omni-flash", _OGG,
+         "[Audio attachment (audio/ogg) not attached: only WAV and MP3 audio can be sent here.]"),
+    ],
+)
+def test_audio_in_other_formats_still_gets_a_note(row, model, part, note):
+    # Only OpenAI's audio_url takes OpenAI's other formats; other models still can't take audio.
+    assert _input(row, [UserMessage(content=[part])], model=model)[0]["content"] == [
+        {"type": "input_text", "text": note},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("row", "model"), [("openrouter", "google/gemini-3-flash"), ("dashscope", "qwen3.8-omni-flash")]
+)
+def test_audio_given_by_a_file_id_gets_a_note_where_only_openai_takes_it(row, model):
+    by_id = {"type": "input_audio", "input_audio": {"file_id": "file-a1", "format": "wav"}}
+    note = "[Audio attachment (audio/wav) not attached: audio given by a file ID can't be sent here.]"
+
+    assert _input(row, [UserMessage(content=[by_id])], model=model)[0]["content"] == [
+        {"type": "input_text", "text": note},
+    ]
+
+
 def test_user_audio_without_data_or_link_gets_a_note():
     empty = {"type": "input_audio", "input_audio": {"format": "wav"}}
     note = "[Audio attachment (audio/wav) not attached: it holds no audio data or link.]"
