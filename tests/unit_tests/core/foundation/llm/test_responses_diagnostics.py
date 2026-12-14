@@ -343,8 +343,10 @@ async def test_responses_logs_leave_out_saved_reply_items(monkeypatch):
 
 
 # The logs leave out a tool's stored files too: the PDF's base64 stays in the session, out of log files.
+# A tool message may come as a dict (Model.invoke takes both).
 @pytest.mark.asyncio
-async def test_responses_logs_leave_out_stored_tool_files(monkeypatch):
+@pytest.mark.parametrize("shape", ["message", "dict"])
+async def test_responses_logs_leave_out_stored_tool_files(monkeypatch, shape):
     from openjiuwen.core.foundation.llm import AssistantMessage, ToolCall, ToolMessage
     from openjiuwen.core.foundation.llm.schema.message import OPENJIUWEN_TOOL_ATTACHMENTS_METADATA
 
@@ -353,9 +355,9 @@ async def test_responses_logs_leave_out_stored_tool_files(monkeypatch):
 
     bodies = _use_mock_transport(monkeypatch, handler)
     stored = [{"type": "file", "filename": "q3.pdf", "data_url": "data:application/pdf;base64,JVBERi0xLjQK"}]
-    report = ToolMessage(
-        content="Report fetched.", tool_call_id="call_1", metadata={OPENJIUWEN_TOOL_ATTACHMENTS_METADATA: stored}
-    )
+    metadata = {OPENJIUWEN_TOOL_ATTACHMENTS_METADATA: stored}
+    fields = {"content": "Report fetched.", "tool_call_id": "call_1", "metadata": metadata}
+    report = ToolMessage(**fields) if shape == "message" else {"role": "tool", **fields}
     call = ToolCall(id="call_1", type="function", name="fetch_report", arguments="{}")
     history = [UserMessage(content="Fetch the report."), AssistantMessage(content="", tool_calls=[call]), report]
     model = _model()
@@ -370,7 +372,8 @@ async def test_responses_logs_leave_out_stored_tool_files(monkeypatch):
     for logged in (str(success[0]), str(error[0])):
         assert "Report fetched." in logged
         assert "JVBERi0xLjQK" not in logged
-    assert report.metadata[OPENJIUWEN_TOOL_ATTACHMENTS_METADATA] == stored
+    kept = report.metadata if shape == "message" else report["metadata"]
+    assert kept[OPENJIUWEN_TOOL_ATTACHMENTS_METADATA] == stored
 
 
 @pytest.mark.asyncio
