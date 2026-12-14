@@ -255,6 +255,15 @@ def test_user_audio_and_video_go_natively_where_accepted_and_as_a_note_elsewhere
     ]
 
 
+def test_user_audio_other_than_wav_or_mp3_gets_a_note():
+    ogg = {"type": "input_audio", "input_audio": {"data": "T2dnUw==", "format": "ogg"}}
+    note = "[Audio attachment (audio/ogg) not attached: only WAV and MP3 audio can be sent here.]"
+
+    assert _input("openrouter", [UserMessage(content=[ogg])], model="google/gemini-3-flash")[0]["content"] == [
+        {"type": "input_text", "text": note},
+    ]
+
+
 _CAT = "https://example.com/cat.png"
 
 

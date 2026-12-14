@@ -6,7 +6,10 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from openjiuwen.core.foundation.llm import UserMessage
+from openjiuwen.core.single_agent.rail.base import ModelCallInputs
 from openjiuwen.harness.rails.multimodal_context_summarizer_rail import (
     ARCHIVED_ATTACHMENT_PLACEHOLDER,
     ARCHIVED_SCREEN_PLACEHOLDER,
@@ -127,7 +130,8 @@ def test_old_files_and_audio_stop_being_sent_like_old_screenshots():
     ]
     audio = {"type": "input_audio", "input_audio": {"data": "UklGRg==", "format": "wav"}}
     old_audio = UserMessage(content=[{"type": "text", "text": "Listen."}, audio])
-    task_file = UserMessage(name="task", content=[{"type": "file", "file": {"file_data": "data:application/pdf,"}}])
+    task_part = {"type": "file", "file": {"file_data": "data:application/pdf,"}}
+    task_file = UserMessage(name="task", content=[task_part])
     new_audio = UserMessage(content=[{"type": "text", "text": "And this."}, audio])
     ctx = _fake_message_context([old_audio, *tool_turns, task_file, new_audio])
 
@@ -142,5 +146,18 @@ def test_old_files_and_audio_stop_being_sent_like_old_screenshots():
     for index, message in enumerate(updated[1:3]):
         assert OPENJIUWEN_TOOL_ATTACHMENTS_METADATA not in message.metadata
         assert message.content.startswith(f"Report {index} fetched.\n\n[File q{index}.pdf")
-    assert updated[3].content == task_file.content
+    assert updated[3].content == [task_part]
     assert updated[4].content[1] == audio
+
+
+@pytest.mark.asyncio
+async def test_old_files_stop_being_sent_before_each_model_call():
+    audio = {"type": "input_audio", "input_audio": {"data": "UklGRg==", "format": "wav"}}
+    ctx = _fake_message_context([UserMessage(content=[audio]), UserMessage(content=[audio])])
+    ctx.inputs = ModelCallInputs()
+
+    await MultimodalContextSummarizerRail(screenshots_to_keep=1).before_model_call(ctx)
+
+    updated = ctx.context.get_messages()
+    assert updated[0].content == [{"type": "text", "text": ARCHIVED_ATTACHMENT_PLACEHOLDER}]
+    assert updated[1].content == [audio]
