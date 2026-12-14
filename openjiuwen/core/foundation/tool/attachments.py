@@ -144,11 +144,10 @@ def make_tool_attachment(
         BaseError: ``TOOL_ATTACHMENT_INVALID`` when the content or its type can't be used.
     """
     if isinstance(data, (bytes, bytearray)):
-        raw: Optional[bytes] = bytes(data)
+        raw = bytes(data)
         mime = mime_type or _sniffed_attachment_type(raw[:16])
         encoded = base64.b64encode(raw).decode("ascii")
     elif isinstance(data, str):
-        raw = None
         encoded = "".join(data.split())
         mime = mime_type
         if encoded.startswith("data:"):
@@ -159,7 +158,8 @@ def make_tool_attachment(
                 StatusCode.TOOL_ATTACHMENT_INVALID,
                 reason="an attachment URL is not downloaded; pass the bytes, base64 text or a data URL",
             )
-        mime = mime or _sniffed_attachment_type(_decoded(encoded[:16]))
+        raw = _decoded(encoded)
+        mime = mime or _sniffed_attachment_type(raw[:16])
     else:
         raise_error(
             StatusCode.TOOL_ATTACHMENT_INVALID,
@@ -176,7 +176,7 @@ def make_tool_attachment(
         "data_url": f"data:{mime};base64,{encoded}",
     }
     if text is None and mime == "application/pdf":
-        text = extract_pdf_text(raw if raw is not None else _decoded(encoded))
+        text = extract_pdf_text(raw)
     if text:
         item["text"] = text
     return item
