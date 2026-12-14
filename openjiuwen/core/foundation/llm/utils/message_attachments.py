@@ -37,7 +37,11 @@ from openjiuwen.core.foundation.llm.schema.config import LLMApiMode, ModelClient
 from openjiuwen.core.foundation.llm.schema.message import OPENJIUWEN_TOOL_ATTACHMENTS_METADATA
 from openjiuwen.core.foundation.llm.utils.bounded_cache import BoundedCache
 from openjiuwen.core.foundation.llm.utils.endpoint_profiles import resolve_responses_rules
-from openjiuwen.core.foundation.tool.attachments import attachment_fallback, tool_result_attachments
+from openjiuwen.core.foundation.tool.attachments import (
+    attachment_fallback,
+    sniffed_attachment_type,
+    tool_result_attachments,
+)
 from openjiuwen.core.foundation.tool.pdf_text import extract_pdf_text
 
 if TYPE_CHECKING:
@@ -305,7 +309,7 @@ def _user_file_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[st
     filename = fields.get("filename")
     file_data = fields.get("file_data")
     has_bytes = isinstance(file_data, str) and bool(file_data)
-    mime_type = _data_url_type(file_data) if has_bytes else ""
+    mime_type = _file_type(file_data) if has_bytes else ""
     text = _pdf_text(file_data) if mime_type == "application/pdf" else ""
     if text is None:
         # Providers refuse such a PDF ("badly formatted or corrupted"), and the history would resend it,
@@ -317,10 +321,10 @@ def _user_file_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[st
     too_large = too_large or (has_bytes and rules.user_files and not _fits_request(file_data, plan))
     reference = {key: fields[key] for key in ("file_id", "file_url") if fields.get(key)}
     if rules.user_files and not too_large:
-        if part.get("type") == "input_file" and rules.file_names:
+        if part.get("type") == "input_file" and rules.file_names and not (has_bytes and _is_bare(file_data)):
             return dict(part)
         if has_bytes:
-            return _input_file(filename, file_data, rules)
+            return _input_file(filename, file_data, rules, mime_type)
         return {"type": "input_file", **reference}
     if reference and not has_bytes:
         # A file given by URL or ID has no bytes to read as text, so it goes as it is: DashScope
@@ -393,10 +397,13 @@ def _user_video_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[s
     return {"type": "input_video", "video_url": url}
 
 
-def _input_file(filename: Any, data_url: str, rules: ResponsesEndpointRules) -> dict[str, Any]:
-    """An ``input_file`` part in the row's shape: a data URL, with the filename where the row takes one."""
-    if not data_url.startswith("data:"):
-        data_url = f"data:application/octet-stream;base64,{data_url}"
+def _input_file(filename: Any, data_url: str, rules: ResponsesEndpointRules, mime_type: str = "") -> dict[str, Any]:
+    """An ``input_file`` part in the row's shape: a data URL, with the filename where the row takes one.
+
+    Bare base64 is wrapped in a data URL of ``mime_type``, the type its first bytes show (see ``_file_type``).
+    """
+    if _is_bare(data_url):
+        data_url = f"data:{mime_type or 'application/octet-stream'};base64,{data_url}"
     named = {"filename": str(filename)} if filename and rules.file_names else {}
     return {"type": "input_file", **named, "file_data": data_url}
 
@@ -437,9 +444,10 @@ def _takes(models: bool | tuple[str, ...], model: str) -> bool:
 
 
 def _pdf_text(data_url: str) -> Optional[str]:
-    """The text of a PDF data URL: "" when it has none, None when it can't be read (see ``_PDF_TEXTS``)."""
+    """The text of a PDF data URL or bare base64: "" when it has none, None when it can't be read
+    (see ``_PDF_TEXTS``)."""
     # Whitespace goes first, as in make_tool_image: base64 often comes in lines.
-    payload = "".join(data_url.partition(",")[2].split())
+    payload = "".join((data_url if _is_bare(data_url) else data_url.partition(",")[2]).split())
     key = hashlib.sha256(payload.encode("utf-8", "surrogatepass")).digest()
     kept = _PDF_TEXTS.get(key)
     if kept is not None:
@@ -452,6 +460,24 @@ def _pdf_text(data_url: str) -> Optional[str]:
         return None  # not the PDF's fault, so it isn't cached: the next request reads it again
     _PDF_TEXTS.put(key, _UNREADABLE if text is None else text)
     return text
+
+
+def _file_type(file_data: str) -> str:
+    """The MIME type of base64 ``file_data``: its data URL's, or what its first bytes show when it gives none
+    or only ``application/octet-stream`` (bare base64 is untyped); "" when neither says."""
+    given = _data_url_type(file_data)
+    if given and given != "application/octet-stream":
+        return given
+    payload = file_data if _is_bare(file_data) else file_data.partition(",")[2]
+    try:
+        head = base64.b64decode("".join(payload[:64].split())[:16], validate=True)
+    except (binascii.Error, ValueError):
+        return given
+    return sniffed_attachment_type(head) or given
+
+
+def _is_bare(file_data: str) -> bool:
+    return not file_data.startswith("data:")
 
 
 def _data_url_type(url: str) -> str:
