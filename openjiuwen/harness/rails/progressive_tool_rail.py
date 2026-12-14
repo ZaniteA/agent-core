@@ -898,7 +898,11 @@ class ProgressiveToolRail(DeepAgentRail):
         tools: list[Any],
         exposure: str,
     ) -> list[Any]:
-        """This session's offered tools from ``tools``, in the order found, that pass the found-tool checks."""
+        """This session's offered tools from ``tools``, in the order found, that pass the found-tool checks.
+
+        Each goes with its card's current definition, the one the checks compare: ``tools`` is the run's
+        tool list, which keeps a definition changed in place until the registry changes.
+        """
         names = self._offered_tool_names(session, exposure)
         if not names:
             return []
@@ -909,7 +913,8 @@ class ProgressiveToolRail(DeepAgentRail):
             tool = tools_by_name.get(name)
             if tool is None or self._discovered_tool_error(name, session, ability_manager) is not None:
                 continue
-            offered.append(tool)
+            card = ability_manager.get(name)
+            offered.append(card.tool_info() if isinstance(card, ToolCard) else tool)
         return offered
 
     def _meta_tool_for_exposure(self, tool: Any, exposure: str, agent: Any) -> Any:
