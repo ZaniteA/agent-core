@@ -1046,6 +1046,53 @@ async def test_a_session_finds_the_new_tools_it_holds(searcher, found):
     assert [result["name"] for result in output.data["results"]] == found
 
 
+@pytest.mark.asyncio
+async def test_a_tool_put_in_a_kept_ones_place_stays_for_the_rest_of_the_run():
+    """The run's own tool is no longer the paused run's: another of that name in the same run is refused."""
+    rail, _agent_instance, manager = _rail_and_agent()
+    rail.seed_cached_tools(all_tool_infos=[_CRON_INFO])
+    session = _FakeSession(session_id="a")
+    kept, own = _PriceTool(), _PriceTool("Price of a stock code, for the new task.")
+    rail.activate_tools(session, [kept])
+    await _pause(rail, session)
+    rail.activate_tools(session, [own])
+
+    with pytest.raises(BaseError, match="another tool with this name is registered"):
+        rail.activate_tools(session, [_PriceTool("Yet another price tool.")])
+
+    assert manager.registered["get_price"][0] is own.card
+
+
+@pytest.mark.asyncio
+async def test_no_note_of_a_paused_runs_tools_outlives_the_sessions_run():
+    """Once the session's run ends unpaused the note goes, so notes don't pile up per session on a long-lived agent."""
+    rail, _agent_instance, _manager = _rail_and_agent()
+    rail.seed_cached_tools(all_tool_infos=[_CRON_INFO])
+    session = _FakeSession(session_id="a")
+    rail.activate_tools(session, [_PriceTool()])
+    await _pause(rail, session)
+    session.update_state({INTERRUPTION_KEY: None})
+
+    await rail.after_invoke(SimpleNamespace(session=session))
+
+    assert rail._paused_run_tools == {}
+
+
+@pytest.mark.asyncio
+async def test_a_held_tool_removed_from_the_agent_is_not_found():
+    """A tool the app removed from the agent behind the rail's back can't be called, so the search leaves it out."""
+    rail, _agent_instance, manager = _rail_and_agent()
+    rail.seed_cached_tools(all_tool_infos=[_CRON_INFO])
+    session = _FakeSession(session_id="a")
+    price_tool = _PriceTool()
+    rail.activate_tools(session, [price_tool])
+    manager.remove_ability("get_price")
+    manager.cards.remove(price_tool.card)
+
+    output = await manager.registered["tool_search"][1].invoke({"query": "price"}, session=session)
+
+    assert output.data["results"] == []
+
 def test_activate_tools_refuses_a_new_tool_whose_name_is_taken():
     rail, _agent_instance, manager = _rail_and_agent()
     rail.seed_cached_tools(all_tool_infos=[ToolInfo(name="get_price", description="Another price tool")])
