@@ -177,3 +177,15 @@ def test_attachments_over_the_size_limit_say_so(item, fallback):
 def test_unusable_attachments_are_refused(data, reason):
     with pytest.raises(BaseError, match=reason):
         make_tool_attachment(data)
+
+
+@pytest.mark.parametrize(
+    ("data", "mime_type"),
+    [
+        pytest.param("data:audio/wav;base64,!!!!", None, id="data_url"),
+        pytest.param("@@@@", "text/csv", id="type_given"),
+    ],
+)
+def test_bad_base64_is_refused_even_when_its_type_is_known(data, mime_type):
+    with pytest.raises(BaseError, match="attachment is not valid base64"):
+        make_tool_attachment(data, mime_type=mime_type)
