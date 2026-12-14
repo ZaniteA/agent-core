@@ -103,7 +103,8 @@ class ResponsesEndpointRules(BaseModel):
         video_needs_link: Only video links are taken: a user-message video given as base64 becomes a note.
         audio_part: The audio part's shape: ``"nested"``, ``input_audio`` holding ``data`` and
             ``format``; ``"flat"``, ``format`` and a data URL on the part itself (Qwen); ``"url"``, only
-            a data URL in ``audio_url`` (OpenAI, which takes no links).
+            a data URL in ``audio_url`` or an uploaded file's ``file_id`` (OpenAI, which takes no links,
+            and M4A, WebM, OGG and PCM besides WAV and MP3).
     """
 
     model_config = ConfigDict(frozen=True)

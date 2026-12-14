@@ -48,9 +48,17 @@ if TYPE_CHECKING:
 _STORED_FILE_KEYS = ("type", "mime_type", "filename", "data_url", "source", "source_path")
 # Audio formats every provider in scope takes as input_audio.
 _AUDIO_FORMATS = {"wav": "audio/wav", "mp3": "audio/mpeg"}
-# The format name of each audio MIME type a data URL may carry.
+# OpenAI's audio_url (the "url" audio_part) also takes these, each "with the media type that matches the file
+# format" (https://developers.openai.com/api/docs/guides/audio-understanding, read 14 Dec 2026). PCM also
+# needs its sample rate, which only OpenAI's format object carries: {"type": "audio/pcm", "sample_rate": 16000}.
+_URL_AUDIO_FORMATS = {
+    **_AUDIO_FORMATS, "m4a": "audio/mp4", "webm": "audio/webm", "ogg": "audio/ogg", "pcm": "audio/pcm",
+}
+_URL_AUDIO_NAMES = "WAV, MP3, M4A, WebM, OGG and PCM"
+# The format name of each audio MIME type a data URL or a format object may carry.
 _AUDIO_TYPE_FORMATS = {
     "audio/wav": "wav", "audio/x-wav": "wav", "audio/wave": "wav", "audio/mpeg": "mp3", "audio/mp3": "mp3",
+    "audio/mp4": "m4a", "audio/webm": "webm", "audio/ogg": "ogg", "audio/pcm": "pcm",
 }
 # A user message is sent again with every request, so each PDF's text is kept, keyed by the PDF's
 # digest, for every client in the process. A text keeps to pdf_text's budget (about 100,000
@@ -325,17 +333,34 @@ def _user_file_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[st
 
 def _user_audio_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[str, Any]:
     nested = part.get("input_audio") if isinstance(part.get("input_audio"), dict) else part
-    audio_format = str(nested.get("format") or "").lower()
+    # Chat names the format ("wav"); OpenAI's Responses API gives an object with its MIME type.
+    format_object = nested.get("format") if isinstance(nested.get("format"), dict) else None
+    if format_object:
+        given_type = str(format_object.get("type") or "").lower()
+        audio_format = _AUDIO_TYPE_FORMATS.get(given_type, given_type.partition("/")[2])
+    else:
+        audio_format = str(nested.get("format") or "").lower()
     data = str(nested.get("data") or "")
-    if data.startswith("data:"):
-        audio_format = audio_format or _AUDIO_TYPE_FORMATS.get(_data_url_type(data), "")
-        data = data.partition(",")[2]
-    mime_type = _AUDIO_FORMATS.get(audio_format, f"audio/{audio_format or 'unknown'}")
+    audio_url = nested.get("audio_url")
+    file_id = nested.get("file_id")
+    if not audio_format:
+        audio_format = _AUDIO_TYPE_FORMATS.get(_data_url_type(data or str(audio_url or "")), "")
+    data = data.partition(",")[2] if data.startswith("data:") else data
+    mime_type = _URL_AUDIO_FORMATS.get(audio_format, f"audio/{audio_format or 'unknown'}")
+    url_row = plan.rules.audio_part == "url"
     if not _takes(plan.rules.audio, plan.model):
         return _note(attachment_fallback({"type": "audio", "mime_type": mime_type}))
-    if audio_format not in _AUDIO_FORMATS:
-        return _note(f"[Audio attachment ({mime_type}) not attached: only WAV and MP3 audio can be sent here.]")
-    audio_url = nested.get("audio_url")
+    if file_id and not data and not audio_url and not url_row:
+        return _note(f"[Audio attachment ({mime_type}) not attached: audio given by a file ID can't be sent here.]")
+    if (audio_format or not file_id) and audio_format not in (_URL_AUDIO_FORMATS if url_row else _AUDIO_FORMATS):
+        names = _URL_AUDIO_NAMES if url_row else "WAV and MP3"
+        return _note(f"[Audio attachment ({mime_type}) not attached: only {names} audio can be sent here.]")
+    if audio_format == "pcm" and not (format_object and format_object.get("sample_rate")):
+        return _note("[Audio attachment (audio/pcm) not attached: PCM audio needs its sample rate.]")
+    kept_format = {"format": format_object} if format_object else {}
+    if file_id and not data and not audio_url:
+        # OpenAI documents an uploaded file as {"type": "input_audio", "file_id": "file-abc123"}.
+        return {"type": "input_audio", "file_id": file_id, **kept_format}
     # Measured as the data URL that is sent, without building it.
     too_large = bool(data) and _media_too_large(plan.rules, "data:", mime_type, ";base64,", data)
     if not data and isinstance(audio_url, str) and audio_url.startswith("data:"):
@@ -347,8 +372,9 @@ def _user_audio_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[s
     if plan.rules.audio_part == "flat":
         source = {"audio_url": audio_url} if audio_url and not data else {"data": f"data:{mime_type};base64,{data}"}
         return {"type": "input_audio", "format": audio_format, **source}
-    if plan.rules.audio_part == "url" and (data or str(audio_url).startswith("data:")):
-        return {"type": "input_audio", "audio_url": f"data:{mime_type};base64,{data}" if data else audio_url}
+    if url_row and (data or str(audio_url).startswith("data:")):
+        source = f"data:{mime_type};base64,{data}" if data else audio_url
+        return {"type": "input_audio", "audio_url": source, **kept_format}
     if not data:
         return _note(f"[Audio attachment ({mime_type}) not attached: only base64 audio can be sent here, not links.]")
     return {"type": "input_audio", "input_audio": {"data": data, "format": audio_format}}
