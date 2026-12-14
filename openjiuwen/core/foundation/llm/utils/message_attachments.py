@@ -145,7 +145,6 @@ def user_attachment_part(part: Any, plan: ResponsesRequestPlan) -> Optional[dict
     """The Responses part for a file, audio or video part of a user message; None for any other part.
 
     Native where the rules row takes it, otherwise an ``input_text`` with the file's text or a note.
-    On a row that takes only base64 images, an image given by its URL becomes a note too.
     """
     if not isinstance(part, dict):
         return None
@@ -156,12 +155,17 @@ def user_attachment_part(part: Any, plan: ResponsesRequestPlan) -> Optional[dict
         return _user_audio_part(part, plan)
     if part_type in ("video_url", "input_video"):
         return _user_video_part(part, plan)
-    if part_type in ("image_url", "input_image") and plan.rules.images_need_data_url:
-        image_url = part.get("image_url")
-        url = image_url.get("url") if isinstance(image_url, dict) else image_url
-        if isinstance(url, str) and url.startswith(("http://", "https://")):
-            return _note("[Image not attached: this model takes only base64 images, not links.]")
     return None
+
+
+def user_image_part(image: dict[str, Any], plan: ResponsesRequestPlan) -> dict[str, Any]:
+    """A user message's ``input_image`` part, whatever shape it came in; on a row that takes only base64
+    images, a note when it holds a link."""
+    image_url = image.get("image_url")
+    url = image_url.get("url") if isinstance(image_url, dict) else image_url
+    if plan.rules.images_need_data_url and isinstance(url, str) and url.startswith(("http://", "https://")):
+        return _note("[Image not attached: this model takes only base64 images, not links.]")
+    return image
 
 
 def reads_user_files(messages: Any, rules: ResponsesEndpointRules) -> bool:

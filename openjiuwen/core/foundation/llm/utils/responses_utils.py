@@ -25,7 +25,11 @@ from openjiuwen.core.foundation.llm.schema.message import (
 )
 from openjiuwen.core.foundation.llm.schema.message_chunk import AssistantMessageChunk, _tool_call_merge_position
 from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
-from openjiuwen.core.foundation.llm.utils.message_attachments import tool_output_with_files, user_attachment_part
+from openjiuwen.core.foundation.llm.utils.message_attachments import (
+    tool_output_with_files,
+    user_attachment_part,
+    user_image_part,
+)
 from openjiuwen.core.foundation.llm.utils.provider_error import summarize_provider_error_text
 from openjiuwen.core.foundation.llm.utils.request_sanitizer import clean_unicode
 from openjiuwen.core.foundation.llm.utils.responses_items import (
@@ -1118,6 +1122,8 @@ def _user_content_parts(
     for part in content:
         media = user_attachment_part(part, plan) if plan is not None else None
         media = media or _input_media_part(part)
+        if plan is not None and media is not None and media.get("type") == "input_image":
+            media = user_image_part(media, plan)
         if media is not None:
             flush_text()
             parts.append(media)
