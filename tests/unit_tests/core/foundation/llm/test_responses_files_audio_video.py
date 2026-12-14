@@ -362,19 +362,21 @@ def test_image_links_become_a_note_where_only_base64_images_are_taken(part):
 
 
 @pytest.mark.parametrize(
-    ("row", "file_bytes", "media_chars"),
+    ("row", "file_bytes", "request_file_bytes", "media_chars"),
     [
-        ("openai", 50_000_000, 50 * 1_048_576),
-        ("chatgpt", 50_000_000, 50 * 1_048_576),
-        ("zhipu", 50_000_000, None),
-        ("dashscope", None, 10_000_000),
-        ("minimax", None, 66_666_666),
+        ("openai", 50_000_000, 50_000_000, 50 * 1_048_576),
+        ("chatgpt", 50_000_000, 50_000_000, 50 * 1_048_576),
+        ("zhipu", 50_000_000, None, None),
+        ("dashscope", None, None, 10_000_000),
+        ("minimax", None, None, 66_666_666),
     ],
 )
-def test_rows_carry_their_documented_attachment_limits(row, file_bytes, media_chars):
+def test_rows_carry_their_documented_attachment_limits(row, file_bytes, request_file_bytes, media_chars):
     limits = _plan(row).rules.attachment_limits
 
-    assert (limits.max_file_bytes, limits.max_media_data_url_chars) == (file_bytes, media_chars)
+    assert (limits.max_file_bytes, limits.max_request_file_bytes, limits.max_media_data_url_chars) == (
+        file_bytes, request_file_bytes, media_chars,
+    )
     assert _plan("openrouter").rules.attachment_limits is None, "OpenRouter documents none"
 
 
@@ -399,6 +401,60 @@ def test_a_user_pdf_over_the_row_limit_goes_as_its_text(row):
     assert content[0]["content"] == [
         {"type": "input_text", "text": _PDF_TEXT.replace("this model can't take files here", _OVER_LIMIT)},
     ]
+
+
+def _pdf_turn(call_id: str, pdf: bytes = _PDF, path: str = "/data/q3.pdf") -> list:
+    """A model step that read a report, with the PDF stored as ReActAgent stores it."""
+    report = make_tool_attachment(pdf, source="reports", source_path=path)
+    message = ToolMessage(content="Report fetched.", tool_call_id=call_id)
+    add_tool_attachments(message, tool_output_with_attachments("Report fetched.", [report]))
+    call = ToolCall(id=call_id, type="function", name="fetch_report", arguments="{}")
+    return [AssistantMessage(content="", tool_calls=[call]), message]
+
+
+_NATIVE_PDF = {"type": "input_file", "filename": "q3.pdf", "file_data": _PDF_URL}
+
+
+@pytest.mark.parametrize(("request_limit", "as_text"), [(3 * len(_PDF), 0), (3 * len(_PDF) - 1, 1)])
+def test_files_over_the_request_limit_go_as_their_text_oldest_first(request_limit, as_text):
+    # OpenAI: "The combined limit across all files in the request is 50 MB." Three PDFs, each at
+    # the limit for one file: the newest go natively while they fit, the older ones as their text.
+    messages = [UserMessage(content="Fetch the report three times."), *_pdf_turn("call_1"), *_pdf_turn("call_2"),
+                *_pdf_turn("call_3")]
+    limits = AttachmentLimits(max_file_bytes=len(_PDF), max_request_file_bytes=request_limit)
+    over = _PDF_TEXT.replace("this model can't take files here", _OVER_LIMIT)
+
+    outputs = [item["output"] for item in _input("openai", messages, limits=limits)[1:]]
+
+    assert outputs[:as_text] == [f"Report fetched.\n\n{over}"] * as_text
+    assert [output[-1] for output in outputs[as_text:]] == [_NATIVE_PDF] * (3 - as_text)
+
+
+def test_the_newest_files_are_kept_first_whatever_their_size():
+    older = tiny_pdf("An older and longer report. " * 40)
+    messages = [UserMessage(content="Compare the reports."), *_pdf_turn("call_1", older, "/data/q2.pdf"),
+                *_pdf_turn("call_2"), *_pdf_turn("call_3")]
+
+    limits = AttachmentLimits(max_request_file_bytes=len(older))
+
+    outputs = [item["output"] for item in _input("openai", messages, limits=limits)[1:]]
+
+    assert outputs[0].startswith(f"Report fetched.\n\n[File q2.pdf (application/pdf) shown as its text: {_OVER_LIMIT}")
+    assert [output[-1] for output in outputs[1:]] == [_NATIVE_PDF] * 2
+
+
+def test_a_user_pdf_counts_in_the_request_limit():
+    messages = [UserMessage(content=[_USER_FILE]), *_pdf_turn("call_1"), *_pdf_turn("call_2")]
+    limits = AttachmentLimits(max_request_file_bytes=2 * len(_PDF))
+
+    sent = _input("openai", messages, limits=limits)
+
+    over = _PDF_TEXT.replace("this model can't take files here", _OVER_LIMIT)
+    assert sent[0]["content"] == [{"type": "input_text", "text": over}]
+    assert [item["output"][-1] for item in sent[1:]] == [_NATIVE_PDF] * 2
+    # A row that takes no files sends its text anyway, without counting it against the limit.
+    no_files = _input("default", [UserMessage(content=[_USER_FILE])], limits=AttachmentLimits(max_request_file_bytes=1))
+    assert no_files[0]["content"] == [{"type": "input_text", "text": _PDF_TEXT}]
 
 
 _AUDIO_URL = f"data:audio/wav;base64,{_WAV}"
@@ -443,4 +499,6 @@ def test_a_user_pdf_is_read_off_the_loop_where_a_size_limit_may_need_its_text():
     messages = [UserMessage(content=[_USER_FILE])]
 
     assert reads_user_files(messages, _plan("openai").rules), "OpenAI takes files up to 50 MB"
+    only_request_limit = _plan("openai", limits=AttachmentLimits(max_request_file_bytes=len(_PDF))).rules
+    assert reads_user_files(messages, only_request_limit), "a request's oldest PDF may go as its text"
     assert not reads_user_files(messages, _plan("openrouter").rules), "OpenRouter takes every file"

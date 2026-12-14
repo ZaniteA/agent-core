@@ -5,8 +5,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Mapping, Optional
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Mapping, Optional
 
 from openjiuwen.core.foundation.llm.reasoning import provider_key
 from openjiuwen.core.foundation.llm.schema.config import ModelClientConfig, ProviderType, ResponsesExtensionConfig
@@ -16,6 +16,9 @@ from openjiuwen.core.foundation.llm.utils.endpoint_profiles import (
     resolve_responses_rules,
 )
 from openjiuwen.core.foundation.llm.utils.responses_items import reply_origin
+
+if TYPE_CHECKING:
+    from openjiuwen.core.foundation.llm.utils.message_attachments import RequestFileBudget
 
 
 @dataclass(frozen=True)
@@ -30,12 +33,16 @@ class ResponsesRequestPlan:
     ``origin`` is where the reply to this request will come from, in the shape saved with
     each reply (see ``responses_items``). A sealed reasoning copy goes back only to the
     origin that wrote it; a plan without one sends none.
+
+    ``file_budget`` counts the files the input sends natively, where the rules row limits them for
+    one request; it is set only while the input is built (see ``message_attachments``).
     """
 
     model: str
     rules: ResponsesEndpointRules
     options: ResponsesExtensionConfig
     origin: Optional[Mapping[str, str]] = None
+    file_budget: Optional[RequestFileBudget] = field(default=None, compare=False)
 
 
 def resolve_request_plan(config: ModelClientConfig, *, model: str) -> ResponsesRequestPlan:

@@ -15,7 +15,9 @@ a file goes as its text (PDFs) or a note, audio and video as a note. Nothing is 
   part natively where the rules row takes it, and as text or a note elsewhere; a file given by URL
   or ID goes as it is. Reading a PDF's text
   takes time, so the client builds such a request off the event loop (:func:`reads_user_files`).
-- A file, audio or video over the row's size limits (``attachment_limits``) goes as text or a note too.
+- A file, audio or video over the row's size limits (``attachment_limits``) goes as text or a note too,
+  and so do a request's oldest files when all it sends are over the row's limit for one request
+  (:func:`within_request_file_limit`).
 - Logs and an agent's observations leave the stored files out (:func:`without_tool_attachments`,
   :func:`observation_dump`); the history keeps them.
 """
@@ -24,8 +26,9 @@ from __future__ import annotations
 
 import base64
 import binascii
+import dataclasses
 import hashlib
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional, TypeVar
 
 from openjiuwen.core.foundation.llm.schema.message import OPENJIUWEN_TOOL_ATTACHMENTS_METADATA
 from openjiuwen.core.foundation.llm.utils.bounded_cache import BoundedCache
@@ -49,6 +52,56 @@ _AUDIO_TYPE_FORMATS = {
 # characters) but for its first page, which is kept whole; a text over the cache's size is read
 # again each time.
 _PDF_TEXTS: BoundedCache[str] = BoundedCache(max_entries=32, max_size=4 * 1_048_576, size=len)
+_Built = TypeVar("_Built")
+
+
+@dataclasses.dataclass
+class RequestFileBudget:
+    """The files one request sends natively, counted against the row's limit for all of them.
+
+    ``over`` is how many of the oldest go as their text or a note instead (see
+    :func:`within_request_file_limit`); ``sizes`` holds each file's size as it is counted, oldest first.
+    """
+
+    limit: int
+    over: int = 0
+    sizes: list[int] = dataclasses.field(default_factory=list)
+
+    def keeps(self, file_data: str) -> bool:
+        """Count the next file the request would send natively; False when it is one of the oldest left out."""
+        self.sizes.append(_file_bytes(file_data))
+        return len(self.sizes) > self.over
+
+    def files_over(self) -> int:
+        """How many of the oldest files counted don't fit in the limit, the newest kept first."""
+        total = 0
+        for index in range(len(self.sizes) - 1, -1, -1):
+            total += self.sizes[index]
+            if total > self.limit:
+                return index + 1
+        return 0
+
+
+def within_request_file_limit(
+    build: Callable[[Optional[ResponsesRequestPlan]], _Built], plan: Optional[ResponsesRequestPlan]
+) -> _Built:
+    """``build(plan)``, the request's input, with the files it sends natively kept to the row's limit for all.
+
+    Where the row has one (``max_request_file_bytes``), the files are counted as the input is built.
+    When they are over it, the input is built again: the newest are kept while they fit, and the older
+    ones go as their text or a note, saying they are over the size limit. Files given by a link or an
+    ID have no bytes to count.
+    """
+    limits = plan.rules.attachment_limits if plan is not None else None
+    limit = limits.max_request_file_bytes if limits is not None else None
+    if limit is None:
+        return build(plan)
+    counted = RequestFileBudget(limit)
+    built = build(dataclasses.replace(plan, file_budget=counted))
+    over = counted.files_over()
+    if not over:
+        return built
+    return build(dataclasses.replace(plan, file_budget=RequestFileBudget(limit, over=over)))
 
 
 def add_tool_attachments(tool_message: Any, tool_result: Any) -> None:
@@ -115,7 +168,7 @@ def tool_output_with_files(
 
     Only where the rules row takes files in tool results. Each PDF's text in the output is swapped
     for a label and an ``input_file`` part; a PDF whose text isn't in the output (changed since,
-    by a context processor say) is left as text, and so is one over the row's size limit, with a
+    by a context processor say) is left as text, and so is one over the row's size limits, with a
     note saying so. Other files stay as their text or note, which says only PDFs are sent.
     """
     metadata = message.get("metadata")
@@ -135,7 +188,7 @@ def tool_output_with_files(
         if not isinstance(file, dict) or not _is_pdf_in(file, text):
             continue
         fallback = file["fallback"]
-        if _file_too_large(file["data_url"], plan.rules):
+        if _file_too_large(file["data_url"], plan.rules) or not _fits_request(file["data_url"], plan):
             pdf_text = fallback.partition("\n")[2]
             text = text.replace(fallback, attachment_fallback({**file, "text": pdf_text}, too_large=True), 1)
             continue
@@ -160,7 +213,7 @@ def user_attachment_part(part: Any, plan: ResponsesRequestPlan) -> Optional[dict
         return None
     part_type = part.get("type")
     if part_type in ("file", "input_file"):
-        return _user_file_part(part, plan.rules)
+        return _user_file_part(part, plan)
     if part_type == "input_audio":
         return _user_audio_part(part, plan)
     if part_type in ("video_url", "input_video"):
@@ -183,10 +236,11 @@ def reads_user_files(messages: Any, rules: ResponsesEndpointRules) -> bool:
 
     True when a user message has a file part, on a row that doesn't take files or has a size limit
     for them: :func:`user_attachment_part` then extracts a PDF's text, for every file or for one
-    over the limit.
+    over a limit.
     """
-    file_limit = rules.attachment_limits.max_file_bytes if rules.attachment_limits else None
-    if (rules.user_files and file_limit is None) or not isinstance(messages, list):
+    limits = rules.attachment_limits
+    limited = limits is not None and (limits.max_file_bytes is not None or limits.max_request_file_bytes is not None)
+    if (rules.user_files and not limited) or not isinstance(messages, list):
         return False
     for message in messages:
         is_dict = isinstance(message, dict)
@@ -216,12 +270,14 @@ def _is_pdf_in(file: dict[str, Any], text: str) -> bool:
     return fallback in text and str(file.get("data_url") or "").startswith("data:application/pdf")
 
 
-def _user_file_part(part: dict[str, Any], rules: ResponsesEndpointRules) -> dict[str, Any]:
+def _user_file_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[str, Any]:
+    rules = plan.rules
     fields = part.get("file") if part.get("type") == "file" and isinstance(part.get("file"), dict) else part
     filename = fields.get("filename")
     file_data = fields.get("file_data")
     has_bytes = isinstance(file_data, str) and bool(file_data)
     too_large = has_bytes and _file_too_large(file_data, rules)
+    too_large = too_large or (has_bytes and rules.user_files and not _fits_request(file_data, plan))
     reference = {key: fields[key] for key in ("file_id", "file_url") if fields.get(key)}
     if rules.user_files and not too_large:
         if part.get("type") == "input_file" and rules.file_names:
@@ -293,16 +349,24 @@ def _input_file(filename: Any, data_url: str, rules: ResponsesEndpointRules) -> 
 
 
 def _file_too_large(file_data: str, rules: ResponsesEndpointRules) -> bool:
-    """Whether base64 ``file_data`` (a data URL or bare) is over the row's file size limit.
-
-    The size is counted from the length, so whitespace in the base64 makes it a little high.
-    """
+    """Whether base64 ``file_data`` (a data URL or bare) is over the row's file size limit."""
     limit = rules.attachment_limits.max_file_bytes if rules.attachment_limits else None
-    if limit is None:
-        return False
+    return limit is not None and _file_bytes(file_data) > limit
+
+
+def _fits_request(file_data: str, plan: ResponsesRequestPlan) -> bool:
+    """Whether a file the request would send natively stays native, counting it (see ``RequestFileBudget``)."""
+    return plan.file_budget is None or plan.file_budget.keeps(file_data)
+
+
+def _file_bytes(file_data: str) -> int:
+    """The size of base64 ``file_data`` (a data URL or bare), counted from its length.
+
+    Whitespace in the base64 makes it a little high.
+    """
     payload_chars = len(file_data) - file_data.find(",") - 1 if file_data.startswith("data:") else len(file_data)
     padding = 2 if file_data.endswith("==") else int(file_data.endswith("="))
-    return payload_chars * 3 // 4 - padding > limit
+    return payload_chars * 3 // 4 - padding
 
 
 def _media_too_large(rules: ResponsesEndpointRules, *data_url: str) -> bool:

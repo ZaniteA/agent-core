@@ -29,6 +29,7 @@ from openjiuwen.core.foundation.llm.utils.message_attachments import (
     tool_output_with_files,
     user_attachment_part,
     user_image_part,
+    within_request_file_limit,
 )
 from openjiuwen.core.foundation.llm.utils.provider_error import summarize_provider_error_text
 from openjiuwen.core.foundation.llm.utils.request_sanitizer import clean_unicode
@@ -276,8 +277,16 @@ def convert_messages(
 
     ``plan`` is the request plan (see ``responses_plan``). Without one, the input is built as before.
     With one, each assistant reply's saved reasoning goes back in the shape the plan's rules row
-    names (see :class:`_ReasoningReplay`).
+    names (see :class:`_ReasoningReplay`), and the files sent natively keep to the row's limit for
+    one request (see ``within_request_file_limit``).
     """
+    return within_request_file_limit(functools.partial(_convert_message_list, messages), plan)
+
+
+def _convert_message_list(
+    messages: Union[str, list[BaseMessage], list[dict]],
+    plan: Optional[ResponsesRequestPlan],
+) -> tuple[str, list[dict[str, Any]]]:
     instructions: list[str] = []
     inputs: list[dict[str, Any]] = []
     fallback_tool_call_index = 0
