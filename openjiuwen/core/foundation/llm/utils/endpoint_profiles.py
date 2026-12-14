@@ -267,8 +267,12 @@ ENDPOINT_PROFILES: dict[str, EndpointProfile] = {
     "zhipu": EndpointProfile(
         name="zhipu",
         responses_rules=ResponsesEndpointRules(
-            name="zhipu", reasoning_replay="text", image_limits=_ZHIPU_IMAGE_LIMITS, user_files=True,
-            file_data_url=False, attachment_limits=_ZHIPU_ATTACHMENT_LIMITS,
+            name="zhipu",
+            reasoning_replay="text",
+            image_limits=_ZHIPU_IMAGE_LIMITS,
+            user_files=True,
+            file_data_url=False,
+            attachment_limits=_ZHIPU_ATTACHMENT_LIMITS,
         ),
     ),
     "mimo": EndpointProfile(name="mimo"),
