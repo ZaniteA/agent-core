@@ -625,6 +625,16 @@ class TestMcpToolResultImageBridge(unittest.TestCase):
         self.assertEqual(item["mime_type"], "image/png")
         self.assertEqual(item["data_url"], "data:image/png;base64,abc123")
 
+    def test_image_types_are_read_in_any_case(self):
+        tool_result = SimpleNamespace(content=[SimpleNamespace(mimeType="IMAGE/PNG", data="abc123")])
+
+        kept_out = extract_mcp_tool_result_content(tool_result, tool_name="get_window_state")
+        bridged = extract_mcp_tool_result_content(tool_result, include_image_content=True, tool_name="get_window_state")
+
+        self.assertEqual(kept_out, "[image content: image/png, 6 base64 chars]")
+        (item,) = bridged.data["multimodal"]
+        self.assertEqual((item["type"], item["data_url"]), ("image", "data:image/png;base64,abc123"))
+
     def test_opted_in_without_images_returns_plain_text(self):
         tool_result = SimpleNamespace(content=[SimpleNamespace(text="no screenshot here")])
 
