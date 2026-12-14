@@ -209,7 +209,7 @@ def make_tool_attachment(data: bytes | str, *, mime_type: str | None = None, fil
 **参数**：
 
 * **data**(bytes | str)：内容的原始字节、base64 文本或 `data:...;base64,` URL。文本中的空白会被去掉。不接受 http(s) URL：内容由工具自行下载。
-* **mime_type**(str，可选)：内容类型，例如 `"application/pdf"` 或 `"audio/wav"`。未提供时，data URL 沿用自身的类型，字节与 base64 文本按开头字节识别（图片、PDF、WAV、带 ID3 标签的 MP3、OGG、FLAC、MP4 视频、WebM）。
+* **mime_type**(str，可选)：内容类型，例如 `"application/pdf"` 或 `"audio/wav"`。未提供时，data URL 沿用自身的类型，字节与 base64 文本按开头字节识别（图片、PDF、WAV、带 ID3 标签的 MP3、OGG、FLAC、MP4 与 3GP 视频、WebM）。
 * **filename**(str，可选)：提供给服务商的文件名。默认值：`source_path` 的最后一段，无扩展名时补上类型的扩展名。
 * **source**(str)：附件来源。默认值：`"tool"`。
 * **source_path**(str)：附件内容的说明，例如文件路径。默认值：`""`。
