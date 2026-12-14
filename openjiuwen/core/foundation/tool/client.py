@@ -303,7 +303,11 @@ _ATTACHMENT_BLOCK_TYPES = ("file", "audio", "video", "input_audio")
 
 
 def _attachment(block: Dict[str, Any], label: str) -> Union[Dict[str, Any], str]:
-    """An attachment item for a file, audio or video block; a short note when it holds no base64 data."""
+    """An attachment item for a file, audio or video block; a short note when its data can't be used.
+
+    A block without data (a file listed by name, say) is no attachment: it is shown as JSON, as any
+    other block.
+    """
     file = block.get("file") if isinstance(block.get("file"), dict) else {}
     audio = block.get("input_audio") if isinstance(block.get("input_audio"), dict) else {}
     source = block.get("source") if isinstance(block.get("source"), dict) else {}
@@ -313,7 +317,7 @@ def _attachment(block: Dict[str, Any], label: str) -> Union[Dict[str, Any], str]
         data, mime_type = source.get("data"), source.get("media_type") or mime_type
     filename = block.get("filename") or file.get("filename")
     if not isinstance(data, str) or not data:
-        return f"[{block.get('type')} omitted: only base64 data is supported]"
+        return _json_text(block)
     try:
         return make_tool_attachment(data, mime_type=mime_type, filename=filename, source="client", source_path=label)
     except BaseError as error:
