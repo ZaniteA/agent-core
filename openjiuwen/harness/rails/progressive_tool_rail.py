@@ -62,8 +62,9 @@ _PROGRESSIVE_DISCOVERY_PROPERTY = "progressive_discovery"
 # Tools code added to the session with activate_tools, in order; they are also in
 # the discovered list, which holds their fingerprints.
 _ACTIVATED_TOOLS_KEY = "__progressive_activated_tool_names__"
-# Names of tools new to the agent that the session's ended runs let go of. On DeepSeek
-# one found by search stays loaded from the history, and the model may still call it.
+# Names of tools new to the agent that the session's ended runs let go of, until it holds
+# one again. On DeepSeek one found by search stays loaded from the history, and the model
+# may still call it.
 _RELEASED_TOOLS_KEY = "__progressive_released_tool_names__"
 # "relay" or "direct": the "auto" exposure, decided at the session's first model call.
 _DISCOVERED_EXPOSURE_KEY = "__progressive_discovered_exposure__"
@@ -1163,7 +1164,10 @@ class ProgressiveToolRail(DeepAgentRail):
         *,
         fingerprints: Optional[Dict[str, str]] = None,
     ) -> None:
-        """Record search hits as callable through ``tool_call`` for this session."""
+        """Record search hits (and activated tools) as callable for this session.
+
+        A name the session holds again this way leaves its released list.
+        """
         if session is None:
             return
         current = self._get_discovered_tools(session)
@@ -1172,6 +1176,9 @@ class ProgressiveToolRail(DeepAgentRail):
             list(dict.fromkeys(current + names)),
             fingerprints=fingerprints,
         )
+        released = self._get_released_tools(session)
+        if any(name in released for name in names):
+            session.update_state({_RELEASED_TOOLS_KEY: [name for name in released if name not in names]})
 
     def _get_discovered_tools(self, session: Any) -> List[str]:
         if session is None:
