@@ -258,6 +258,10 @@ class ClientTool(Tool):
 
         Return a ``ToolOutput``, or text or another value that replaces the
         text of the default output. May be a coroutine.
+
+        The default runs in a worker thread; an override runs on the event loop.
+        :func:`default_client_output` reads a PDF's text, which takes time, so an
+        override that calls it should do so with ``asyncio.to_thread``.
         """
         return default_client_output(result, tool_name=self.card.name)
 
