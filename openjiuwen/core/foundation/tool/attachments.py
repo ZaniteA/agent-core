@@ -42,6 +42,8 @@ _ATTACHMENT_SIGNATURES = (
     (b"fLaC", "audio/flac"),
     (b"\x1aE\xdf\xa3", "video/webm"),
 )
+# Brands of an MP4 ``ftyp`` box that mean video; other brands (M4A audio, HEIC pictures) stay unknown.
+_MP4_VIDEO_BRANDS = (b"isom", b"iso2", b"mp41", b"mp42", b"avc1", b"M4V ")
 
 
 def make_tool_image(
@@ -129,7 +131,7 @@ def make_tool_attachment(
             downloads the content itself.
         mime_type: The content's type, such as ``"application/pdf"`` or ``"audio/wav"``. Without it,
             a data URL keeps its own type, and raw bytes and base64 text are recognised by their
-            first bytes (images, PDF, WAV, MP3, OGG, FLAC, MP4, WebM).
+            first bytes (images, PDF, WAV, MP3 with an ID3 tag, OGG, FLAC, MP4 video, WebM).
         filename: The file name the provider is given; by default the last part of ``source_path``.
         source: Who made the attachment, shown to the model with it.
         source_path: What the attachment is (a file path, a tool name), shown after ``source``.
@@ -165,6 +167,7 @@ def make_tool_attachment(
             StatusCode.TOOL_ATTACHMENT_INVALID,
             reason=f"an attachment must be bytes or text, got {type(data).__name__}",
         )
+    mime = mime.lower()
     if mime.startswith("image/"):
         return make_tool_image(f"data:{mime};base64,{encoded}", source=source, source_path=source_path)
     item: dict[str, Any] = {
@@ -298,7 +301,7 @@ def _sniffed_attachment_type(data: bytes) -> str:
             return mime
     if data[:4] == b"RIFF" and data[8:12] in (b"WEBP", b"WAVE"):
         return "image/webp" if data[8:12] == b"WEBP" else "audio/wav"
-    if data[4:8] == b"ftyp":
+    if data[4:8] == b"ftyp" and data[8:12] in _MP4_VIDEO_BRANDS:
         return "video/mp4"
     return raise_error(
         StatusCode.TOOL_ATTACHMENT_INVALID,
