@@ -88,6 +88,25 @@ def test_tool_pdfs_go_as_their_text_elsewhere_and_audio_as_a_note(row):
     assert output == f"Report fetched.\n\n{_PDF_TEXT}\n\n{_AUDIO_NOTE}"
 
 
+@pytest.mark.asyncio
+async def test_a_refused_file_layout_is_retried_with_the_pdf_in_a_user_message(fake_model_server):
+    """The tool-image layout retry also moves a PDF, with its label, out of the call output."""
+    fake_model_server.add_error(400, "Invalid type for 'input[2].output': expected a string, but got an array instead.")
+    fake_model_server.add_reply(text="K7-QX2.")
+    config = ModelClientConfig(api_key="sk-test", api_mode="responses", verify_ssl=False, **_ROWS["openai"])
+
+    await Model(config, ModelRequestConfig(model="gpt-test")).invoke(_tool_turn())
+
+    retried = fake_model_server.requests[1].body["input"]
+    assert retried[-2:] == [
+        {"type": "function_call_output", "call_id": "call_1", "output": f"Report fetched.\n\n{_AUDIO_NOTE}"},
+        {"role": "user", "content": [
+            {"type": "input_text", "text": "File loaded from reports: /data/q3.pdf"},
+            {"type": "input_file", "filename": "q3.pdf", "file_data": _PDF_URL},
+        ]},
+    ]
+
+
 def test_a_pdf_whose_text_was_changed_since_stays_text():
     messages = _tool_turn()
     messages[-1].content = "Report fetched (shortened by a context processor)."
