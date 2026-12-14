@@ -196,7 +196,7 @@ async def invoke(self, inputs, **kwargs):
 
 ## 工具结果中的文件、音频与视频
 
-工具以同样的方式把 PDF 等文件、音频与视频交给模型，附件项由 `make_tool_attachment` 构建。服务商在工具结果中无法接收时，以及在 Chat 模式下，模型改为读取 PDF 提取出的文本或一条简短说明（见 LLM API 文档中的 `ResponsesModelClient`）。
+工具以同样的方式把 PDF 等文件、音频与视频交给模型，附件项由 `make_tool_attachment` 构建。服务商在工具结果中无法接收时，以及在 Chat 模式下，模型改为读取 PDF 提取出的文本或一条简短说明（见 LLM API 文档中的 `ResponsesModelClient`）。`ReActAgent` 仅在其模型发送文件时（OpenAI、ChatGPT 登录或 OpenRouter 上的 Responses 模式）把文件数据保留在工具消息中；因此会话之后切换到可接收文件的模型时，较早的文件以文本发送。
 
 ### make_tool_attachment
 

@@ -195,7 +195,7 @@ async def invoke(self, inputs, **kwargs):
 
 ## Files, audio and video in tool results
 
-A tool hands PDFs and other files, audio and video to the model the same way, with items from `make_tool_attachment`. Where the provider can't take one in a tool result, and in Chat mode, the model reads a PDF's extracted text or a short note instead (see `ResponsesModelClient` in the LLM API docs).
+A tool hands PDFs and other files, audio and video to the model the same way, with items from `make_tool_attachment`. Where the provider can't take one in a tool result, and in Chat mode, the model reads a PDF's extracted text or a short note instead (see `ResponsesModelClient` in the LLM API docs). `ReActAgent` keeps a file's data in the tool message only where its model sends files (Responses mode on OpenAI, the ChatGPT login or OpenRouter), so if a session later switches to a model that takes files, earlier files go as their text.
 
 ### make_tool_attachment
 
