@@ -15,10 +15,12 @@ import pytest
 
 from openjiuwen.core.foundation.llm import AssistantMessage, ModelClientConfig, ToolMessage, UserMessage
 from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
+from openjiuwen.core.foundation.llm.utils import message_attachments
 from openjiuwen.core.foundation.llm.utils.message_attachments import add_tool_attachments
 from openjiuwen.core.foundation.llm.utils.responses_plan import resolve_request_plan
 from openjiuwen.core.foundation.llm.utils.responses_utils import build_request_body
 from openjiuwen.core.foundation.tool import make_tool_attachment, tool_output_with_attachments
+from openjiuwen.core.foundation.tool.pdf_text import extract_pdf_text
 from tests.unit_tests.fixtures.tiny_pdf import tiny_pdf
 
 _PDF = tiny_pdf("The code is K7-QX2")
@@ -104,6 +106,22 @@ def test_user_files_go_natively_where_accepted_and_as_text_elsewhere(row, expect
         {"type": "input_text", "text": "Summarise this."},
         expected,
     ]
+
+
+def test_a_user_pdf_is_read_once_and_only_its_text_is_kept(monkeypatch):
+    message_attachments._PDF_TEXTS.clear()
+    reads = []
+    monkeypatch.setattr(
+        message_attachments, "extract_pdf_text", lambda content: reads.append(content) or extract_pdf_text(content)
+    )
+    # base64 in lines, as base64.encodebytes gives it: the line breaks go, as in make_tool_image.
+    in_lines = {"type": "file", "file": {"filename": "q3.pdf", "file_data": _PDF_URL[:40] + "\n" + _PDF_URL[40:]}}
+
+    for _ in range(2):
+        content = _input("default", [UserMessage(content=[in_lines])])[0]["content"]
+        assert content == [{"type": "input_text", "text": _PDF_TEXT}]
+    assert reads == [_PDF], "read once: every request resends the history"
+    assert message_attachments._PDF_TEXTS.values() == ["## Page 1\nThe code is K7-QX2"], "no copy of the PDF"
 
 
 _USER_AUDIO = {"type": "input_audio", "input_audio": {"data": _WAV, "format": "wav"}}

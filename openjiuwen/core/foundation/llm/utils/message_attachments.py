@@ -18,10 +18,11 @@ from __future__ import annotations
 
 import base64
 import binascii
-from functools import lru_cache
+import hashlib
 from typing import TYPE_CHECKING, Any, Optional
 
 from openjiuwen.core.foundation.llm.schema.message import OPENJIUWEN_TOOL_ATTACHMENTS_METADATA
+from openjiuwen.core.foundation.llm.utils.bounded_cache import BoundedCache
 from openjiuwen.core.foundation.tool.attachments import attachment_fallback, tool_result_attachments
 from openjiuwen.core.foundation.tool.pdf_text import extract_pdf_text
 
@@ -37,6 +38,9 @@ _AUDIO_FORMATS = {"wav": "audio/wav", "mp3": "audio/mpeg"}
 _AUDIO_TYPE_FORMATS = {
     "audio/wav": "wav", "audio/x-wav": "wav", "audio/wave": "wav", "audio/mpeg": "mp3", "audio/mp3": "mp3",
 }
+# A user message is sent again with every request, so each PDF's text is kept, keyed by the PDF's
+# digest, for every client in the process. A text is at most about 100,000 characters (pdf_text).
+_PDF_TEXTS: BoundedCache[str] = BoundedCache(max_entries=32, max_size=4 * 1_048_576, size=len)
 
 
 def add_tool_attachments(tool_message: Any, tool_result: Any) -> None:
@@ -198,14 +202,19 @@ def _takes(models: bool | tuple[str, ...], model: str) -> bool:
     return any(name.startswith(prefix) for prefix in models)
 
 
-@lru_cache(maxsize=32)
 def _pdf_text(data_url: str) -> str:
-    """The text of a PDF data URL; kept, since a user message is sent again with every request."""
-    try:
-        content = base64.b64decode(data_url.partition(",")[2], validate=True)
-    except (binascii.Error, ValueError):
-        return ""
-    return extract_pdf_text(content)
+    """The text of a PDF data URL, "" when it has none (see ``_PDF_TEXTS``)."""
+    # Whitespace goes first, as in make_tool_image: base64 often comes in lines.
+    payload = "".join(data_url.partition(",")[2].split())
+    key = hashlib.sha256(payload.encode("utf-8", "surrogatepass")).digest()
+    text = _PDF_TEXTS.get(key)
+    if text is None:
+        try:
+            text = extract_pdf_text(base64.b64decode(payload, validate=True))
+        except (binascii.Error, ValueError):
+            text = ""
+        _PDF_TEXTS.put(key, text)
+    return text
 
 
 def _data_url_type(url: str) -> str:
