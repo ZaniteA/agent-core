@@ -54,7 +54,8 @@ _STORED_FILE_KEYS = ("type", "mime_type", "filename", "data_url", "source", "sou
 _AUDIO_FORMATS = {"wav": "audio/wav", "mp3": "audio/mpeg"}
 # OpenAI's audio_url (the "url" audio_part) also takes these, each "with the media type that matches the file
 # format" (https://developers.openai.com/api/docs/guides/audio-understanding, read 14 Dec 2026). PCM also
-# needs its sample rate, which only OpenAI's format object carries: {"type": "audio/pcm", "sample_rate": 16000}.
+# needs its sample rate, which only OpenAI's format object carries: {"type": "audio/pcm", "sample_rate": 16000},
+# "an integer from 8,000 to 48,000 Hz".
 _URL_AUDIO_FORMATS = {
     **_AUDIO_FORMATS, "m4a": "audio/mp4", "webm": "audio/webm", "ogg": "audio/ogg", "pcm": "audio/pcm",
 }
@@ -341,14 +342,16 @@ def _user_audio_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[s
     format_object = nested.get("format") if isinstance(nested.get("format"), dict) else None
     if format_object:
         given_type = str(format_object.get("type") or "").lower()
-        audio_format = _AUDIO_TYPE_FORMATS.get(given_type, given_type.partition("/")[2])
+        declared = _AUDIO_TYPE_FORMATS.get(given_type, given_type.partition("/")[2])
     else:
-        audio_format = str(nested.get("format") or "").lower()
+        declared = str(nested.get("format") or "").lower()
     data = str(nested.get("data") or "")
     audio_url = nested.get("audio_url")
     file_id = nested.get("file_id")
-    if not audio_format:
-        audio_format = _AUDIO_TYPE_FORMATS.get(_data_url_type(data or str(audio_url or "")), "")
+    # A data URL's own type wins over the declared format when it's a known one: it describes the bytes,
+    # and OpenAI refuses a "declared audio format" that doesn't match it.
+    url_type = _data_url_type(data or str(audio_url or ""))
+    audio_format = _AUDIO_TYPE_FORMATS.get(url_type) or declared
     data = data.partition(",")[2] if data.startswith("data:") else data
     mime_type = _URL_AUDIO_FORMATS.get(audio_format, f"audio/{audio_format or 'unknown'}")
     url_row = plan.rules.audio_part == "url"
@@ -359,9 +362,16 @@ def _user_audio_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[s
     if (audio_format or not file_id) and audio_format not in (_URL_AUDIO_FORMATS if url_row else _AUDIO_FORMATS):
         names = _URL_AUDIO_NAMES if url_row else "WAV and MP3"
         return _note(f"[Audio attachment ({mime_type}) not attached: only {names} audio can be sent here.]")
-    if audio_format == "pcm" and not (format_object and format_object.get("sample_rate")):
-        return _note("[Audio attachment (audio/pcm) not attached: PCM audio needs its sample rate.]")
-    kept_format = {"format": format_object} if format_object else {}
+    rate = format_object.get("sample_rate") if format_object else None
+    good_rate = isinstance(rate, int) and 8000 <= rate <= 48000  # True is 1, so a bool is out of range too
+    if audio_format == "pcm" and not good_rate:
+        return _note(
+            "[Audio attachment (audio/pcm) not attached: PCM audio needs its sample rate, from 8,000 to 48,000 Hz.]"
+        )
+    # Rebuilt from the type settled on: OpenAI takes only its own type names, and refuses a sample rate
+    # on an encoded format ("Encoded audio must not specify a sample rate").
+    rebuilt = {"type": mime_type, **({"sample_rate": rate} if audio_format == "pcm" else {})}
+    kept_format = {"format": rebuilt} if format_object else {}
     if file_id and not data and not audio_url:
         # OpenAI documents an uploaded file as {"type": "input_audio", "file_id": "file-abc123"}.
         return {"type": "input_audio", "file_id": file_id, **kept_format}
@@ -377,7 +387,10 @@ def _user_audio_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[s
         source = {"audio_url": audio_url} if audio_url and not data else {"data": f"data:{mime_type};base64,{data}"}
         return {"type": "input_audio", "format": audio_format, **source}
     if url_row and (data or str(audio_url).startswith("data:")):
-        source = f"data:{mime_type};base64,{data}" if data else audio_url
+        if data or url_type != mime_type:  # an alias such as audio/x-wav goes as OpenAI's own name
+            source = f"data:{mime_type};base64,{data or audio_url.partition(',')[2]}"
+        else:
+            source = audio_url
         return {"type": "input_audio", "audio_url": source, **kept_format}
     if not data:
         return _note(f"[Audio attachment ({mime_type}) not attached: only base64 audio can be sent here, not links.]")
