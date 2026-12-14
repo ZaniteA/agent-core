@@ -98,6 +98,7 @@ class ResponsesEndpointRules(BaseModel):
             name out (GLM, whose ``input_file`` has no field for it).
         audio: Which models take audio in user messages: True for all, or model-name prefixes.
         video: Which models take video in user messages, in the same form.
+        video_needs_link: Only video links are taken: a user-message video given as base64 becomes a note.
         audio_part: The audio part's shape: ``"nested"``, ``input_audio`` holding ``data`` and
             ``format``; ``"flat"``, ``format`` and a data URL on the part itself (Qwen).
     """
@@ -119,6 +120,7 @@ class ResponsesEndpointRules(BaseModel):
     file_names: bool = True
     audio: bool | tuple[str, ...] = False
     video: bool | tuple[str, ...] = False
+    video_needs_link: bool = False
     audio_part: Literal["nested", "flat"] = "nested"
 
 
@@ -137,13 +139,15 @@ _MINIMAX_IMAGE_LIMITS = ImageLimits(max_bytes=10_000_000, max_aspect_ratio=200)
 #   request, not checked): https://developers.openai.com/api/docs/guides/file-inputs
 # - GLM: its Responses page gives none; its Chat page gives 50M per file, used here as its image limits are:
 #   https://docs.bigmodel.cn/api-reference/模型-api/对话补全
-# - Qwen's omni models: base64 audio or video "must be smaller than 10 MB":
+# - Qwen's omni models: base64 audio "must be smaller than 10 MB":
 #   https://www.alibabacloud.com/help/en/model-studio/qwen-omni
 _OPENAI_ATTACHMENT_LIMITS = AttachmentLimits(max_file_bytes=50_000_000)
 _ZHIPU_ATTACHMENT_LIMITS = AttachmentLimits(max_file_bytes=50_000_000)
 _DASHSCOPE_ATTACHMENT_LIMITS = AttachmentLimits(max_media_data_url_chars=10_000_000)
-# Qwen's omni models take audio and video in user messages (by URL, or base64 under 10 MB).
-_QWEN_OMNI_MODELS = ("qwen3.8-omni",)
+# DashScope's Responses page takes audio and video in user messages "only for qwen3.8-omni-flash": audio by
+# URL or base64, video by "The URL of the video" (read 14 Dec 2026):
+# https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-responses
+_QWEN_OMNI_MODELS = ("qwen3.8-omni-flash",)
 
 
 DEFAULT_RESPONSES_RULES = ResponsesEndpointRules()
@@ -241,6 +245,7 @@ ENDPOINT_PROFILES: dict[str, EndpointProfile] = {
             attachment_limits=_DASHSCOPE_ATTACHMENT_LIMITS,
             audio=_QWEN_OMNI_MODELS,
             video=_QWEN_OMNI_MODELS,
+            video_needs_link=True,
             audio_part="flat",
         ),
     ),
