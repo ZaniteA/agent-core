@@ -26,7 +26,12 @@ from openjiuwen.core.foundation.llm import (
 from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
 from openjiuwen.core.foundation.llm.utils import message_attachments
 from openjiuwen.core.foundation.llm.utils.endpoint_profiles import AttachmentLimits
-from openjiuwen.core.foundation.llm.utils.message_attachments import add_tool_attachments, reads_user_files
+from openjiuwen.core.foundation.llm.schema.message import OPENJIUWEN_TOOL_ATTACHMENTS_METADATA
+from openjiuwen.core.foundation.llm.utils.message_attachments import (
+    add_tool_attachments,
+    reads_user_files,
+    sends_tool_files,
+)
 from openjiuwen.core.foundation.llm.utils.responses_plan import resolve_request_plan
 from openjiuwen.core.foundation.llm.utils.responses_utils import build_request_body
 from openjiuwen.core.foundation.tool import make_tool_attachment, tool_output_with_attachments
@@ -114,6 +119,39 @@ def test_tool_pdfs_go_as_their_text_elsewhere_and_audio_as_a_note(row):
     output = _input(row, _tool_turn())[-1]["output"]
 
     assert output == f"Report fetched.\n\n{_PDF_TEXT}\n\n{_AUDIO_NOTE}"
+
+
+@pytest.mark.parametrize(
+    ("row", "api_mode", "sends"),
+    [
+        pytest.param("openai", "responses", True, id="openai"),
+        pytest.param("chatgpt", None, True, id="chatgpt_login"),
+        pytest.param("openai", None, False, id="openai_chat"),
+        pytest.param("deepseek", "responses", False, id="deepseek"),
+        pytest.param("default", "responses", False, id="default"),
+    ],
+)
+def test_tool_files_are_sent_in_responses_mode_on_rows_that_take_them(row, api_mode, sends):
+    config = ModelClientConfig(api_key="sk-test", api_mode=api_mode, **_ROWS[row])
+
+    assert sends_tool_files(config) is sends
+    assert sends_tool_files(None) is False
+
+
+def test_a_tool_file_keeps_its_data_only_where_it_can_be_sent():
+    report = make_tool_attachment(_PDF, source="reports", source_path="/data/q3.pdf")
+    table = make_tool_attachment(b"a,b\n1,2\n", mime_type="text/csv", source_path="/data/sales.csv")
+    result = tool_output_with_attachments("Exported.", [report, table])
+    kept, not_kept = ToolMessage(content="Exported.", tool_call_id="call_1"), ToolMessage(content="", tool_call_id="c")
+
+    add_tool_attachments(kept, result)
+    add_tool_attachments(not_kept, result, keep_files=False)
+
+    pdf, csv = kept.metadata[OPENJIUWEN_TOOL_ATTACHMENTS_METADATA]
+    assert pdf["data_url"] == _PDF_URL
+    assert "data_url" not in csv, "only PDFs are sent natively, so a CSV keeps only its note"
+    assert OPENJIUWEN_TOOL_ATTACHMENTS_METADATA not in not_kept.metadata
+    assert "## Page 1\nThe code is K7-QX2" in not_kept.content, "the model still reads the PDF's text"
 
 
 @pytest.mark.asyncio
