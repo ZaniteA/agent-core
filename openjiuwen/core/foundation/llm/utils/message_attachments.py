@@ -113,7 +113,7 @@ def tool_output_with_files(
     Only where the rules row takes files in tool results. Each PDF's text in the output is swapped
     for a label and an ``input_file`` part; a PDF whose text isn't in the output (changed since,
     by a context processor say) is left as text, and so is one over the row's size limit, with a
-    note saying so.
+    note saying so. Other files stay as their text or note, which says only PDFs are sent.
     """
     metadata = message.get("metadata")
     files = metadata.get(OPENJIUWEN_TOOL_ATTACHMENTS_METADATA) if isinstance(metadata, dict) else None
@@ -122,6 +122,13 @@ def tool_output_with_files(
         return item
     native: list[dict[str, Any]] = []
     for file in files:
+        if isinstance(file, dict) and _is_other_file_in(file, text):
+            # The row may take this type too, but only PDFs are sent.
+            fallback = file["fallback"]
+            other_text = fallback.partition("\n")[2]
+            note = attachment_fallback({**file, "text": other_text}, reason="only PDFs are sent to this model here")
+            text = text.replace(fallback, note, 1)
+            continue
         if not isinstance(file, dict) or not _is_pdf_in(file, text):
             continue
         fallback = file["fallback"]
@@ -190,6 +197,14 @@ def reads_user_files(messages: Any, rules: ResponsesEndpointRules) -> bool:
     return False
 
 
+def _is_other_file_in(file: dict[str, Any], text: str) -> bool:
+    """Whether ``file`` is a stored file other than a PDF whose text or note is in the tool output ``text``."""
+    fallback = file.get("fallback")
+    if file.get("mime_type") == "application/pdf" or not isinstance(fallback, str) or not fallback:
+        return False
+    return fallback in text
+
+
 def _is_pdf_in(file: dict[str, Any], text: str) -> bool:
     """Whether ``file`` is a stored PDF whose text is in the tool output ``text``."""
     fallback = file.get("fallback")
@@ -236,6 +251,8 @@ def _user_audio_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[s
     if data and _media_too_large(f"data:{mime_type};base64,{data}", plan.rules):
         return _note(attachment_fallback({"type": "audio", "mime_type": mime_type}, too_large=True))
     audio_url = nested.get("audio_url")
+    if not data and not audio_url:
+        return _note(f"[Audio attachment ({mime_type}) not attached: it holds no audio data or link.]")
     if plan.rules.audio_part == "flat":
         source = {"audio_url": audio_url} if audio_url and not data else {"data": f"data:{mime_type};base64,{data}"}
         return {"type": "input_audio", "format": audio_format, **source}

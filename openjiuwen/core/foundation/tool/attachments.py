@@ -204,16 +204,20 @@ def tool_result_attachments(tool_result: Any) -> list[dict[str, Any]]:
     return [item for item in items if _is_attachment_item(item)]
 
 
-def attachment_fallback(item: Mapping[str, Any], *, too_large: bool = False) -> str:
+def attachment_fallback(item: Mapping[str, Any], *, too_large: bool = False, reason: Optional[str] = None) -> str:
     """What the model reads in place of an attachment it can't take: a file's text, or a short note.
 
-    ``too_large`` says the attachment is over the model's size limit, rather than of a kind it can't take.
+    ``too_large`` says the attachment is over the model's size limit, rather than of a kind it can't take;
+    ``reason`` gives another reason it isn't attached.
     """
     kind = str(item.get("type") or "file")
     name = str(item.get("filename") or item.get("source_path") or "attachment")
     label = f"{name} ({item.get('mime_type') or 'unknown type'})"
     kinds = "files" if kind == "file" else kind
-    reason = f"it's over this model's size limit for {kinds}" if too_large else f"this model can't take {kinds} here"
+    if reason is None and too_large:
+        reason = f"it's over this model's size limit for {kinds}"
+    elif reason is None:
+        reason = f"this model can't take {kinds} here"
     if kind == "file" and item.get("text"):
         return f"[File {label} shown as its text: {reason}.]\n{item['text']}"
     if kind == "file":
