@@ -331,7 +331,7 @@ ReActAgent 配置类，提供链式配置方法。
 * **api_base**(str)：API 基础 URL。
 * **model_name**(str)：模型名称。
 * **verify_ssl**(bool，可选)：是否验证 SSL。默认值：`False`。
-* **api_mode**(Union[LLMApiMode, str]，可选)：API 模式，如 `"responses"`。用于选择客户端，不会随请求发送。默认值：`None`（Chat Completions）。
+* **api_mode**(Union[LLMApiMode, str]，可选)：API 模式，如 `"responses"`。用于选择调用模型的 API，不会写入请求体。默认值：`None`（Chat Completions）。
 
 **返回**：
 
