@@ -250,9 +250,13 @@ def _user_audio_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[s
         return _note(attachment_fallback({"type": "audio", "mime_type": mime_type}))
     if audio_format not in _AUDIO_FORMATS:
         return _note(f"[Audio attachment ({mime_type}) not attached: only WAV and MP3 audio can be sent here.]")
-    if data and _media_too_large(f"data:{mime_type};base64,{data}", plan.rules):
-        return _note(attachment_fallback({"type": "audio", "mime_type": mime_type}, too_large=True))
     audio_url = nested.get("audio_url")
+    # Measured as the data URL that is sent, without building it.
+    too_large = bool(data) and _media_too_large(plan.rules, "data:", mime_type, ";base64,", data)
+    if not data and isinstance(audio_url, str) and audio_url.startswith("data:"):
+        too_large = _media_too_large(plan.rules, audio_url)
+    if too_large:
+        return _note(attachment_fallback({"type": "audio", "mime_type": mime_type}, too_large=True))
     if not data and not audio_url:
         return _note(f"[Audio attachment ({mime_type}) not attached: it holds no audio data or link.]")
     if plan.rules.audio_part == "flat":
@@ -269,7 +273,7 @@ def _user_video_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[s
     mime_type = _data_url_type(url) if isinstance(url, str) else ""
     if not _takes(plan.rules.video, plan.model) or not isinstance(url, str) or not url:
         return _note(attachment_fallback({"type": "video", "mime_type": mime_type or None}))
-    if mime_type and _media_too_large(url, plan.rules):
+    if mime_type and _media_too_large(plan.rules, url):
         return _note(attachment_fallback({"type": "video", "mime_type": mime_type}, too_large=True))
     return {"type": "input_video", "video_url": url}
 
@@ -297,10 +301,10 @@ def _file_too_large(file_data: str, rules: ResponsesEndpointRules) -> bool:
     return payload_chars * 3 // 4 - padding > limit
 
 
-def _media_too_large(data_url: str, rules: ResponsesEndpointRules) -> bool:
-    """Whether an audio or video data URL is over the row's limit for them."""
+def _media_too_large(rules: ResponsesEndpointRules, *data_url: str) -> bool:
+    """Whether an audio or video data URL, given whole or in pieces, is over the row's limit for them."""
     limit = rules.attachment_limits.max_media_data_url_chars if rules.attachment_limits else None
-    return limit is not None and len(data_url) > limit
+    return limit is not None and sum(map(len, data_url)) > limit
 
 
 def _takes(models: bool | tuple[str, ...], model: str) -> bool:
