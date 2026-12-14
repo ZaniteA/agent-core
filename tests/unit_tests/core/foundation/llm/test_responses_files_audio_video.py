@@ -255,15 +255,23 @@ def test_user_audio_and_video_go_natively_where_accepted_and_as_a_note_elsewhere
     ]
 
 
-def test_image_links_become_a_note_where_only_base64_images_are_taken():
-    content = [{"type": "image_url", "image_url": {"url": "https://example.com/cat.png"}}]
+_CAT = "https://example.com/cat.png"
 
-    assert _input("moonshot", [UserMessage(content=content)])[0]["content"] == [
+
+@pytest.mark.parametrize(
+    "part",
+    [
+        pytest.param({"type": "image_url", "image_url": {"url": _CAT}}, id="image_url"),
+        pytest.param({"type": "input_image", "image_url": _CAT}, id="input_image"),
+        pytest.param({"type": "image", "source": {"type": "url", "url": _CAT}}, id="image_source"),
+        pytest.param({"type": "image", "data_url": _CAT}, id="image_data_url"),
+    ],
+)
+def test_image_links_become_a_note_where_only_base64_images_are_taken(part):
+    assert _input("moonshot", [UserMessage(content=[part])])[0]["content"] == [
         {"type": "input_text", "text": "[Image not attached: this model takes only base64 images, not links.]"},
     ]
-    assert _input("openai", [UserMessage(content=content)])[0]["content"] == [
-        {"type": "input_image", "image_url": "https://example.com/cat.png"},
-    ]
+    assert _input("openai", [UserMessage(content=[part])])[0]["content"] == [{"type": "input_image", "image_url": _CAT}]
 
 
 @pytest.mark.parametrize(
