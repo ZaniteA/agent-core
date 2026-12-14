@@ -109,6 +109,7 @@ python -m openjiuwen.harness.cli run "What is 2+2?"
 | `model` | `OPENJIUWEN_MODEL` | 模型名称 | `gpt-4o` |
 | `provider` | `OPENJIUWEN_PROVIDER` | LLM 提供商 | `OpenAI` |
 | `apiBase` | `OPENJIUWEN_API_BASE` | API 基础地址 | `https://api.openai.com/v1` |
+| `apiMode` | `OPENJIUWEN_API_MODE` | API 模式：`chat_completions`、`responses`、`anthropic_messages` | `chat_completions` |
 | `maxTokens` | `OPENJIUWEN_MAX_TOKENS` | 最大 token 数 | `8192` |
 | `maxIterations` | `OPENJIUWEN_MAX_ITERATIONS` | 最大迭代次数 | `30` |
 | `serverUrl` | `OPENJIUWEN_SERVER_URL` | 远程 Agent Server 地址 | — |
@@ -125,6 +126,8 @@ CLI 参数 > 环境变量 > ~/.openjiuwen/settings.json > 默认值
 ```bash
 openjiuwen --model GLM-5 --provider OpenAI --api-key "your-key" --api-base "https://api.example.com/v1"
 ```
+
+`--api-mode` 选择模型 API 模式（同 `apiMode`）。
 
 ### `~/.openjiuwen/` 目录结构
 

@@ -292,6 +292,8 @@ class openjiuwen.core.foundation.llm.model_clients.responses_model_client.Respon
 
 类型不是 `function` 的工具（`web_search`、`mcp`、`namespace` 等）按原样发出，函数工具保留 `defer_loading` 等额外键。哪些工具类型可用取决于 provider：DeepSeek、Qwen、vLLM 与 SGLang 等会忽略不支持的工具类型，且不报错。
 
+`init_model(api_mode=...)` 与 `ReActAgentConfig.configure_model_client(api_mode=...)` 用于选择模式；未设置时为 Chat Completions。Responses 模式下，GLM 的 Chat Completions 地址（`open.bigmodel.cn` 或 `api.z.ai` 上的 `.../paas/v4`）在构造客户端时即被拒绝，错误信息会给出 GLM 的 Responses 地址。`/responses` 返回 404 或 405 时，错误信息会提示检查 `api_base`。
+
 **参数**：
 
 * **model_config**(ModelRequestConfig)：模型请求参数。
