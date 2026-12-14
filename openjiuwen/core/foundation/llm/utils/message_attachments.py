@@ -263,6 +263,8 @@ def _user_audio_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[s
     if plan.rules.audio_part == "flat":
         source = {"audio_url": audio_url} if audio_url and not data else {"data": f"data:{mime_type};base64,{data}"}
         return {"type": "input_audio", "format": audio_format, **source}
+    if plan.rules.audio_part == "url" and (data or str(audio_url).startswith("data:")):
+        return {"type": "input_audio", "audio_url": f"data:{mime_type};base64,{data}" if data else audio_url}
     if not data:
         return _note(f"[Audio attachment ({mime_type}) not attached: only base64 audio can be sent here, not links.]")
     return {"type": "input_audio", "input_audio": {"data": data, "format": audio_format}}

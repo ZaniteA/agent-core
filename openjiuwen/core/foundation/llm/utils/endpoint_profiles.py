@@ -100,7 +100,8 @@ class ResponsesEndpointRules(BaseModel):
         video: Which models take video in user messages, in the same form.
         video_needs_link: Only video links are taken: a user-message video given as base64 becomes a note.
         audio_part: The audio part's shape: ``"nested"``, ``input_audio`` holding ``data`` and
-            ``format``; ``"flat"``, ``format`` and a data URL on the part itself (Qwen).
+            ``format``; ``"flat"``, ``format`` and a data URL on the part itself (Qwen); ``"url"``, only
+            a data URL in ``audio_url`` (OpenAI, which takes no links).
     """
 
     model_config = ConfigDict(frozen=True)
@@ -121,7 +122,7 @@ class ResponsesEndpointRules(BaseModel):
     audio: bool | tuple[str, ...] = False
     video: bool | tuple[str, ...] = False
     video_needs_link: bool = False
-    audio_part: Literal["nested", "flat"] = "nested"
+    audio_part: Literal["nested", "flat", "url"] = "nested"
 
 
 # Image limits per endpoint, from the providers' docs; a row that covers several hosts takes the strictest.
@@ -137,17 +138,21 @@ _MINIMAX_IMAGE_LIMITS = ImageLimits(max_bytes=10_000_000, max_aspect_ratio=200)
 # File, audio and video limits, from these pages (read 14 Dec 2026). OpenRouter documents none.
 # - OpenAI, also used for the ChatGPT login: "each file must be under 50 MB" (and 50 MB for all files of a
 #   request, not checked): https://developers.openai.com/api/docs/guides/file-inputs
+# - OpenAI audio: an inline data URL of up to 50 MiB, "including its prefix and base64 encoding":
+#   https://developers.openai.com/api/docs/guides/audio-understanding
 # - GLM: its Responses page gives none; its Chat page gives 50M per file, used here as its image limits are:
 #   https://docs.bigmodel.cn/api-reference/模型-api/对话补全
 # - Qwen's omni models: base64 audio "must be smaller than 10 MB":
 #   https://www.alibabacloud.com/help/en/model-studio/qwen-omni
-_OPENAI_ATTACHMENT_LIMITS = AttachmentLimits(max_file_bytes=50_000_000)
+_OPENAI_ATTACHMENT_LIMITS = AttachmentLimits(max_file_bytes=50_000_000, max_media_data_url_chars=50 * 1_048_576)
 _ZHIPU_ATTACHMENT_LIMITS = AttachmentLimits(max_file_bytes=50_000_000)
 _DASHSCOPE_ATTACHMENT_LIMITS = AttachmentLimits(max_media_data_url_chars=10_000_000)
 # DashScope's Responses page takes audio and video in user messages "only for qwen3.8-omni-flash": audio by
 # URL or base64, video by "The URL of the video" (read 14 Dec 2026):
 # https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-responses
 _QWEN_OMNI_MODELS = ("qwen3.8-omni-flash",)
+# "Only GPT-6.3 Astra currently supports audio understanding in the Responses API" (same OpenAI page).
+_OPENAI_AUDIO_MODELS = ("gpt-6.3-astra",)
 
 
 DEFAULT_RESPONSES_RULES = ResponsesEndpointRules()
@@ -209,6 +214,8 @@ ENDPOINT_PROFILES: dict[str, EndpointProfile] = {
             attachment_limits=_OPENAI_ATTACHMENT_LIMITS,
             tool_result_files=True,
             user_files=True,
+            audio=_OPENAI_AUDIO_MODELS,
+            audio_part="url",
         ),
     ),
     "openai_compatible": EndpointProfile(name="openai_compatible"),
