@@ -274,6 +274,12 @@ _VIDEO_LINKS_NOTE = "[Video attachment (video/mp4) not attached: only video link
             id="qwen_omni_not_listed",
         ),
         pytest.param(
+            "openai", "gpt-6.3-astra",
+            {"type": "input_audio", "audio_url": f"data:audio/wav;base64,{_WAV}"},
+            {"type": "input_text", "text": _VIDEO_TAKEN_NOTE},
+            id="openai_astra",
+        ),
+        pytest.param(
             "openai", "gpt-test",
             {"type": "input_text", "text": _AUDIO_TAKEN_NOTE},
             {"type": "input_text", "text": _VIDEO_TAKEN_NOTE},
@@ -297,6 +303,17 @@ def test_a_video_link_goes_as_it_is_to_qwen_omni():
 
     assert _input("dashscope", [UserMessage(content=[link])], model="qwen3.8-omni-flash")[0]["content"] == [
         {"type": "input_video", "video_url": "https://example.com/clip.mp4"},
+    ]
+
+
+@pytest.mark.parametrize(("row", "model"), [("openai", "gpt-6.3-astra"), ("openrouter", "google/gemini-3-flash")])
+def test_audio_links_get_a_note_where_only_base64_audio_is_taken(row, model):
+    # OpenAI's audio_url takes only a data URL: "Remote URLs are not supported."
+    link = {"type": "input_audio", "input_audio": {"audio_url": "https://example.com/memo.wav", "format": "wav"}}
+    note = "[Audio attachment (audio/wav) not attached: only base64 audio can be sent here, not links.]"
+
+    assert _input(row, [UserMessage(content=[link])], model=model)[0]["content"] == [
+        {"type": "input_text", "text": note},
     ]
 
 
@@ -340,8 +357,8 @@ def test_image_links_become_a_note_where_only_base64_images_are_taken(part):
 @pytest.mark.parametrize(
     ("row", "file_bytes", "media_chars"),
     [
-        ("openai", 50_000_000, None),
-        ("chatgpt", 50_000_000, None),
+        ("openai", 50_000_000, 50 * 1_048_576),
+        ("chatgpt", 50_000_000, 50 * 1_048_576),
         ("zhipu", 50_000_000, None),
         ("dashscope", None, 10_000_000),
     ],
@@ -383,10 +400,12 @@ _USER_AUDIO_URL = {"type": "input_audio", "input_audio": {"audio_url": _AUDIO_UR
 def test_user_audio_and_video_over_the_row_limit_get_a_note():
     limits = AttachmentLimits(max_media_data_url_chars=len(_VIDEO_URL) - 1)
     audio = _input("dashscope", [UserMessage(content=[_USER_AUDIO, _USER_AUDIO_URL])], "qwen3.8-omni-flash", limits)
+    openai_audio = _input("openai", [UserMessage(content=[_USER_AUDIO])], "gpt-6.3-astra", limits)
     video = _input("openrouter", [UserMessage(content=[_USER_VIDEO])], "google/gemini-3-flash", limits)
     audio_note = "[Audio attachment (audio/wav) not attached: it's over this model's size limit for audio.]"
 
     assert audio[0]["content"] == [{"type": "input_text", "text": audio_note}] * 2
+    assert openai_audio[0]["content"] == [{"type": "input_text", "text": audio_note}]
     assert video[0]["content"] == [
         {"type": "input_text", "text": "[Video attachment (video/mp4) not attached: "
                                        "it's over this model's size limit for video.]"},
@@ -400,6 +419,8 @@ def test_user_audio_and_video_over_the_row_limit_get_a_note():
                      {"type": "input_audio", "format": "wav", "data": _AUDIO_URL}, id="audio"),
         pytest.param("dashscope", "qwen3.8-omni-flash", _USER_AUDIO_URL, len(_AUDIO_URL),
                      {"type": "input_audio", "format": "wav", "audio_url": _AUDIO_URL}, id="audio_url"),
+        pytest.param("openai", "gpt-6.3-astra", _USER_AUDIO_URL, len(_AUDIO_URL),
+                     {"type": "input_audio", "audio_url": _AUDIO_URL}, id="openai_audio_url"),
         pytest.param("openrouter", "google/gemini-3-flash", _USER_VIDEO, len(_VIDEO_URL),
                      {"type": "input_video", "video_url": _VIDEO_URL}, id="video"),
     ],
