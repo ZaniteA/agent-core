@@ -145,6 +145,18 @@ def test_user_files_go_natively_where_accepted_and_as_text_elsewhere(row, expect
     ]
 
 
+@pytest.mark.parametrize(
+    ("row", "part"),
+    [
+        pytest.param("dashscope", {"type": "input_file", "file_url": "https://example.com/q3.pdf"}, id="dashscope_url"),
+        pytest.param("deepseek", {"type": "input_file", "file_id": "file-q3"}, id="deepseek_id"),
+    ],
+)
+def test_user_files_given_by_url_or_id_go_unchanged(row, part):
+    # They have no bytes to read as text, and these rows document them.
+    assert _input(row, [UserMessage(content=[part])])[0]["content"] == [part]
+
+
 def test_a_user_pdf_is_read_once_and_only_its_text_is_kept(monkeypatch):
     message_attachments._PDF_TEXTS.clear()
     reads = []
