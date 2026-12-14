@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from openjiuwen.core.foundation.llm import AssistantMessage, ToolCall, ToolMessage
+from openjiuwen.core.foundation.llm import AssistantMessage, ModelClientConfig, ToolCall, ToolMessage
 from openjiuwen.core.foundation.llm.schema.message import OPENJIUWEN_TOOL_ATTACHMENTS_METADATA
 from openjiuwen.core.foundation.tool import ToolInfo, make_tool_attachment, tool_output_with_attachments
 from openjiuwen.core.single_agent.agents.react_agent import ReActAgent, ReActAgentConfig
@@ -387,9 +387,12 @@ async def test_observations_include_workflow_replay_without_duplicates(rig):
 
 @pytest.mark.asyncio
 async def test_observations_leave_out_stored_files(rig):
-    # The tool message keeps its PDF for the model; observations keep only its text, from both sources.
+    # The tool message keeps its PDF for a model that sends it; observations keep only its text, from both sources.
     agent, context, session, model, messages = rig
     agent.config.on_max_iterations = "return_observations"
+    agent.config.model_client_config = ModelClientConfig(
+        client_provider="OpenAI", api_key="mock-api-key", api_base="https://api.openai.com/v1", api_mode="responses"
+    )
     report = make_tool_attachment(tiny_pdf("The code is K7"), source="reports", source_path="q3.pdf")
     call = ToolCall(type="function", id="fetch-1", name="fetch", arguments="{}")
     model.invoke.side_effect = [AssistantMessage(content="", tool_calls=[call])]

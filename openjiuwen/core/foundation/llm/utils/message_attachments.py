@@ -7,8 +7,9 @@ Each type goes natively where the provider documents it, and has one fixed fallb
 a file goes as its text (PDFs) or a note, audio and video as a note. Nothing is dropped silently.
 
 - A tool's attachments: :func:`add_tool_attachments` writes the fallback into the tool message's
-  text, which is what Chat mode and most Responses providers get, and keeps each file in the
-  message's metadata. :func:`tool_output_with_files` swaps the text for the file where the rules
+  text, which is what Chat mode and most Responses providers get, and, where the model sends them
+  (:func:`sends_tool_files`), keeps the files in the message's metadata, a PDF with its data.
+  :func:`tool_output_with_files` swaps the text for the file where the rules
   row takes files in tool results. Audio and video stay a note there: no provider in scope documents
   audio there, and MiniMax's video there isn't sent yet.
 - A user's attachments in Responses mode: :func:`user_attachment_part` sends a file, audio or video
@@ -30,8 +31,11 @@ import dataclasses
 import hashlib
 from typing import TYPE_CHECKING, Any, Callable, Optional, TypeVar
 
+from openjiuwen.core.foundation.llm.reasoning import resolve_reasoning_protocol
+from openjiuwen.core.foundation.llm.schema.config import LLMApiMode, ModelClientConfig
 from openjiuwen.core.foundation.llm.schema.message import OPENJIUWEN_TOOL_ATTACHMENTS_METADATA
 from openjiuwen.core.foundation.llm.utils.bounded_cache import BoundedCache
+from openjiuwen.core.foundation.llm.utils.endpoint_profiles import resolve_responses_rules
 from openjiuwen.core.foundation.tool.attachments import attachment_fallback, tool_result_attachments
 from openjiuwen.core.foundation.tool.pdf_text import extract_pdf_text
 
@@ -104,12 +108,14 @@ def within_request_file_limit(
     return build(dataclasses.replace(plan, file_budget=RequestFileBudget(limit, over=over)))
 
 
-def add_tool_attachments(tool_message: Any, tool_result: Any) -> None:
+def add_tool_attachments(tool_message: Any, tool_result: Any, *, keep_files: bool = True) -> None:
     """Give ``tool_message`` the file, audio and video attachments of ``tool_result``.
 
     The message's text gets what the model reads in place of each one (see ``attachment_fallback``).
-    Files are also kept in its metadata, each with that text, for :func:`tool_output_with_files`.
-    A message that already has them is left as it is.
+    With ``keep_files``, files are also kept in its metadata, each with that text, for
+    :func:`tool_output_with_files`; only a PDF, the type sent natively, keeps its data. Without it,
+    as where the model can't send them (see :func:`sends_tool_files`), the data is kept nowhere, so
+    a model that takes files later gets the text. A message that already has them is left as it is.
     """
     items = tool_result_attachments(tool_result)
     if tool_message is None or not items:
@@ -127,11 +133,25 @@ def add_tool_attachments(tool_message: Any, tool_result: Any) -> None:
         tool_message.content = f"{content}\n\n{text}" if content else text
     files = []
     for item, fallback in zip(items, fallbacks):
-        if item.get("type") == "file":
+        if keep_files and item.get("type") == "file":
             stored = {key: item[key] for key in _STORED_FILE_KEYS if key in item}
+            if stored.get("mime_type") != "application/pdf":
+                stored.pop("data_url", None)  # its note is all that is sent
             files.append({**stored, "fallback": fallback})
     if files:
         tool_message.metadata = {**tool_message.metadata, OPENJIUWEN_TOOL_ATTACHMENTS_METADATA: files}
+
+
+def sends_tool_files(config: Any) -> bool:
+    """Whether a model of client config ``config`` sends a tool's PDFs natively, so they're worth keeping.
+
+    True in Responses mode (``api_mode="responses"`` or the ChatGPT login) on a rules row that takes
+    files in tool results; False in Chat mode, on other rows, and without a config.
+    """
+    if not isinstance(config, ModelClientConfig):
+        return False
+    responses = resolve_reasoning_protocol(config) == LLMApiMode.Responses.value
+    return responses and resolve_responses_rules(config).tool_result_files
 
 
 def observation_dump(tool_message: Any) -> dict[str, Any]:
