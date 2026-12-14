@@ -13,6 +13,7 @@ a file goes as its text (PDFs) or a note, audio and video as a note. Nothing is 
 - A user's attachments in Responses mode: :func:`user_attachment_part` sends a file, audio or video
   part natively where the rules row takes it, and as text or a note elsewhere. Reading a PDF's text
   takes time, so the client builds such a request off the event loop (:func:`reads_user_files`).
+- A file, audio or video over the row's size limits (``attachment_limits``) goes as text or a note too.
 - Logs and an agent's observations leave the stored files out (:func:`without_tool_attachments`,
   :func:`observation_dump`); the history keeps them.
 """
@@ -110,7 +111,8 @@ def tool_output_with_files(
 
     Only where the rules row takes files in tool results. Each PDF's text in the output is swapped
     for a label and an ``input_file`` part; a PDF whose text isn't in the output (changed since,
-    by a context processor say) is left as text.
+    by a context processor say) is left as text, and so is one over the row's size limit, with a
+    note saying so.
     """
     metadata = message.get("metadata")
     files = metadata.get(OPENJIUWEN_TOOL_ATTACHMENTS_METADATA) if isinstance(metadata, dict) else None
@@ -122,6 +124,10 @@ def tool_output_with_files(
         if not isinstance(file, dict) or not _is_pdf_in(file, text):
             continue
         fallback = file["fallback"]
+        if _file_too_large(file["data_url"], plan.rules):
+            pdf_text = fallback.partition("\n")[2]
+            text = text.replace(fallback, attachment_fallback({**file, "text": pdf_text}, too_large=True), 1)
+            continue
         separated = f"\n\n{fallback}"
         text = text.replace(separated, "", 1) if separated in text else text.replace(fallback, "", 1)
         source_path = file.get("source_path") or file.get("filename") or "file"
@@ -129,7 +135,7 @@ def tool_output_with_files(
         native.append({"type": "input_text", "text": label})
         native.append(_input_file(file.get("filename"), file["data_url"], plan.rules))
     if not native:
-        return item
+        return {**item, "output": text}
     output = [{"type": "input_text", "text": text}] if text else []
     return {**item, "output": output + native}
 
@@ -160,10 +166,12 @@ def user_attachment_part(part: Any, plan: ResponsesRequestPlan) -> Optional[dict
 def reads_user_files(messages: Any, rules: ResponsesEndpointRules) -> bool:
     """Whether building a request for ``rules`` reads a user file's text.
 
-    True on a row that doesn't take files when a user message has a file part, whose PDF text
-    :func:`user_attachment_part` extracts.
+    True when a user message has a file part, on a row that doesn't take files or has a size limit
+    for them: :func:`user_attachment_part` then extracts a PDF's text, for every file or for one
+    over the limit.
     """
-    if rules.user_files or not isinstance(messages, list):
+    file_limit = rules.attachment_limits.max_file_bytes if rules.attachment_limits else None
+    if (rules.user_files and file_limit is None) or not isinstance(messages, list):
         return False
     for message in messages:
         is_dict = isinstance(message, dict)
@@ -189,7 +197,8 @@ def _user_file_part(part: dict[str, Any], rules: ResponsesEndpointRules) -> dict
     fields = part.get("file") if part.get("type") == "file" and isinstance(part.get("file"), dict) else part
     filename = fields.get("filename")
     file_data = fields.get("file_data")
-    if rules.user_files:
+    too_large = isinstance(file_data, str) and _file_too_large(file_data, rules)
+    if rules.user_files and not too_large:
         if part.get("type") == "input_file" and rules.file_data_url:
             return dict(part)
         if isinstance(file_data, str) and file_data:
@@ -199,7 +208,7 @@ def _user_file_part(part: dict[str, Any], rules: ResponsesEndpointRules) -> dict
     mime_type = _data_url_type(file_data) if isinstance(file_data, str) else ""
     text = _pdf_text(file_data) if mime_type == "application/pdf" else ""
     item = {"type": "file", "filename": filename, "mime_type": mime_type or None, "text": text}
-    return _note(attachment_fallback(item))
+    return _note(attachment_fallback(item, too_large=too_large))
 
 
 def _user_audio_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[str, Any]:
@@ -214,6 +223,8 @@ def _user_audio_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[s
         return _note(attachment_fallback({"type": "audio", "mime_type": mime_type}))
     if audio_format not in _AUDIO_FORMATS:
         return _note(f"[Audio attachment ({mime_type}) not attached: only WAV and MP3 audio can be sent here.]")
+    if data and _media_too_large(f"data:{mime_type};base64,{data}", plan.rules):
+        return _note(attachment_fallback({"type": "audio", "mime_type": mime_type}, too_large=True))
     audio_url = nested.get("audio_url")
     if plan.rules.audio_part == "flat":
         source = {"audio_url": audio_url} if audio_url and not data else {"data": f"data:{mime_type};base64,{data}"}
@@ -229,6 +240,8 @@ def _user_video_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[s
     mime_type = _data_url_type(url) if isinstance(url, str) else ""
     if not _takes(plan.rules.video, plan.model) or not isinstance(url, str) or not url:
         return _note(attachment_fallback({"type": "video", "mime_type": mime_type or None}))
+    if mime_type and _media_too_large(url, plan.rules):
+        return _note(attachment_fallback({"type": "video", "mime_type": mime_type}, too_large=True))
     return {"type": "input_video", "video_url": url}
 
 
@@ -240,6 +253,25 @@ def _input_file(filename: Any, data_url: str, rules: ResponsesEndpointRules) -> 
         return {"type": "input_file", "file_data": data_url.partition(",")[2]}
     named = {"filename": str(filename)} if filename else {}
     return {"type": "input_file", **named, "file_data": data_url}
+
+
+def _file_too_large(file_data: str, rules: ResponsesEndpointRules) -> bool:
+    """Whether base64 ``file_data`` (a data URL or bare) is over the row's file size limit.
+
+    The size is counted from the length, so whitespace in the base64 makes it a little high.
+    """
+    limit = rules.attachment_limits.max_file_bytes if rules.attachment_limits else None
+    if limit is None:
+        return False
+    payload_chars = len(file_data) - file_data.find(",") - 1 if file_data.startswith("data:") else len(file_data)
+    padding = 2 if file_data.endswith("==") else int(file_data.endswith("="))
+    return payload_chars * 3 // 4 - padding > limit
+
+
+def _media_too_large(data_url: str, rules: ResponsesEndpointRules) -> bool:
+    """Whether an audio or video data URL is over the row's limit for them."""
+    limit = rules.attachment_limits.max_media_data_url_chars if rules.attachment_limits else None
+    return limit is not None and len(data_url) > limit
 
 
 def _takes(models: bool | tuple[str, ...], model: str) -> bool:

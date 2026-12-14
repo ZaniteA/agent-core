@@ -201,17 +201,22 @@ def tool_result_attachments(tool_result: Any) -> list[dict[str, Any]]:
     return [item for item in items if _is_attachment_item(item)]
 
 
-def attachment_fallback(item: Mapping[str, Any]) -> str:
-    """What the model reads in place of an attachment it can't take: a file's text, or a short note."""
+def attachment_fallback(item: Mapping[str, Any], *, too_large: bool = False) -> str:
+    """What the model reads in place of an attachment it can't take: a file's text, or a short note.
+
+    ``too_large`` says the attachment is over the model's size limit, rather than of a kind it can't take.
+    """
     kind = str(item.get("type") or "file")
     name = str(item.get("filename") or item.get("source_path") or "attachment")
     label = f"{name} ({item.get('mime_type') or 'unknown type'})"
+    kinds = "files" if kind == "file" else kind
+    reason = f"it's over this model's size limit for {kinds}" if too_large else f"this model can't take {kinds} here"
     if kind == "file" and item.get("text"):
-        return f"[File {label} shown as its text: this model can't take files here.]\n{item['text']}"
+        return f"[File {label} shown as its text: {reason}.]\n{item['text']}"
     if kind == "file":
-        return f"[File {label} not attached: this model can't take files here, and it has no text to show.]"
+        return f"[File {label} not attached: {reason}, and it has no text to show.]"
     noun = "Audio" if kind == "audio" else "Video"
-    return f"[{noun} {label} not attached: this model can't take {kind} here.]"
+    return f"[{noun} {label} not attached: {reason}.]"
 
 
 def tool_output_with_attachments(

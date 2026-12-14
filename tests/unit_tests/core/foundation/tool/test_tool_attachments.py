@@ -122,6 +122,32 @@ def test_attachments_the_model_cant_take_become_their_text_or_a_note(item, fallb
 
 
 @pytest.mark.parametrize(
+    ("item", "fallback"),
+    [
+        pytest.param(
+            {"type": "file", "filename": "q3.pdf", "mime_type": "application/pdf", "text": "## Page 1\nK7"},
+            "[File q3.pdf (application/pdf) shown as its text: it's over this model's size limit for files.]\n"
+            "## Page 1\nK7",
+            id="pdf_with_text",
+        ),
+        pytest.param(
+            {"type": "file", "filename": "scan.pdf", "mime_type": "application/pdf"},
+            "[File scan.pdf (application/pdf) not attached: it's over this model's size limit for files, "
+            "and it has no text to show.]",
+            id="file_without_text",
+        ),
+        pytest.param(
+            {"type": "video", "filename": "demo.mp4", "mime_type": "video/mp4"},
+            "[Video demo.mp4 (video/mp4) not attached: it's over this model's size limit for video.]",
+            id="video",
+        ),
+    ],
+)
+def test_attachments_over_the_size_limit_say_so(item, fallback):
+    assert attachment_fallback(item, too_large=True) == fallback
+
+
+@pytest.mark.parametrize(
     ("data", "reason"),
     [
         pytest.param(b"plain bytes", "type is not recognised", id="unknown_type"),

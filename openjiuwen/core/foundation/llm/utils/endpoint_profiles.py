@@ -40,6 +40,21 @@ class ImageLimits(BaseModel):
     formats: tuple[str, ...] = ("image/png", "image/jpeg")
 
 
+class AttachmentLimits(BaseModel):
+    """How large a file, audio or video may be on one kind of endpoint; None means no limit.
+
+    Sizes are counted from the base64 data's length. A file over ``max_file_bytes`` (decoded) goes
+    as its text, or a note when it has none; audio or video whose data URL is over
+    ``max_media_data_url_chars`` gets a note. Files, audio and video given by a link or an ID go as
+    they are.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    max_file_bytes: int | None = None
+    max_media_data_url_chars: int | None = None
+
+
 class ResponsesEndpointRules(BaseModel):
     """One row of the Responses rules table: what one kind of Responses endpoint accepts.
 
@@ -73,6 +88,7 @@ class ResponsesEndpointRules(BaseModel):
         tool_result_images: A tool's images go inside its ``function_call_output``, rather than in a
             user message after it.
         image_limits: The limits tool images are fitted to; None sends them as they are.
+        attachment_limits: The sizes files, audio and video are checked against; None sends them as they are.
         images_need_data_url: Only base64 images are taken: a user-message image given by its URL
             becomes a note.
         tool_result_files: A tool's PDFs go natively, as ``input_file`` parts inside its
@@ -96,6 +112,7 @@ class ResponsesEndpointRules(BaseModel):
     model_variants: bool = False
     tool_result_images: bool = False
     image_limits: ImageLimits | None = None
+    attachment_limits: AttachmentLimits | None = None
     images_need_data_url: bool = False
     tool_result_files: bool = False
     user_files: bool = False
@@ -115,6 +132,16 @@ _DASHSCOPE_IMAGE_LIMITS = ImageLimits(
     max_data_url_chars=50 * 1_048_576, max_side=7680, min_side=11, max_aspect_ratio=200
 )
 _MINIMAX_IMAGE_LIMITS = ImageLimits(max_bytes=10_000_000, max_aspect_ratio=200)
+# File, audio and video limits, from these pages (read 14 Dec 2026). OpenRouter documents none.
+# - OpenAI, also used for the ChatGPT login: "each file must be under 50 MB" (and 50 MB for all files of a
+#   request, not checked): https://developers.openai.com/api/docs/guides/file-inputs
+# - GLM: its Responses page gives none; its Chat page gives 50M per file, used here as its image limits are:
+#   https://docs.bigmodel.cn/api-reference/模型-api/对话补全
+# - Qwen's omni models: base64 audio or video "must be smaller than 10 MB":
+#   https://www.alibabacloud.com/help/en/model-studio/qwen-omni
+_OPENAI_ATTACHMENT_LIMITS = AttachmentLimits(max_file_bytes=50_000_000)
+_ZHIPU_ATTACHMENT_LIMITS = AttachmentLimits(max_file_bytes=50_000_000)
+_DASHSCOPE_ATTACHMENT_LIMITS = AttachmentLimits(max_media_data_url_chars=10_000_000)
 # Qwen's omni models take audio and video in user messages (by URL, or base64 under 10 MB).
 _QWEN_OMNI_MODELS = ("qwen3.8-omni",)
 
@@ -127,6 +154,7 @@ CHATGPT_RESPONSES_RULES = ResponsesEndpointRules(
     request_reasoning_items=True,
     tool_result_images=True,
     image_limits=_OPENAI_IMAGE_LIMITS,
+    attachment_limits=_OPENAI_ATTACHMENT_LIMITS,
     tool_result_files=True,
     user_files=True,
 )
@@ -174,6 +202,7 @@ ENDPOINT_PROFILES: dict[str, EndpointProfile] = {
             all_turns_models=("gpt-5.6", "gpt-6.1-sol"),
             tool_result_images=True,
             image_limits=_OPENAI_IMAGE_LIMITS,
+            attachment_limits=_OPENAI_ATTACHMENT_LIMITS,
             tool_result_files=True,
             user_files=True,
         ),
@@ -209,6 +238,7 @@ ENDPOINT_PROFILES: dict[str, EndpointProfile] = {
             reasoning_replay="sealed_or_text",
             tool_result_images=True,
             image_limits=_DASHSCOPE_IMAGE_LIMITS,
+            attachment_limits=_DASHSCOPE_ATTACHMENT_LIMITS,
             audio=_QWEN_OMNI_MODELS,
             video=_QWEN_OMNI_MODELS,
             audio_part="flat",
@@ -238,7 +268,7 @@ ENDPOINT_PROFILES: dict[str, EndpointProfile] = {
         name="zhipu",
         responses_rules=ResponsesEndpointRules(
             name="zhipu", reasoning_replay="text", image_limits=_ZHIPU_IMAGE_LIMITS, user_files=True,
-            file_data_url=False,
+            file_data_url=False, attachment_limits=_ZHIPU_ATTACHMENT_LIMITS,
         ),
     ),
     "mimo": EndpointProfile(name="mimo"),

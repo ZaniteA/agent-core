@@ -9,6 +9,7 @@ can't take audio or video gets a note saying so.
 from __future__ import annotations
 
 import base64
+import dataclasses
 import threading
 from typing import Any
 
@@ -24,7 +25,8 @@ from openjiuwen.core.foundation.llm import (
 )
 from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
 from openjiuwen.core.foundation.llm.utils import message_attachments
-from openjiuwen.core.foundation.llm.utils.message_attachments import add_tool_attachments
+from openjiuwen.core.foundation.llm.utils.endpoint_profiles import AttachmentLimits
+from openjiuwen.core.foundation.llm.utils.message_attachments import add_tool_attachments, reads_user_files
 from openjiuwen.core.foundation.llm.utils.responses_plan import resolve_request_plan
 from openjiuwen.core.foundation.llm.utils.responses_utils import build_request_body
 from openjiuwen.core.foundation.tool import make_tool_attachment, tool_output_with_attachments
@@ -55,9 +57,16 @@ _ROWS = {
 }
 
 
-def _input(row: str, messages: list, model: str = "gpt-test") -> list[dict[str, Any]]:
-    config = ModelClientConfig(api_key="sk-test", api_mode="responses", **_ROWS[row])
-    body = build_request_body(model=model, messages=messages, plan=resolve_request_plan(config, model=model))
+def _plan(row: str, model: str = "gpt-test", limits: AttachmentLimits | None = None):
+    """The row's request plan; ``limits`` replace its attachment limits, so a test needs no 50 MB file."""
+    plan = resolve_request_plan(ModelClientConfig(api_key="sk-test", api_mode="responses", **_ROWS[row]), model=model)
+    if limits is None:
+        return plan
+    return dataclasses.replace(plan, rules=plan.rules.model_copy(update={"attachment_limits": limits}))
+
+
+def _input(row: str, messages: list, model: str = "gpt-test", limits: AttachmentLimits | None = None) -> list[dict]:
+    body = build_request_body(model=model, messages=messages, plan=_plan(row, model, limits))
     return [item for item in body["input"] if item.get("type") != "function_call"]
 
 
@@ -231,3 +240,61 @@ def test_image_links_become_a_note_where_only_base64_images_are_taken():
     assert _input("openai", [UserMessage(content=content)])[0]["content"] == [
         {"type": "input_image", "image_url": "https://example.com/cat.png"},
     ]
+
+
+@pytest.mark.parametrize(
+    ("row", "file_bytes", "media_chars"),
+    [
+        ("openai", 50_000_000, None),
+        ("chatgpt", 50_000_000, None),
+        ("zhipu", 50_000_000, None),
+        ("dashscope", None, 10_000_000),
+    ],
+)
+def test_rows_carry_their_documented_attachment_limits(row, file_bytes, media_chars):
+    limits = _plan(row).rules.attachment_limits
+
+    assert (limits.max_file_bytes, limits.max_media_data_url_chars) == (file_bytes, media_chars)
+    assert _plan("openrouter").rules.attachment_limits is None, "OpenRouter documents none"
+
+
+_OVER_LIMIT = "it's over this model's size limit for files"
+
+
+@pytest.mark.parametrize(("limit", "native"), [(len(_PDF), True), (len(_PDF) - 1, False)])
+def test_a_tool_pdf_over_the_row_limit_stays_text_saying_why(limit, native):
+    output = _input("openai", _tool_turn(), limits=AttachmentLimits(max_file_bytes=limit))[-1]["output"]
+
+    if native:
+        assert output[-1] == {"type": "input_file", "filename": "q3.pdf", "file_data": _PDF_URL}
+    else:
+        over = _PDF_TEXT.replace("this model can't take files here", _OVER_LIMIT)
+        assert output == f"Report fetched.\n\n{over}\n\n{_AUDIO_NOTE}"
+
+
+@pytest.mark.parametrize("row", ["openai", "zhipu"])
+def test_a_user_pdf_over_the_row_limit_goes_as_its_text(row):
+    content = _input(row, [UserMessage(content=[_USER_FILE])], limits=AttachmentLimits(max_file_bytes=len(_PDF) - 1))
+
+    assert content[0]["content"] == [
+        {"type": "input_text", "text": _PDF_TEXT.replace("this model can't take files here", _OVER_LIMIT)},
+    ]
+
+
+def test_user_audio_and_video_over_the_row_limit_get_a_note():
+    limits = AttachmentLimits(max_media_data_url_chars=len(_VIDEO_URL) - 1)
+    content = _input("dashscope", [UserMessage(content=[_USER_AUDIO, _USER_VIDEO])], "qwen3.8-omni-flash", limits)
+
+    assert content[0]["content"] == [
+        {"type": "input_text", "text": "[Audio attachment (audio/wav) not attached: "
+                                       "it's over this model's size limit for audio.]"},
+        {"type": "input_text", "text": "[Video attachment (video/mp4) not attached: "
+                                       "it's over this model's size limit for video.]"},
+    ]
+
+
+def test_a_user_pdf_is_read_off_the_loop_where_a_size_limit_may_need_its_text():
+    messages = [UserMessage(content=[_USER_FILE])]
+
+    assert reads_user_files(messages, _plan("openai").rules), "OpenAI takes files up to 50 MB"
+    assert not reads_user_files(messages, _plan("openrouter").rules), "OpenRouter takes every file"
