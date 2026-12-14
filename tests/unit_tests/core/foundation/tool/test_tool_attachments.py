@@ -172,6 +172,9 @@ def test_attachments_over_the_size_limit_say_so(item, fallback):
         pytest.param(b"plain bytes", "type is not recognised", id="unknown_type"),
         pytest.param("https://example.com/a.pdf", "URL is not downloaded", id="url"),
         pytest.param("@@not base64@@", "attachment is not valid base64", id="bad_base64"),
+        # Only MP4 brands that mean video are recognised: M4A is audio, HEIC a picture.
+        pytest.param(b"\x00\x00\x00\x18ftypM4A " + bytes(20), "type is not recognised", id="m4a"),
+        pytest.param(b"\x00\x00\x00\x18ftypheic" + bytes(20), "type is not recognised", id="heic"),
     ],
 )
 def test_unusable_attachments_are_refused(data, reason):
@@ -189,3 +192,10 @@ def test_unusable_attachments_are_refused(data, reason):
 def test_bad_base64_is_refused_even_when_its_type_is_known(data, mime_type):
     with pytest.raises(BaseError, match="attachment is not valid base64"):
         make_tool_attachment(data, mime_type=mime_type)
+
+
+def test_types_are_read_in_any_case():
+    report = make_tool_attachment(tiny_pdf("The code is K7"), mime_type="application/PDF", source_path="/data/q3.pdf")
+
+    assert (report["mime_type"], report["text"]) == ("application/pdf", "## Page 1\nThe code is K7")
+    assert make_tool_attachment(_PNG, mime_type="IMAGE/PNG") == make_tool_image(_PNG)
