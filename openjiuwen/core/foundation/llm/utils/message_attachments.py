@@ -396,6 +396,8 @@ def _user_audio_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[s
         else:
             source = audio_url
         return {"type": "input_audio", "audio_url": source, **kept_format}
+    if not data and str(audio_url).startswith("data:"):
+        data = audio_url.partition(",")[2]  # OpenAI's audio_url goes in the row's own shape, as Chat's data does
     if not data:
         return _note(f"[Audio attachment ({mime_type}) not attached: only base64 audio can be sent here, not links.]")
     return {"type": "input_audio", "input_audio": {"data": data, "format": audio_format}}

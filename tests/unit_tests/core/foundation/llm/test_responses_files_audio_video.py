@@ -727,6 +727,45 @@ def test_a_format_object_names_the_format_by_its_media_type(row):
     ]
 
 
+@pytest.mark.parametrize(
+    ("part", "sent"),
+    [
+        pytest.param({"type": "input_audio", "audio_url": _WAV_URL}, {"data": "AAAA", "format": "wav"}, id="wav"),
+        pytest.param(
+            {"type": "input_audio", "audio_url": "data:audio/mpeg;base64,AAAA", "format": {"type": "audio/mpeg"}},
+            {"data": "AAAA", "format": "mp3"},
+            id="mp3_with_its_format",
+        ),
+        pytest.param(
+            {"type": "input_audio", "audio_url": _WAV_URL, "format": {"type": "audio/mpeg"}},
+            {"data": "AAAA", "format": "wav"},
+            id="format_disagrees_with_the_url",
+        ),
+        pytest.param(
+            {"type": "input_audio", "input_audio": {"audio_url": "data:audio/x-wav;base64,AAAA", "format": "wav"}},
+            {"data": "AAAA", "format": "wav"},
+            id="chat_shape_alias",
+        ),
+    ],
+)
+def test_openai_audio_data_urls_go_to_openrouter_in_its_own_shape(part, sent):
+    # OpenRouter takes base64 audio as input_audio's data and format; OpenAI's audio_url holds the same base64.
+    assert _input("openrouter", [UserMessage(content=[part])], model="google/gemini-3-flash")[0]["content"] == [
+        {"type": "input_audio", "input_audio": sent},
+    ]
+
+
+def test_an_openai_audio_link_still_gets_a_note_on_openrouter():
+    # Only a data URL's base64 goes as input_audio's data, not what follows a comma in a link.
+    wav = {"type": "audio/wav"}
+    link = {"type": "input_audio", "audio_url": "https://example.com/memo.wav?part=1,2", "format": wav}
+    note = "[Audio attachment (audio/wav) not attached: only base64 audio can be sent here, not links.]"
+
+    assert _input("openrouter", [UserMessage(content=[link])], model="google/gemini-3-flash")[0]["content"] == [
+        {"type": "input_text", "text": note},
+    ]
+
+
 def test_a_data_url_type_wins_over_the_format_name_on_other_rows():
     part = {"type": "input_audio", "input_audio": {"data": "data:audio/mpeg;base64,AAAA", "format": "wav"}}
 
@@ -987,6 +1026,7 @@ def test_audio_base64_in_lines_goes_without_its_line_breaks(row, model, sent, li
     [
         ("openai", "gpt-6.3-astra", {"type": "input_audio", "audio_url": _AUDIO_URL}),
         ("chatgpt", "gpt-6.3-astra", {"type": "input_audio", "audio_url": _AUDIO_URL}),
+        ("openrouter", "google/gemini-3-flash", _USER_AUDIO),
         ("dashscope", "qwen3.8-omni-flash", {"type": "input_audio", "format": "wav", "audio_url": _AUDIO_URL}),
     ],
 )
