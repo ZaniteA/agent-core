@@ -331,7 +331,7 @@ Configure model client for LLM initialization.
 * **api_base** (str): API base URL.
 * **model_name** (str): Model name.
 * **verify_ssl** (bool, optional): Whether to verify SSL. Default value: `False`.
-* **api_mode** (Union[LLMApiMode, str], optional): API mode, such as `"responses"`. It chooses the client and is never sent. Default value: `None` (Chat Completions).
+* **api_mode** (Union[LLMApiMode, str], optional): API mode, such as `"responses"`. It picks the API the model is called through and is not added to the request body. Default value: `None` (Chat Completions).
 
 **Returns:**
 
