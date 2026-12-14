@@ -9,7 +9,8 @@ a file goes as its text (PDFs) or a note, audio and video as a note. Nothing is 
 - A tool's attachments: :func:`add_tool_attachments` writes the fallback into the tool message's
   text, which is what Chat mode and most Responses providers get, and keeps each file in the
   message's metadata. :func:`tool_output_with_files` swaps the text for the file where the rules
-  row takes files in tool results. No provider in scope takes audio or video there.
+  row takes files in tool results. Audio and video stay a note there: no provider in scope documents
+  audio there, and MiniMax's video there isn't sent yet.
 - A user's attachments in Responses mode: :func:`user_attachment_part` sends a file, audio or video
   part natively where the rules row takes it, and as text or a note elsewhere; a file given by URL
   or ID goes as it is. Reading a PDF's text

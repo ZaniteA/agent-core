@@ -53,6 +53,7 @@ _ROWS = {
     "dashscope": {"client_provider": "DashScope", "api_base": "https://dashscope.aliyuncs.com/compatible-mode/v1"},
     "moonshot": {"client_provider": "Moonshot", "api_base": "https://api.moonshot.ai/v1"},
     "deepseek": {"client_provider": "DeepSeek", "api_base": "https://api.deepseek.com"},
+    "minimax": {"client_provider": "MiniMax", "api_base": "https://api.minimax.io/v1"},
     "default": {"client_provider": "OpenAI", "api_base": "https://api.example.test/v1"},
 }
 
@@ -274,6 +275,12 @@ _VIDEO_LINKS_NOTE = "[Video attachment (video/mp4) not attached: only video link
             id="qwen_omni_not_listed",
         ),
         pytest.param(
+            "minimax", "MiniMax-M4",
+            {"type": "input_text", "text": _AUDIO_TAKEN_NOTE},
+            {"type": "input_video", "video_url": _VIDEO_URL},
+            id="minimax",
+        ),
+        pytest.param(
             "openai", "gpt-6.3-astra",
             {"type": "input_audio", "audio_url": f"data:audio/wav;base64,{_WAV}"},
             {"type": "input_text", "text": _VIDEO_TAKEN_NOTE},
@@ -361,6 +368,7 @@ def test_image_links_become_a_note_where_only_base64_images_are_taken(part):
         ("chatgpt", 50_000_000, 50 * 1_048_576),
         ("zhipu", 50_000_000, None),
         ("dashscope", None, 10_000_000),
+        ("minimax", None, 66_666_666),
     ],
 )
 def test_rows_carry_their_documented_attachment_limits(row, file_bytes, media_chars):

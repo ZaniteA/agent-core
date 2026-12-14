@@ -144,9 +144,12 @@ _MINIMAX_IMAGE_LIMITS = ImageLimits(max_bytes=10_000_000, max_aspect_ratio=200)
 #   https://docs.bigmodel.cn/api-reference/模型-api/对话补全
 # - Qwen's omni models: base64 audio "must be smaller than 10 MB":
 #   https://www.alibabacloud.com/help/en/model-studio/qwen-omni
+# - MiniMax: "video file ≤ 50 MB" by link or base64, so a data URL up to the base64 length of 50 MB:
+#   https://platform.minimax.io/docs/api-reference/responses-create
 _OPENAI_ATTACHMENT_LIMITS = AttachmentLimits(max_file_bytes=50_000_000, max_media_data_url_chars=50 * 1_048_576)
 _ZHIPU_ATTACHMENT_LIMITS = AttachmentLimits(max_file_bytes=50_000_000)
 _DASHSCOPE_ATTACHMENT_LIMITS = AttachmentLimits(max_media_data_url_chars=10_000_000)
+_MINIMAX_ATTACHMENT_LIMITS = AttachmentLimits(max_media_data_url_chars=50_000_000 * 4 // 3)
 # DashScope's Responses page takes audio and video in user messages "only for qwen3.8-omni-flash": audio by
 # URL or base64, video by "The URL of the video" (read 14 Dec 2026):
 # https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-responses
@@ -268,8 +271,13 @@ ENDPOINT_PROFILES: dict[str, EndpointProfile] = {
     ),
     "minimax": EndpointProfile(
         name="minimax",
+        # MiniMax takes input_video in user messages, as a link or a data URL (same page).
         responses_rules=ResponsesEndpointRules(
-            name="minimax", tool_result_images=True, image_limits=_MINIMAX_IMAGE_LIMITS
+            name="minimax",
+            tool_result_images=True,
+            image_limits=_MINIMAX_IMAGE_LIMITS,
+            attachment_limits=_MINIMAX_ATTACHMENT_LIMITS,
+            video=True,
         ),
     ),
     "modelarts": EndpointProfile(name="modelarts"),
