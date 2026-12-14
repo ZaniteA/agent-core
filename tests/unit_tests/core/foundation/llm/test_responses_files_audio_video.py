@@ -595,15 +595,88 @@ def test_gpt_astra_takes_the_audio_formats_openai_lists(row, audio_format, mime_
     assert sent[0]["content"] == [{"type": "input_audio", "audio_url": f"data:{mime_type};base64,AAAA"}] * 3
 
 
+_PCM_RATE_NOTE = (
+    "[Audio attachment (audio/pcm) not attached: PCM audio needs its sample rate, from 8,000 to 48,000 Hz.]"
+)
+
+
+def _pcm(rate: Any) -> dict[str, Any]:
+    pcm_format = {"type": "audio/pcm", "sample_rate": rate}
+    return {"type": "input_audio", "audio_url": "data:audio/pcm;base64,AAAA", "format": pcm_format}
+
+
 @_ASTRA_ROWS
 def test_gpt_astra_takes_pcm_audio_with_its_sample_rate(row):
-    pcm_format = {"type": "audio/pcm", "sample_rate": 16000}
-    pcm = {"type": "input_audio", "audio_url": "data:audio/pcm;base64,AAAA", "format": pcm_format}
+    # OpenAI's guide: "format.sample_rate to the recording's sample rate, an integer from 8,000 to 48,000 Hz".
     no_rate = {"type": "input_audio", "input_audio": {"data": "AAAA", "format": "pcm"}}
+    content = [_pcm(16000), _pcm(8000), _pcm(48000), no_rate]
 
-    assert _input(row, [UserMessage(content=[pcm, no_rate])], model="gpt-6.3-astra")[0]["content"] == [
-        pcm,
-        {"type": "input_text", "text": "[Audio attachment (audio/pcm) not attached: PCM audio needs its sample rate.]"},
+    assert _input(row, [UserMessage(content=content)], model="gpt-6.3-astra")[0]["content"] == [
+        _pcm(16000),
+        _pcm(8000),
+        _pcm(48000),
+        {"type": "input_text", "text": _PCM_RATE_NOTE},
+    ]
+
+
+@pytest.mark.parametrize("rate", ["16000", True, 7999, 48001, 96000, 16000.0, None])
+def test_pcm_audio_with_a_sample_rate_openai_doesnt_take_gets_a_note(rate):
+    assert _input("chatgpt", [UserMessage(content=[_pcm(rate)])], model="gpt-6.3-astra")[0]["content"] == [
+        {"type": "input_text", "text": _PCM_RATE_NOTE},
+    ]
+
+
+_WAV_URL = "data:audio/wav;base64,AAAA"
+
+
+@_ASTRA_ROWS
+@pytest.mark.parametrize(
+    ("part", "sent"),
+    [
+        pytest.param(
+            {"type": "input_audio", "audio_url": _WAV_URL, "format": {"type": "audio/x-wav"}},
+            {"type": "input_audio", "audio_url": _WAV_URL, "format": {"type": "audio/wav"}},
+            id="alias_type",
+        ),
+        pytest.param(
+            {"type": "input_audio", "audio_url": _WAV_URL, "format": {"type": "audio/wav", "sample_rate": 22050}},
+            {"type": "input_audio", "audio_url": _WAV_URL, "format": {"type": "audio/wav"}},
+            id="rate_on_wav",
+        ),
+        pytest.param(
+            {"type": "input_audio", "audio_url": _WAV_URL, "format": {"type": "audio/mpeg"}},
+            {"type": "input_audio", "audio_url": _WAV_URL, "format": {"type": "audio/wav"}},
+            id="object_disagrees_with_the_url",
+        ),
+        pytest.param(
+            {"type": "input_audio", "audio_url": "data:audio/x-wav;base64,AAAA"},
+            {"type": "input_audio", "audio_url": _WAV_URL},
+            id="alias_url",
+        ),
+        pytest.param(
+            {"type": "input_audio", "input_audio": {"data": "data:audio/mpeg;base64,AAAA", "format": "wav"}},
+            {"type": "input_audio", "audio_url": "data:audio/mpeg;base64,AAAA"},
+            id="name_disagrees_with_the_url",
+        ),
+        pytest.param(
+            {"type": "input_audio", "file_id": "file-a1", "format": {"type": "audio/x-wav", "sample_rate": 22050}},
+            {"type": "input_audio", "file_id": "file-a1", "format": {"type": "audio/wav"}},
+            id="file_id",
+        ),
+    ],
+)
+def test_gpt_astra_gets_audio_typed_as_openai_names_it(row, part, sent):
+    # The ChatGPT login refused each part as given (HTTP 400, 14 Dec): "Unsupported audio format", "Encoded
+    # audio must not specify a sample rate", "The declared audio format does not match the source MIME type".
+    # A data URL's own known type wins over the declared one, and only PCM keeps a sample rate.
+    assert _input(row, [UserMessage(content=[part])], model="gpt-6.3-astra")[0]["content"] == [sent]
+
+
+def test_a_data_url_type_wins_over_the_format_name_on_other_rows():
+    part = {"type": "input_audio", "input_audio": {"data": "data:audio/mpeg;base64,AAAA", "format": "wav"}}
+
+    assert _input("openrouter", [UserMessage(content=[part])], model="google/gemini-3-flash")[0]["content"] == [
+        {"type": "input_audio", "input_audio": {"data": "AAAA", "format": "mp3"}},
     ]
 
 
