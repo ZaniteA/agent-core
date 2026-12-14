@@ -230,7 +230,8 @@ def _user_file_part(part: dict[str, Any], rules: ResponsesEndpointRules) -> dict
         return {"type": "input_file", **reference}
     if reference and not has_bytes:
         # A file given by URL or ID has no bytes to read as text, so it goes as it is: DashScope
-        # documents file URLs, and DeepSeek the IDs of uploaded files.
+        # documents file URLs, DeepSeek the IDs of uploaded files, and the default row (Azure OpenAI,
+        # a LiteLLM proxy) both, as OpenAI does. Other rows get it as it is too, as before.
         return dict(part) if part.get("type") == "input_file" else {"type": "input_file", **reference}
     mime_type = _data_url_type(file_data) if isinstance(file_data, str) else ""
     text = _pdf_text(file_data) if mime_type == "application/pdf" else ""

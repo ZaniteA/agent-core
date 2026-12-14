@@ -168,10 +168,12 @@ def test_user_files_go_natively_where_accepted_and_as_text_elsewhere(row, expect
     [
         pytest.param("dashscope", {"type": "input_file", "file_url": "https://example.com/q3.pdf"}, id="dashscope_url"),
         pytest.param("deepseek", {"type": "input_file", "file_id": "file-q3"}, id="deepseek_id"),
+        pytest.param("default", {"type": "input_file", "file_id": "file-q3"}, id="default_id"),
+        pytest.param("default", {"type": "input_file", "file_url": "https://example.com/q3.pdf"}, id="default_url"),
     ],
 )
 def test_user_files_given_by_url_or_id_go_unchanged(row, part):
-    # They have no bytes to read as text, and these rows document them.
+    # They have no bytes to read as text, and these rows document them (the default row as OpenAI does).
     assert _input(row, [UserMessage(content=[part])])[0]["content"] == [part]
 
 
