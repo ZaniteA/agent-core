@@ -253,6 +253,29 @@ def test_user_files_given_by_url_or_id_go_unchanged(row, part):
     assert _input(row, [UserMessage(content=[part])])[0]["content"] == [part]
 
 
+@pytest.mark.parametrize(
+    ("row", "reference"),
+    [
+        pytest.param("openai", {"file_id": "file-q3"}, id="openai_id"),
+        pytest.param("dashscope", {"file_url": "https://example.com/q3.pdf"}, id="dashscope_url"),
+        pytest.param("deepseek", {"file_id": "file-q3"}, id="deepseek_id"),
+    ],
+)
+def test_a_chat_file_part_given_by_url_or_id_becomes_an_input_file(row, reference):
+    # Responses mode used to drop a Chat "file" part; one with only a reference has no bytes to read.
+    part = {"type": "file", "file": reference}
+
+    assert _input(row, [UserMessage(content=[part])])[0]["content"] == [{"type": "input_file", **reference}]
+
+
+def test_a_glm_file_given_by_url_goes_without_its_name():
+    part = {"type": "input_file", "filename": "q3.pdf", "file_url": "https://example.com/q3.pdf"}
+
+    assert _input("zhipu", [UserMessage(content=[part])])[0]["content"] == [
+        {"type": "input_file", "file_url": "https://example.com/q3.pdf"},
+    ]
+
+
 def test_a_user_pdf_is_read_once_and_only_its_text_is_kept(monkeypatch):
     message_attachments._PDF_TEXTS.clear()
     reads = []
