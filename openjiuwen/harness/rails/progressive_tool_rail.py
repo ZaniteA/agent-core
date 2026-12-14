@@ -23,7 +23,6 @@ from openjiuwen.core.foundation.llm.utils.endpoint_profiles import normalize_mod
 from openjiuwen.core.foundation.llm.utils.responses_plan import resolve_request_plan
 from openjiuwen.core.foundation.tool import Tool, ToolCard, ToolExposure, ToolInfo, ToolSearchInfo
 from openjiuwen.core.foundation.tool.schema import LOADED_TOOLS_KEY
-from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
 from openjiuwen.core.single_agent.interrupt.exception import ToolInterruptException
 from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
@@ -173,10 +172,13 @@ class ProgressiveToolRail(DeepAgentRail):
         self._tool_search_index_revision: Optional[int] = None
         self._tool_search_registry: Any = None
         # Tools activate_tools registered for some sessions only: name -> (the card
-        # it registered, the ids of the sessions that activated it). Other sessions
-        # don't see them in their tool list, the directory or search results. A
-        # session lets go when its run ends; a tool no session holds is unregistered.
-        self._session_tools: dict[str, tuple[ToolCard, set[str]]] = {}
+        # it registered, the ids of the sessions that activated it, the tool). Other
+        # sessions don't see them in their tool list, the directory or search results.
+        # A session lets go when its run ends; a tool no session holds is unregistered.
+        self._session_tools: dict[str, tuple[ToolCard, set[str], Tool]] = {}
+        # Per session id, the names of the tools above it kept when its run paused.
+        # Its next run may activate a tool of its own in the place of one of them.
+        self._paused_run_tools: dict[str, set[str]] = {}
 
     def _resolve_catalog_language(self, agent: Any = None) -> str:
         """Resolve the language shared by catalog content and rendering."""
@@ -279,7 +281,7 @@ class ProgressiveToolRail(DeepAgentRail):
                         f"[ProgressiveToolRail] failed to remove tool '{tool_name}' "
                         f"from ability_manager: {exc}"
                     )
-            for tool_name, (tool_card, _session_ids) in list(self._session_tools.items()):
+            for tool_name, (tool_card, _session_ids, _tool) in list(self._session_tools.items()):
                 if agent.ability_manager.get(tool_name) is not tool_card:
                     continue
                 try:
@@ -293,6 +295,7 @@ class ProgressiveToolRail(DeepAgentRail):
 
         self._owned_tool_cards.clear()
         self._session_tools.clear()
+        self._paused_run_tools.clear()
         self._meta_tool_names.clear()
         self._cached_all_tool_infos = []
         self._tool_search_index = None
@@ -300,28 +303,26 @@ class ProgressiveToolRail(DeepAgentRail):
         self._tool_search_registry = None
 
     async def before_invoke(self, ctx: AgentCallbackContext) -> None:
-        """Cache the full registered tool inventory for discovery authorization.
-
-        A run that starts on a paused session with new input, not an ``InteractiveInput``, doesn't
-        resume the paused run: it starts a new turn, after which the paused run can't be resumed. So it
-        first releases the tools activate_tools registered for that paused run.
-        """
-        session = getattr(ctx, "session", None)
-        query = getattr(getattr(ctx, "inputs", None), "query", None)
-        if _is_paused(session) and not isinstance(query, InteractiveInput):
-            self._release_session_tools(session)
+        """Cache the full registered tool inventory for discovery authorization."""
         self._cached_all_tool_infos = await self._list_tool_infos(ctx.agent)
         self._ensure_initial_deferred_catalog(ctx)
 
     async def after_invoke(self, ctx: AgentCallbackContext) -> None:
         """Release the tools activate_tools registered for this session, now that its run has ended.
 
-        A run that paused for input keeps them for the run that resumes it. The pause is read from the
+        A run that paused for input keeps them for the session's next run: whatever that run's input,
+        the agent answers the paused call with it, so the paused task goes on. They are noted as the
+        paused run's, so a tool of the next run may take one's place. The pause is read from the
         session, where the agent keeps it for that resume: a DeepAgent's own context carries no reason
         for it, as its inner round records the pause in its own scope.
         """
         session = getattr(ctx, "session", None)
         if _is_paused(session):
+            session_id = _session_id_of(session)
+            if session_id is not None:
+                self._paused_run_tools[session_id] = {
+                    name for name, (_card, owners, _tool) in self._session_tools.items() if session_id in owners
+                }
             return
         self._release_session_tools(session)
 
@@ -903,6 +904,15 @@ class ProgressiveToolRail(DeepAgentRail):
         entry = self._session_tools.get(str(getattr(card, "name", "") or ""))
         return entry is not None and entry[0] is card
 
+    def _kept_by_paused_run(self, card: Any, session: Any) -> bool:
+        """Whether ``card`` is a tool activate_tools registered that only this session holds, kept by its paused run."""
+        session_id = _session_id_of(session)
+        return (
+            self._is_session_tool_card(card)
+            and self._session_tools[card.name][1] == {session_id}
+            and card.name in self._paused_run_tools.get(session_id, set())
+        )
+
     def _is_other_sessions_tool(self, card: Any, session: Any) -> bool:
         """Whether ``card`` was registered by activate_tools for other sessions, not this one."""
         if not self._is_session_tool_card(card):
@@ -922,13 +932,16 @@ class ProgressiveToolRail(DeepAgentRail):
 
         A tool new to the agent lives for the session's run: when the run ends, the
         session lets go of it and it is unregistered, so a later task may register its
-        own tool under that name. A run that paused for input keeps it for the run that
-        resumes it (with an ``InteractiveInput``). If the session starts a new turn
-        instead, it is released as that run starts; if the session never runs again, it
-        stays until the rail is removed. A ``Tool`` that several sessions
-        activated stays until the last of their runs ends. The session's activation of
-        such a new tool ends with its run; a registered hidden tool activated by name
-        stays activated for the rest of the session.
+        own tool under that name. A run that paused for input keeps it for the session's
+        next run, whatever its input: the agent answers the paused call with that input
+        (an ``InteractiveInput``, a dict or plain text) and the paused task goes on, and
+        a call that pauses again keeps the run paused. That next run may activate a
+        ``Tool`` of its own under the name of one the paused run kept, if no other
+        session holds that one: the new tool takes its place. If the session never runs
+        again, the paused run's tools stay until the rail is removed. A ``Tool`` that
+        several sessions activated stays until the last of their runs ends. The session's
+        activation of such a new tool ends with its run; a registered hidden tool
+        activated by name stays activated for the rest of the session.
 
         Args:
             session: The task's session (the one its rails see as ``ctx.session``).
@@ -940,8 +953,10 @@ class ProgressiveToolRail(DeepAgentRail):
         Raises:
             BaseError: Before anything changes, for an unknown name, a tool that is
                 already visible to every session, one of this rail's helper tools,
-                or a new tool whose name another tool already holds; and when a new
-                tool can't be registered, after undoing the batch's registrations.
+                or a new tool whose name another tool already holds (other than one
+                the session's paused run kept, which it replaces); and when a new
+                tool can't be registered, after undoing the batch's registrations and
+                replacements.
         """
         if session is None:
             raise build_error(StatusCode.AGENT_TOOL_NOT_FOUND, error_msg="activate_tools needs the task's session")
@@ -964,6 +979,7 @@ class ProgressiveToolRail(DeepAgentRail):
         for name, (card, _tool) in planned.items():
             if self._is_session_tool_card(card):
                 self._session_tools[name][1].add(session_id)
+        self._paused_run_tools.get(session_id, set()).difference_update(planned)
 
         fingerprints = {name: BM25ToolIndex.tool_fingerprint(card.tool_info()) for name, (card, _) in planned.items()}
         activated = list(planned)
@@ -976,12 +992,21 @@ class ProgressiveToolRail(DeepAgentRail):
         return activated
 
     def _register_session_tools(self, registry: Any, planned: dict[str, tuple[ToolCard, Tool | None]]) -> None:
-        """Register the planned tools new to the agent, hidden; all of them or, on a failure, none."""
+        """Register the planned tools new to the agent, hidden; all of them or, on a failure, none.
+
+        A planned tool whose name another card holds takes the place of a tool the session's paused run kept
+        (the only such case ``_activation_card`` lets through); on a failure that tool is put back.
+        """
         previous: dict[str, tuple[ToolExposure, bool | None]] = {}
+        replaced: dict[str, tuple[ToolCard, set[str], Tool]] = {}
         try:
             for name, (card, tool) in planned.items():
-                if tool is None or registry.get(name) is not None:
+                registered = registry.get(name) if tool is not None else None
+                if tool is None or registered is card:
                     continue
+                if registered is not None:
+                    replaced[name] = self._session_tools.pop(name)
+                    registry.remove_ability(name)
                 previous[name] = (card.exposure, card.get_exposure_declared())
                 card.exposure = ToolExposure.DEFERRED
                 card.set_exposure_declared(True)
@@ -992,7 +1017,7 @@ class ProgressiveToolRail(DeepAgentRail):
                         card=name,
                         reason="activate_tools could not register the tool",
                     )
-                self._session_tools[name] = (card, set())
+                self._session_tools[name] = (card, set(), tool)
         except Exception:
             for name, (exposure, declared) in previous.items():
                 card = planned[name][0]
@@ -1000,13 +1025,17 @@ class ProgressiveToolRail(DeepAgentRail):
                     self._unregister_session_tool(name)
                 card.exposure = exposure
                 card.set_exposure_declared(declared)
+            for name, entry in replaced.items():
+                registry.add_ability(entry[0], entry[2])
+                self._session_tools[name] = entry
             raise
 
     def _release_session_tools(self, session: Any) -> None:
         """Let this session go of the tools activate_tools registered; unregister those no session holds."""
         session_id = _session_id_of(session)
+        self._paused_run_tools.pop(session_id, None)
         released: set[str] = set()
-        for name, (_card, owners) in list(self._session_tools.items()):
+        for name, (_card, owners, _tool) in list(self._session_tools.items()):
             if session_id is None or session_id not in owners:
                 continue
             owners.discard(session_id)
@@ -1019,7 +1048,7 @@ class ProgressiveToolRail(DeepAgentRail):
 
     def _unregister_session_tool(self, name: str) -> None:
         """Forget the tool activate_tools registered as ``name``; unregister it while it still holds the name."""
-        card, _owners = self._session_tools.pop(name)
+        card, _owners, _tool = self._session_tools.pop(name)
         registry = self._tool_search_registry
         if registry is None or registry.get(name) is not card:
             return
@@ -1057,6 +1086,8 @@ class ProgressiveToolRail(DeepAgentRail):
             return tool.card
         if not isinstance(registered, ToolCard):
             reason = "it is not a tool"
+        elif tool is not None and registered is not tool.card and self._kept_by_paused_run(registered, session):
+            return tool.card
         elif tool is not None and registered is not tool.card:
             reason = "another tool with this name is registered"
         elif getattr(registered, "exposure", ToolExposure.DIRECT) != ToolExposure.DEFERRED:

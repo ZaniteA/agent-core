@@ -22,6 +22,7 @@ from openjiuwen.core.foundation.llm import ModelClientConfig
 from openjiuwen.core.foundation.llm.schema.message import ToolMessage
 from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
 from openjiuwen.core.foundation.tool import Tool, ToolCard, ToolExposure, ToolInfo, ToolSearchInfo
+from openjiuwen.core.session import InteractiveInput
 from openjiuwen.core.single_agent.interrupt.exception import ToolInterruptException
 from openjiuwen.core.single_agent.interrupt.response import InterruptRequest
 from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY
@@ -943,24 +944,39 @@ async def test_a_new_tool_lives_until_the_last_run_holding_it_ends(holders, ende
     assert rail._get_activated_tools(sessions["a"]) == a_activated
 
 
+def _resume_input(call_id, answer):
+    resume = InteractiveInput()
+    resume.update(call_id, answer)
+    return resume
+
+
+async def _pause(rail, session):
+    """End the session's run paused for input: the session keeps the paused state its next run picks up."""
+    session.update_state({INTERRUPTION_KEY: "paused"})
+    await rail.after_invoke(SimpleNamespace(session=session))
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("paused", "registered"), [
-    pytest.param(True, False, id="new_turn_on_a_paused_session"),
-    pytest.param(False, True, id="session_not_paused_guard"),
+@pytest.mark.parametrize("query", [
+    pytest.param("NASDAQ", id="plain_text"),
+    pytest.param({"call_2": "yes"}, id="dict_keyed_by_call_id"),
+    pytest.param(_resume_input("call_2", "yes"), id="interactive_input_guard"),
 ])
-async def test_new_input_on_a_paused_session_releases_the_paused_runs_tools(paused, registered):
-    """The release keys on the pause: tools a session holds for another reason, such as another run, stay."""
+async def test_a_paused_run_keeps_its_new_tool_whatever_input_the_next_run_brings(query):
+    """The agent answers the paused call with the next run's input, whatever its shape, so the paused task goes on."""
     rail, agent_instance, manager = _rail_and_agent()
     rail.seed_cached_tools(all_tool_infos=[_CRON_INFO])
     session = _FakeSession(session_id="a")
     rail.activate_tools(session, [_PriceTool()])
-    session.update_state({INTERRUPTION_KEY: "paused" if paused else None})
+    await _pause(rail, session)
+    inputs = SimpleNamespace(query=query)
 
-    await rail.before_invoke(
-        SimpleNamespace(agent=agent_instance, session=session, inputs=SimpleNamespace(query="Price of BETA?"))
-    )
+    await rail.before_invoke(SimpleNamespace(agent=agent_instance, session=session, inputs=inputs))
 
-    assert ("get_price" in manager.registered) is registered
+    call = _direct_call_ctx(agent_instance, session, "get_price")
+    await rail.before_tool_call(call)
+    assert "get_price" in manager.registered
+    assert call.extra.get("_skip_tool") is None
 
 
 def test_activate_tools_refuses_a_new_tool_whose_name_is_taken():

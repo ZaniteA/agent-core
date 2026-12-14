@@ -270,7 +270,7 @@ async def test_a_paused_task_keeps_its_new_tool_for_the_run_that_resumes_it(fake
 @pytest.mark.asyncio
 @pytest.mark.parametrize("streamed", [False, True], ids=["invoke", "stream"])
 async def test_a_new_task_after_a_pause_adds_and_uses_its_own_tool(fake_model_server, runner, streamed):
-    """New input on a paused session starts a new turn, so the paused task's new tool is released first."""
+    """New input on a paused session answers the paused call; the new task's tool takes the paused run's name."""
     mode = "stream" if streamed else "invoke"
     price_tools = [_PriceTool(f"get_price_left_{mode}"), _PriceTool(f"get_price_next_{mode}")]
     activated: list[list[str]] = []
