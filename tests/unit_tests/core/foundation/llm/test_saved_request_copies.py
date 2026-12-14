@@ -46,7 +46,7 @@ from openjiuwen.core.foundation.llm.schema.config import (
     IntelliRouterDeploymentConfig,
     ReasoningConfig,
 )
-from openjiuwen.core.foundation.tool import ToolInfo
+from openjiuwen.core.foundation.tool import ToolInfo, ToolSearchInfo
 from tests.unit_tests.fixtures.fake_llm_servers import fake_model_server  # noqa: F401  (pytest fixture)
 
 _SAVED_DIR = Path(__file__).parent / "saved_requests"
@@ -84,6 +84,23 @@ _PLAIN_DICT_ROUND_TRIP = [
         "metadata": {"responses_items": {"version": 1, "items": []}},
     },
     {"role": "tool", "content": "Sunny, 21 C.", "tool_call_id": "call_1"},
+]
+# DeepSeek's client-run tool search on deepseek-flash: the model searched once and loaded get_weather,
+# which the caller (ProgressiveToolRail in direct mode) also lists among the tools.
+_TOOL_SEARCH_TOOL = ToolSearchInfo(
+    name="tool_search",
+    description="Find tools by what they do.",
+    parameters={"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
+)
+_TOOL_SEARCH_ROUND_TRIP = [
+    UserMessage(content="What is the weather in Paris?"),
+    AssistantMessage(
+        content="",
+        tool_calls=[ToolCall(id="call_1", type="function", name="tool_search", arguments='{"query": "weather"}')],
+    ),
+    ToolMessage(
+        content="1 tool matched.", tool_call_id="call_1", metadata={"loaded_tools": [_WEATHER_TOOL.model_dump()]}
+    ),
 ]
 _IMAGE_QUESTION = [
     UserMessage(
@@ -257,6 +274,13 @@ _API_KEY_RESPONSES_SETUPS = [
         "api_key_responses_extra_body",
         request={"seed": 7},
         call={"extra_body": {"top_k": 20, "provider_option": {"region": "eu"}}},
+    ),
+    _Setup(
+        "api_key_responses_deepseek_tool_search",
+        messages=_TOOL_SEARCH_ROUND_TRIP,
+        client={"client_provider": "DeepSeek", "api_base": "https://api.deepseek.com"},
+        request={"model": "deepseek-flash"},
+        call={"tools": [_TOOL_SEARCH_TOOL, _WEATHER_TOOL]},
     ),
     _Setup(
         "api_key_responses_no_auth_local_server",
