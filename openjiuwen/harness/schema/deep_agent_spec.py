@@ -215,6 +215,7 @@ class ProgressiveToolSpec(BaseModel):
 
     enabled: bool = True
     search_limit: int = 5
+    discovered_exposure: Literal["relay", "direct", "auto"] = "relay"
 
 
 class SysOperationSpec(BaseModel):
@@ -796,6 +797,7 @@ class DeepAgentSpec(BaseModel):
         return {
             "progressive_tool_enabled": pt.enabled,
             "tool_search_limit": pt.search_limit,
+            "progressive_tool_discovered_exposure": pt.discovered_exposure,
         }
 
 

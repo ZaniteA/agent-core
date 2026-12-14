@@ -344,6 +344,11 @@ class DeepAgentConfig:
     system_prompt_sections: tuple[PromptSection, ...] | None = None
     tool_call_timeouts: ToolCallTimeouts | dict = field(default_factory=ToolCallTimeouts)
     subagent_timeouts: dict[str, SubagentTimeouts] = field(default_factory=dict)
+    # How tools found by tool_search reach the model: "relay" (only through tool_call),
+    # "direct" (added to the tool list, called by their own name) or "auto" (direct where
+    # the model announces new tools in place or loads found tools in place, as on DeepSeek's
+    # deepseek-flash; relay elsewhere; decided once per session).
+    progressive_tool_discovered_exposure: Literal["relay", "direct", "auto"] = "relay"
 
     def __post_init__(self) -> None:
         self.tool_call_timeouts = ToolCallTimeouts.model_validate(self.tool_call_timeouts)
@@ -353,6 +358,8 @@ class DeepAgentConfig:
         }
         if self.tool_registration_mode not in ("legacy", "event"):
             raise ValueError("tool_registration_mode must be legacy or event")
+        if self.progressive_tool_discovered_exposure not in ("relay", "direct", "auto"):
+            raise ValueError("progressive_tool_discovered_exposure must be relay, direct or auto")
         if self.subagent_registration_mode not in ("legacy", "event"):
             raise ValueError("subagent_registration_mode must be legacy or event")
         if self.on_max_iterations not in ("error", "final_answer", "return_observations"):
