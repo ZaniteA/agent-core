@@ -32,7 +32,7 @@ from openjiuwen.core.foundation.llm.utils.responses_utils import build_request_b
 from openjiuwen.core.foundation.tool import make_tool_attachment, tool_output_with_attachments
 from openjiuwen.core.foundation.tool.pdf_text import extract_pdf_text
 from tests.unit_tests.fixtures.fake_llm_servers import fake_model_server  # noqa: F401  (a fixture)
-from tests.unit_tests.fixtures.tiny_pdf import tiny_pdf
+from tests.unit_tests.fixtures.tiny_pdf import damaged_pdf, tiny_pdf
 
 _PDF = tiny_pdf("The code is K7-QX2")
 _PDF_URL = "data:application/pdf;base64," + base64.b64encode(_PDF).decode()
@@ -159,6 +159,18 @@ def test_a_user_pdf_is_read_once_and_only_its_text_is_kept(monkeypatch):
         assert content == [{"type": "input_text", "text": _PDF_TEXT}]
     assert reads == [_PDF], "read once: every request resends the history"
     assert message_attachments._PDF_TEXTS.values() == ["## Page 1\nThe code is K7-QX2"], "no copy of the PDF"
+
+
+def test_a_damaged_user_pdf_becomes_a_note_on_every_request():
+    message_attachments._PDF_TEXTS.clear()
+    data_url = "data:application/pdf;base64," + base64.b64encode(damaged_pdf("The code is K7")).decode()
+    damaged = {"type": "file", "file": {"filename": "q3.pdf", "file_data": data_url}}
+    note = "[File q3.pdf (application/pdf) not attached: this model can't take files here, and it has no text to show.]"
+
+    for _ in range(2):  # the history resends it with every request
+        assert _input("default", [UserMessage(content=[damaged])])[0]["content"] == [
+            {"type": "input_text", "text": note},
+        ]
 
 
 @pytest.mark.asyncio

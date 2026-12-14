@@ -8,7 +8,8 @@ import io
 from typing import Any, Callable
 
 import pdfplumber
-from pdfplumber.utils.exceptions import PdfminerException
+
+from openjiuwen.core.common.logging import tool_logger as logger
 
 # The text budget of a PDF shown as text instead of the file (ReadFileTool's limit per read).
 PDF_TEXT_MAX_TOKENS = 25_000
@@ -57,7 +58,8 @@ def extract_pdf_text(content: bytes, *, max_tokens: int = PDF_TEXT_MAX_TOKENS) -
     try:
         with pdfplumber.open(io.BytesIO(content)) as pdf:
             text = pdf_pages_text(pdf, 1, len(pdf.pages), max_tokens=max_tokens)
-    except (PdfminerException, ValueError, OSError):
+    except Exception as exc:  # pdfplumber and pdfminer raise many types for a damaged PDF
+        logger.debug("PDF text is not readable: %s", exc)
         return ""
     # A scanned PDF has page headings and nothing else.
     has_text = any(line and not line.startswith("## Page ") for line in text.splitlines())
