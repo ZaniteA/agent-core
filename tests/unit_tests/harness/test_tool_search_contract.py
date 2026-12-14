@@ -979,6 +979,73 @@ async def test_a_paused_run_keeps_its_new_tool_whatever_input_the_next_run_bring
     assert call.extra.get("_skip_tool") is None
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("paused", "other_holds_it", "replaced"), [
+    pytest.param(True, False, True, id="kept_by_the_paused_run"),
+    pytest.param(True, True, False, id="another_session_holds_it_guard"),
+    pytest.param(False, False, False, id="held_by_a_running_run_guard"),
+])
+async def test_the_run_after_a_pause_may_add_its_own_tool_under_a_kept_name(paused, other_holds_it, replaced):
+    """A new task's tool takes the name of a tool only the session's paused run kept; any other holder keeps it."""
+    rail, _agent_instance, manager = _rail_and_agent()
+    rail.seed_cached_tools(all_tool_infos=[_CRON_INFO])
+    session_a, session_b = _FakeSession(session_id="a"), _FakeSession(session_id="b")
+    kept, own = _PriceTool(), _PriceTool("Price of a stock code, for the new task.")
+    rail.activate_tools(session_a, [kept])
+    if other_holds_it:
+        rail.activate_tools(session_b, [kept])
+    if paused:
+        await _pause(rail, session_a)
+
+    if replaced:
+        assert rail.activate_tools(session_a, [own]) == ["get_price"]
+    else:
+        with pytest.raises(BaseError, match="another tool with this name is registered"):
+            rail.activate_tools(session_a, [own])
+
+    assert manager.registered["get_price"][0] is (own if replaced else kept).card
+
+
+@pytest.mark.asyncio
+async def test_a_failed_batch_puts_back_the_paused_runs_tool_it_replaced():
+    rail, agent_instance, manager = _rail_and_agent()
+    rail.seed_cached_tools(all_tool_infos=[_CRON_INFO])
+    session = _FakeSession(session_id="a")
+    kept, own = _PriceTool(), _PriceTool("Price of a stock code, for the new task.")
+    news_tool = _PriceTool("Latest news on a stock code.", name="get_news")
+    rail.activate_tools(session, [kept])
+    await _pause(rail, session)
+    add_ability = manager.add_ability
+    manager.add_ability = lambda card, tool: (
+        add_ability(card, tool) if card.name == "get_price" else SimpleNamespace(added=False)
+    )
+
+    with pytest.raises(BaseError, match="could not register"):
+        rail.activate_tools(session, [own, news_tool])
+
+    call = _direct_call_ctx(agent_instance, session, "get_price")
+    await rail.before_tool_call(call)
+    assert manager.registered["get_price"] == (kept.card, kept)
+    assert call.extra.get("_skip_tool") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("searcher", "found"), [
+    pytest.param("a", ["get_price"], id="session_that_holds_it"),
+    pytest.param("b", [], id="another_session_guard"),
+])
+async def test_a_session_finds_the_new_tools_it_holds(searcher, found):
+    """A session's searches score the tools activate_tools gave it; other sessions' searches never see them."""
+    rail, _agent_instance, manager = _rail_and_agent()
+    rail.seed_cached_tools(all_tool_infos=[_CRON_INFO])
+    sessions = {session_id: _FakeSession(session_id=session_id) for session_id in ("a", "b")}
+    rail.activate_tools(sessions["a"], [_PriceTool()])
+
+    output = await manager.registered["tool_search"][1].invoke({"query": "price"}, session=sessions[searcher])
+
+    assert [result["name"] for result in output.data["results"]] == found
+
+
 def test_activate_tools_refuses_a_new_tool_whose_name_is_taken():
     rail, _agent_instance, manager = _rail_and_agent()
     rail.seed_cached_tools(all_tool_infos=[ToolInfo(name="get_price", description="Another price tool")])

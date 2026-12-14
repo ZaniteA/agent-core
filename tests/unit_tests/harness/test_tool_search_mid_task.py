@@ -25,6 +25,7 @@ from openjiuwen.core.session import InteractiveInput
 from openjiuwen.core.single_agent.interrupt.exception import ToolInterruptException
 from openjiuwen.core.single_agent.interrupt.response import InterruptRequest
 from openjiuwen.harness import create_deep_agent
+from openjiuwen.harness.rails import AskUserRail, ConfirmInterruptRail
 from openjiuwen.harness.rails.progressive_tool_rail import ProgressiveToolRail
 from tests.unit_tests.fixtures.fake_llm_servers import (  # noqa: F401  (fake_model_server is a fixture)
     FakeToolCall,
@@ -306,6 +307,129 @@ async def test_a_new_task_after_a_pause_adds_and_uses_its_own_tool(fake_model_se
     assert activated == [["get_price"], ["get_price"]]
     assert [tool.codes for tool in price_tools] == [[], ["BETA-7731"]]
     assert agent.ability_manager.get("get_price") is None
+
+
+
+class _OrderTool(Tool):
+    def __init__(self, card_id: str):
+        super().__init__(ToolCard(
+            id=card_id, name="send_order", description="Send a buy order.",
+            input_params={"type": "object", "properties": {}}, exposure=ToolExposure.DIRECT,
+        ))
+        self.calls = 0
+
+    async def invoke(self, inputs, **kwargs):
+        self.calls += 1
+        return "Order sent."
+
+    async def stream(self, inputs, **kwargs):
+        yield await self.invoke(inputs, **kwargs)
+
+
+def _agent_adding_its_price_tool(agent_id: str, other_tools: list[Tool], **config: Any):
+    """An agent whose lookup_code adds a new get_price to the running task."""
+    price_tool = _PriceTool(f"get_price_{agent_id}")
+    agent = None
+
+    def add_price_tool(session):
+        (rail,) = agent.find_rails_by_type((ProgressiveToolRail,))
+        rail.activate_tools(session, [price_tool])
+
+    agent = _agent(agent_id, [_LookupTool(f"lookup_code_{agent_id}", add_price_tool), *other_tools], **config)
+    return agent, price_tool
+
+
+async def _run(agent, query, conversation_id: str, streamed: bool = False):
+    inputs = {"query": query, "conversation_id": conversation_id}
+    if not streamed:
+        return await agent.invoke(inputs)
+    return [chunk async for chunk in agent.stream(inputs)]
+
+
+def _finish_with_price(server):
+    server.add_reply(tool_calls=[FakeToolCall(name="get_price", arguments={"code": "ACME-7731"}, call_id="call_3")])
+    server.add_reply(text="ACME-7731 trades at 12.5.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streamed", [False, True], ids=["invoke", "stream"])
+async def test_ask_user_answered_in_plain_text_keeps_the_tasks_new_tool(fake_model_server, runner, streamed):
+    """ask_user takes plain text as its answer, so the paused task goes on with the tool it added."""
+    mode = "stream" if streamed else "invoke"
+    agent, price_tool = _agent_adding_its_price_tool(f"asked_{mode}", [], rails=[AskUserRail()])
+    question = {"question": "Which exchange?", "header": "Exchange", "options": [], "multiSelect": False}
+    fake_model_server.add_reply(tool_calls=[FakeToolCall(name="lookup_code", arguments={"company": "ACME"})])
+    fake_model_server.add_reply(
+        tool_calls=[FakeToolCall(name="ask_user", arguments={"questions": [question]}, call_id="call_2")]
+    )
+    await _run(agent, "Price of ACME?", f"asked_{mode}", streamed)
+    _finish_with_price(fake_model_server)
+
+    await _run(agent, "NASDAQ", f"asked_{mode}", streamed)
+
+    assert price_tool.codes == ["ACME-7731"]
+    assert agent.ability_manager.get("get_price") is None
+
+
+@pytest.mark.asyncio
+async def test_a_pause_answered_with_a_dict_by_call_id_keeps_the_tasks_new_tool(fake_model_server, runner):
+    """A dict keyed by the paused call's id answers that call, so the task goes on with the tool it added."""
+    confirm_tool = _ConfirmTool("confirm_dict")
+    agent, price_tool = _agent_adding_its_price_tool("dict_answer", [confirm_tool])
+    fake_model_server.add_reply(tool_calls=[FakeToolCall(name="lookup_code", arguments={"company": "ACME"})])
+    fake_model_server.add_reply(tool_calls=[FakeToolCall(name="confirm", arguments={}, call_id="call_2")])
+    await _run(agent, "Price of ACME?", "dict_answer")
+    _finish_with_price(fake_model_server)
+
+    await _run(agent, {"call_2": "yes"}, "dict_answer")
+
+    assert (confirm_tool.calls, price_tool.codes) == (2, ["ACME-7731"])
+    assert agent.ability_manager.get("get_price") is None
+
+
+@pytest.mark.asyncio
+async def test_plain_text_on_a_confirm_card_keeps_the_tasks_new_tool_for_the_approval(fake_model_server, runner):
+    """Plain text on a confirm card asks again; the approval after it still finds the task's new tool."""
+    order_tool = _OrderTool("send_order_card")
+    agent, price_tool = _agent_adding_its_price_tool(
+        "confirm_card", [order_tool], rails=[ConfirmInterruptRail(tool_names=["send_order"])],
+    )
+    fake_model_server.add_reply(tool_calls=[FakeToolCall(name="lookup_code", arguments={"company": "ACME"})])
+    fake_model_server.add_reply(tool_calls=[FakeToolCall(name="send_order", arguments={}, call_id="call_2")])
+    await _run(agent, "Buy ACME", "confirm_card")
+    asked_again = await _run(agent, "Is the market open?", "confirm_card")
+    _finish_with_price(fake_model_server)
+    approval = InteractiveInput()
+    approval.update("call_2", {"approved": True})
+
+    await _run(agent, approval, "confirm_card")
+
+    assert asked_again["result_type"] == "interrupt"
+    assert (order_tool.calls, price_tool.codes) == (1, ["ACME-7731"])
+    assert agent.ability_manager.get("get_price") is None
+
+
+@pytest.mark.asyncio
+async def test_a_tool_the_task_added_found_again_loads_once_through_deepseeks_tool_search(fake_model_server, runner):
+    """On DeepSeek a task that searches for the tool it added finds it, and the tool reaches the model once."""
+    agent, price_tool = _agent_adding_its_price_tool(
+        "deepseek_found_again", [], client=_DEEPSEEK, model_name="deepseek-flash",
+        progressive_tool_discovered_exposure="auto",
+    )
+    fake_model_server.add_reply(tool_calls=[FakeToolCall(name="lookup_code", arguments={"company": "ACME"})])
+    fake_model_server.add_reply(
+        tool_calls=[FakeToolCall(name="", arguments={"query": "stock price"}, call_id="call_2", tool_search=True)]
+    )
+    _finish_with_price(fake_model_server)
+
+    await _run(agent, "Price of ACME?", "deepseek_found_again")
+
+    after_search = [request.body for request in fake_model_server.requests[2:]]
+    for body in after_search:
+        loaded = [tool["name"] for item in body["input"] if item.get("type") == "tool_search_output"
+                  for tool in item["tools"]]
+        assert (loaded, "get_price" in _tool_names(body)) == (["get_price"], False)
+    assert price_tool.codes == ["ACME-7731"]
 
 
 @pytest.mark.asyncio
