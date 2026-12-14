@@ -229,6 +229,22 @@ def test_unusable_attachments_are_refused(data, reason):
 
 
 @pytest.mark.parametrize(
+    ("brand", "mime_type"),
+    [
+        (b"mp42", "video/mp4"),
+        (b"iso5", "video/mp4"),
+        (b"dash", "video/mp4"),
+        (b"3gp5", "video/3gpp"),
+    ],
+)
+def test_mp4_and_3gp_video_is_recognised_by_its_brand(brand, mime_type):
+    # Fragmented MP4 (iso4 to iso6, dash) and 3GP are video too; M4A and HEIC aren't (above).
+    video = make_tool_attachment(b"\x00\x00\x00\x18ftyp" + brand + bytes(20), source_path="clip")
+
+    assert (video["type"], video["mime_type"]) == ("video", mime_type)
+
+
+@pytest.mark.parametrize(
     ("data", "mime_type"),
     [
         pytest.param("data:audio/wav;base64,!!!!", None, id="data_url"),
