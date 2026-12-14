@@ -349,16 +349,38 @@ def test_a_user_pdf_over_the_row_limit_goes_as_its_text(row):
     ]
 
 
+_AUDIO_URL = f"data:audio/wav;base64,{_WAV}"
+_USER_AUDIO_URL = {"type": "input_audio", "input_audio": {"audio_url": _AUDIO_URL, "format": "wav"}}
+
+
 def test_user_audio_and_video_over_the_row_limit_get_a_note():
     limits = AttachmentLimits(max_media_data_url_chars=len(_VIDEO_URL) - 1)
-    content = _input("dashscope", [UserMessage(content=[_USER_AUDIO, _USER_VIDEO])], "qwen3.8-omni-flash", limits)
+    parts = [_USER_AUDIO, _USER_AUDIO_URL, _USER_VIDEO]
+    content = _input("dashscope", [UserMessage(content=parts)], "qwen3.8-omni-flash", limits)
+    audio_note = "[Audio attachment (audio/wav) not attached: it's over this model's size limit for audio.]"
 
     assert content[0]["content"] == [
-        {"type": "input_text", "text": "[Audio attachment (audio/wav) not attached: "
-                                       "it's over this model's size limit for audio.]"},
+        {"type": "input_text", "text": audio_note},
+        {"type": "input_text", "text": audio_note},
         {"type": "input_text", "text": "[Video attachment (video/mp4) not attached: "
                                        "it's over this model's size limit for video.]"},
     ]
+
+
+@pytest.mark.parametrize(
+    ("part", "size", "sent"),
+    [
+        pytest.param(_USER_AUDIO, len(_AUDIO_URL), {"type": "input_audio", "format": "wav", "data": _AUDIO_URL},
+                     id="audio"),
+        pytest.param(_USER_AUDIO_URL, len(_AUDIO_URL),
+                     {"type": "input_audio", "format": "wav", "audio_url": _AUDIO_URL}, id="audio_url"),
+        pytest.param(_USER_VIDEO, len(_VIDEO_URL), {"type": "input_video", "video_url": _VIDEO_URL}, id="video"),
+    ],
+)
+def test_user_audio_and_video_at_the_row_limit_go_natively(part, size, sent):
+    limits = AttachmentLimits(max_media_data_url_chars=size)
+
+    assert _input("dashscope", [UserMessage(content=[part])], "qwen3.8-omni-flash", limits)[0]["content"] == [sent]
 
 
 def test_a_user_pdf_is_read_off_the_loop_where_a_size_limit_may_need_its_text():
