@@ -337,6 +337,16 @@ def test_an_untyped_user_pdf_goes_as_its_text_where_files_arent_taken(untyped):
     assert _input("default", [UserMessage(content=[part])])[0]["content"] == [{"type": "input_text", "text": _PDF_TEXT}]
 
 
+def test_a_file_data_url_with_a_real_type_isnt_typed_by_its_bytes():
+    # Only an untyped file is typed by its first bytes: this one says it's text, so it isn't opened as a PDF.
+    text_url = "data:text/plain;base64," + base64.b64encode(cut_pdf("The code is K7")).decode()
+    part = {"type": "file", "file": {"filename": "notes.txt", "file_data": text_url}}
+
+    assert _input("openai", [UserMessage(content=[part])])[0]["content"] == [
+        {"type": "input_file", "filename": "notes.txt", "file_data": text_url},
+    ]
+
+
 def test_a_file_data_url_is_sent_with_the_type_it_gives():
     part = {"type": "file", "file": {"filename": "q3.pdf", "file_data": _OCTET + _BARE_PDF}}
 
@@ -682,6 +692,18 @@ def test_gpt_astra_gets_audio_typed_as_openai_names_it(row, part, sent):
     # audio must not specify a sample rate", "The declared audio format does not match the source MIME type".
     # A data URL's own known type wins over the declared one, and only PCM keeps a sample rate.
     assert _input(row, [UserMessage(content=[part])], model="gpt-6.3-astra")[0]["content"] == [sent]
+
+
+@_ASTRA_ROWS
+def test_a_format_object_names_the_format_by_its_media_type(row):
+    # OpenAI's objects for MP3 and M4A are audio/mpeg and audio/mp4, whose subtypes aren't the format names.
+    mp3_by_id = {"type": "input_audio", "file_id": "file-a1", "format": {"type": "audio/mpeg"}}
+    m4a = {"type": "input_audio", "input_audio": {"data": "AAAA", "format": {"type": "audio/mp4"}}}
+
+    assert _input(row, [UserMessage(content=[mp3_by_id, m4a])], model="gpt-6.3-astra")[0]["content"] == [
+        mp3_by_id,
+        {"type": "input_audio", "audio_url": "data:audio/mp4;base64,AAAA", "format": {"type": "audio/mp4"}},
+    ]
 
 
 def test_a_data_url_type_wins_over_the_format_name_on_other_rows():
