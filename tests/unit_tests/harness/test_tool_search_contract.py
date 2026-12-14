@@ -106,7 +106,9 @@ class _CapturingAbilityManager:
         ]
 
     def remove_ability(self, name):
-        self.registered.pop(name, None)
+        item = self.registered.pop(name, None)
+        if item is not None and item[0] in self.cards:
+            self.cards.remove(item[0])
 
     def list(self):
         return list(self.cards)
@@ -1087,11 +1089,51 @@ async def test_a_held_tool_removed_from_the_agent_is_not_found():
     price_tool = _PriceTool()
     rail.activate_tools(session, [price_tool])
     manager.remove_ability("get_price")
-    manager.cards.remove(price_tool.card)
 
     output = await manager.registered["tool_search"][1].invoke({"query": "price"}, session=session)
 
     assert output.data["results"] == []
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("caller", "message"), [
+    pytest.param("a", "Tool 'get_price' is no longer available. Search again with tool_search for a tool that does "
+                 "this.", id="the_session_that_released_it"),
+    pytest.param("c", "Unknown tool 'get_price'.", id="a_session_that_never_held_it_guard"),
+])
+async def test_a_call_to_a_tool_released_here_and_held_by_another_session(caller, message):
+    """Session a's run let go of its get_price; session b now holds its own. Only a hears that it's gone."""
+    rail, agent, _manager = _rail_and_agent()
+    rail.seed_cached_tools(all_tool_infos=[_CRON_INFO])
+    sessions = {session_id: _FakeSession(session_id=session_id) for session_id in ("a", "b", "c")}
+    rail.activate_tools(sessions["a"], [_PriceTool()])
+    await rail.after_invoke(SimpleNamespace(session=sessions["a"]))
+    rail.activate_tools(sessions["b"], [_PriceTool("Price of a stock code, for task b.")])
+
+    call = _direct_call_ctx(agent, sessions[caller], "get_price")
+    await rail.before_tool_call(call)
+
+    assert call.inputs.tool_msg.content == message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held_again_by", ["activation", "search"])
+async def test_a_released_name_the_session_holds_again_leaves_its_released_list(held_again_by):
+    """The list keeps only names the session doesn't hold; another released name stays."""
+    rail, _agent_instance, manager = _rail_and_agent()
+    rail.seed_cached_tools(all_tool_infos=[_CRON_INFO])
+    session = _FakeSession(session_id="a")
+    rail.activate_tools(session, [_PriceTool(), _PriceTool("Latest news on a stock code.", name="get_news")])
+    await rail.after_invoke(SimpleNamespace(session=session))
+    assert rail._get_released_tools(session) == ["get_news", "get_price"]
+
+    if held_again_by == "activation":
+        rail.activate_tools(session, [_PriceTool()])
+    else:
+        rail.seed_cached_tools(all_tool_infos=[_CRON_INFO, ToolInfo(name="get_price", description="Stock price")])
+        found = await manager.registered["tool_search"][1].invoke({"query": "stock price"}, session=session)
+        assert [result["name"] for result in found.data["results"]] == ["get_price"]
+
+    assert rail._get_released_tools(session) == ["get_news"]
 
 def test_activate_tools_refuses_a_new_tool_whose_name_is_taken():
     rail, _agent_instance, manager = _rail_and_agent()
