@@ -499,26 +499,46 @@ class ProgressiveToolRail(DeepAgentRail):
             if exposure != ToolExposure.DEFERRED:
                 continue
 
-            try:
-                tool_info = card.tool_info()
-                extra_search_text, display_description = (
-                    self._resolve_progressive_discovery(card, language=language)
-                )
-                documents.append(
-                    _DeferredToolDocument(
-                        tool_info=tool_info,
-                        extra_search_text=extra_search_text,
-                        display_description=display_description
-                        or str(getattr(tool_info, "description", "") or ""),
-                    )
-                )
-            except Exception as exc:
-                logger.warning(
-                    "[ProgressiveToolRail] failed to convert deferred card '%s' "
-                    "to ToolInfo: %s",
-                    getattr(card, "name", ""),
-                    exc,
-                )
+            document = self._deferred_tool_document(card, language)
+            if document is not None:
+                documents.append(document)
+        return documents
+
+    def _deferred_tool_document(self, card: ToolCard, language: str) -> _DeferredToolDocument | None:
+        """The search document of one deferred card, or None when its schema can't be read."""
+        try:
+            tool_info = card.tool_info()
+            extra_search_text, display_description = (
+                self._resolve_progressive_discovery(card, language=language)
+            )
+            return _DeferredToolDocument(
+                tool_info=tool_info,
+                extra_search_text=extra_search_text,
+                display_description=display_description
+                or str(getattr(tool_info, "description", "") or ""),
+            )
+        except Exception as exc:
+            logger.warning(
+                "[ProgressiveToolRail] failed to convert deferred card '%s' "
+                "to ToolInfo: %s",
+                getattr(card, "name", ""),
+                exc,
+            )
+            return None
+
+    def _held_tool_documents(self, session: Any) -> list[_DeferredToolDocument]:
+        """Search documents of the tools activate_tools registered that this session holds and are still registered."""
+        session_id = _session_id_of(session)
+        registry = self._tool_search_registry
+        if session_id is None or registry is None:
+            return []
+        language = self._resolve_catalog_language()
+        documents = []
+        for name, (card, owners, _tool) in self._session_tools.items():
+            if session_id in owners and registry.get(name) is card:
+                document = self._deferred_tool_document(card, language)
+                if document is not None:
+                    documents.append(document)
         return documents
 
     def _list_registered_deferred_tool_infos(self, agent: Any) -> List[ToolInfo]:
@@ -622,8 +642,8 @@ class ProgressiveToolRail(DeepAgentRail):
             if str(getattr(tool, "name", "") or "") not in self._meta_tool_names
         ]
 
-    def _ensure_tool_search_index(self, agent: Any = None) -> None:
-        """Reuse the index only while its complete deferred catalog is unchanged."""
+    def _ensure_tool_search_index(self, agent: Any = None) -> list[_DeferredToolDocument]:
+        """Reuse the index only while its complete deferred catalog is unchanged; return that catalog."""
         ability_manager = (
             getattr(agent, "ability_manager", None) or self._tool_search_registry
         )
@@ -644,9 +664,10 @@ class ProgressiveToolRail(DeepAgentRail):
             # The registry revision covers normal registration changes; the
             # metadata fingerprint additionally catches in-place schema edits
             # that do not advance that revision.
-            return
+            return current_documents
 
         self._rebuild_tool_search_index(agent, documents=current_documents)
+        return current_documents
 
     async def _get_real_tool_infos(self) -> List[ToolInfo]:
         """Return non-meta tools from the cached inventory."""
@@ -663,17 +684,25 @@ class ProgressiveToolRail(DeepAgentRail):
         limit: int = 5,
         session: Any = None,
     ) -> List[Dict[str, Any]]:
-        """Search BM25 and authorize matching tools for the wrapper call."""
+        """Search BM25 and authorize matching tools for the wrapper call.
+
+        The tools activate_tools gave this session are scored together with the shared catalogue, in this
+        session's searches only: they stay out of the shared index, which every session searches.
+        """
         query = (query or "").strip().lower()
         if not query:
             return []
 
-        self._ensure_tool_search_index()
-        matched = (
-            self._tool_search_index.search(query, limit=max(1, limit))
-            if self._tool_search_index is not None
-            else []
-        )
+        documents = self._ensure_tool_search_index()
+        index = self._tool_search_index
+        held = self._held_tool_documents(session)
+        if held:
+            documents = documents + held
+            index = BM25ToolIndex.build(
+                [document.tool_info for document in documents],
+                extra_search_texts=[document.extra_search_text for document in documents],
+            )
+        matched = index.search(query, limit=max(1, limit)) if index is not None else []
 
         matched_names = [str(getattr(tool, "name", "") or "") for tool in matched]
         matched_fingerprints = {
@@ -926,9 +955,10 @@ class ProgressiveToolRail(DeepAgentRail):
         (deferred) tool, or a ``Tool``. A tool brand new to the agent is registered
         hidden for this session only (its card is marked deferred): other sessions
         of the agent don't see it in their tool list, the deferred-tool directory or
-        search results. Activated tools are offered in the tool list and called by
-        their own name in every exposure mode, after the same checks as found tools:
-        still registered, hidden and unchanged.
+        search results, while this session's own searches find it. Activated tools
+        are offered in the tool list and called by their own name in every exposure
+        mode, after the same checks as found tools: still registered, hidden and
+        unchanged.
 
         A tool new to the agent lives for the session's run: when the run ends, the
         session lets go of it and it is unregistered, so a later task may register its
