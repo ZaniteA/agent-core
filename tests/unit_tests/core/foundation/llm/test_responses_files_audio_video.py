@@ -293,6 +293,18 @@ def test_glm_files_in_bare_base64_get_the_type_their_first_bytes_show():
     ]
 
 
+@pytest.mark.parametrize("row", ["openai", "chatgpt", "openrouter", "zhipu"])
+def test_bare_base64_in_lines_goes_as_a_data_url_without_its_line_breaks(row):
+    # base64.encodebytes gives lines of 76 characters; both OpenAI hosts refused them in a data URL (HTTP 400).
+    in_lines = base64.encodebytes(_PDF).decode()
+    part = {"type": "input_file", "filename": "q3.pdf", "file_data": in_lines}
+
+    sent = _input(row, [UserMessage(content=[part])])[0]["content"]
+
+    assert "\n" in in_lines
+    assert [item["file_data"] for item in sent] == [_PDF_URL]
+
+
 def test_a_responses_file_part_in_bare_base64_goes_as_a_data_url():
     part = {"type": "input_file", "filename": "q3.pdf", "file_data": _BARE_PDF}
 

@@ -413,10 +413,11 @@ def _user_video_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[s
 def _input_file(filename: Any, data_url: str, rules: ResponsesEndpointRules, mime_type: str = "") -> dict[str, Any]:
     """An ``input_file`` part in the row's shape: a data URL, with the filename where the row takes one.
 
-    Bare base64 is wrapped in a data URL of ``mime_type``, the type its first bytes show (see ``_file_type``).
+    Bare base64 is wrapped in a data URL of ``mime_type``, the type its first bytes show (see ``_file_type``),
+    without its whitespace: base64 often comes in lines (``base64.encodebytes``), which OpenAI refuses in a data URL.
     """
     if _is_bare(data_url):
-        data_url = f"data:{mime_type or 'application/octet-stream'};base64,{data_url}"
+        data_url = f"data:{mime_type or 'application/octet-stream'};base64,{''.join(data_url.split())}"
     named = {"filename": str(filename)} if filename and rules.file_names else {}
     return {"type": "input_file", **named, "file_data": data_url}
 
