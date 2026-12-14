@@ -35,7 +35,7 @@ def tiny_pdf(text: str) -> bytes:
 # Damage that makes pdfplumber raise while it reads the page, each with another error type:
 # IndexError, pdfplumber's MalformedPDFException and TypeError.
 PDF_DAMAGE = {
-    "short_media_box": (b"/MediaBox [0 0 300 144]", b"/MediaBox [0 0 300]"),
+    "short_media_box": (b"/MediaBox [0 0 300 144]", b"/MediaBox [0 0]"),
     "text_media_box": (b"/MediaBox [0 0 300 144]", b"/MediaBox [(a) (b) (c) (d)]"),
     "text_rotate": (b"/Type /Page /Parent", b"/Type /Page /Rotate (x) /Parent"),
 }
