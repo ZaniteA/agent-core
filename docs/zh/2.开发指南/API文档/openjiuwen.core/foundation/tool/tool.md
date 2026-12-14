@@ -181,7 +181,7 @@ def tool_output_with_attachments(content: str, attachments: Iterable[dict], *, s
 
 **异常**：
 
-* **BaseError**：附件不是图片项，或 `data` 含 `multimodal` 字段时抛出 `TOOL_ATTACHMENT_INVALID`。
+* **BaseError**：附件不是由 `make_tool_image` 或 `make_tool_attachment` 构建的项，或 `data` 含 `multimodal` 字段时抛出 `TOOL_ATTACHMENT_INVALID`。
 
 **样例**：
 
@@ -196,7 +196,7 @@ async def invoke(self, inputs, **kwargs):
 
 ## 工具结果中的文件、音频与视频
 
-工具以同样的方式把 PDF 等文件、音频与视频交给模型，附件项由 `make_tool_attachment` 构建。服务商在工具结果中接收的类型以原生形式发送（Responses 模式下 OpenAI、ChatGPT 登录与 OpenRouter 上的 PDF）。其他情况及 Chat 模式下，智能体在工具文本中加入模型改为读取的内容：PDF 提取出的文本，或一条说明，告知模型无法接收该文件、音频或视频。MCP 工具把音频与二进制资源转为这类附件项，客户端执行的工具把 `file`、`audio`、`video` 与 `input_audio` 块转为附件项，因此其 base64 数据不会出现在工具文本中。
+工具以同样的方式把 PDF 等文件、音频与视频交给模型，附件项由 `make_tool_attachment` 构建。服务商在工具结果中无法接收时，以及在 Chat 模式下，模型改为读取 PDF 提取出的文本或一条简短说明（见 LLM API 文档中的 `ResponsesModelClient`）。
 
 ### make_tool_attachment
 
@@ -208,16 +208,16 @@ def make_tool_attachment(data: bytes | str, *, mime_type: str | None = None, fil
 
 **参数**：
 
-* **data**(bytes | str)：内容的原始字节、base64 文本或 `data:...;base64,` URL。不接受 http(s) URL：内容由工具自行下载。
+* **data**(bytes | str)：内容的原始字节、base64 文本或 `data:...;base64,` URL。文本中的空白会被去掉。不接受 http(s) URL：内容由工具自行下载。
 * **mime_type**(str，可选)：内容类型，例如 `"application/pdf"` 或 `"audio/wav"`。未提供时，data URL 沿用自身的类型，字节与 base64 文本按开头字节识别（图片、PDF、WAV、MP3、OGG、FLAC、MP4、WebM）。
-* **filename**(str，可选)：提供给服务商的文件名。默认值：`source_path` 的最后一段，或带类型扩展名的 `attachment`。
+* **filename**(str，可选)：提供给服务商的文件名。默认值：`source_path` 的最后一段，无扩展名时补上类型的扩展名。
 * **source**(str)：附件来源。默认值：`"tool"`。
 * **source_path**(str)：附件内容的说明，例如文件路径。默认值：`""`。
-* **text**(str，可选)：文件无法以原生形式发送时模型读到的内容。PDF 未提供时从文件中提取。默认值：`None`。
+* **text**(str，可选)：文件无法以原生形式发送时模型读到的内容；PDF 默认为提取出的文本。默认值：`None`。
 
 **返回**：
 
-**dict**，附件项，包含 `type`（`"file"`、`"audio"` 或 `"video"`）、`source`、`source_path`、`mime_type`、`filename`、`data_url`，以及有文本时的 `text`。图片得到与 `make_tool_image` 相同的项。
+**dict**，附件项，包含 `type`（`"file"`、`"audio"` 或 `"video"`）、`source`、`source_path`、`mime_type`、`filename`、`data_url`，以及 PDF 或提供时的 `text`。图片得到与 `make_tool_image` 相同的项。
 
 **异常**：
 
