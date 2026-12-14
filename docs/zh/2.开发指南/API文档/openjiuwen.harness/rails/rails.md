@@ -35,7 +35,7 @@ class DeepAgentRail(AgentRail): ...
 | `SysOperationRail` | 文件系统护栏，注册文件系统工具（ReadFile、WriteFile、EditFile、Glob、Grep、ListDir） |
 | `ContextEngineeringRail` | 上下文工程护栏，在模型调用前动态调整上下文窗口 |
 | `HeartbeatRail` | 心跳护栏，周期性写入 HEARTBEAT.md 状态文件 |
-| `ProgressiveToolRail` | 渐进式工具护栏，根据需要动态暴露/隐藏工具，控制可见工具数量；`tool_search` 找到的工具经 `tool_call` 调用，`progressive_tool_discovered_exposure` 为 `direct`（或 `auto`）时按自身名称直接调用；direct 模式下 `tool_call` 保留作兜底，模型（包括 DeepSeek 的 deepseek-flash）有时仍会使用它；`activate_tools(session, names)` 把隐藏工具加入单个运行中的任务，对 agent 而言新的工具只为该任务的运行注册，运行结束时释放；因等待输入而暂停的运行把它保留给该会话的下一次运行，无论其输入是什么（`InteractiveInput`、dict 或纯文本）：agent 用该输入回答暂停的调用，暂停的任务继续进行；调用再次请求输入时（如确认卡片收到纯文本）运行保持暂停并继续保留该工具；该下一次运行可用同名的自有工具替换保留的工具（仅当没有其他会话持有该工具）；会话不再运行时保留到 rail 移除；任务自己的 `tool_search` 能找到加给它的工具，其他任务的搜索找不到；在 DeepSeek 上，任务经搜索找到的工具释放后仍从历史中保持加载，对它的调用会得到工具错误，说明该工具已不可用 |
+| `ProgressiveToolRail` | 渐进式工具护栏，根据需要动态暴露/隐藏工具，控制可见工具数量；找到的工具经 `tool_call` 调用，`progressive_tool_discovered_exposure` 为 `direct` 或 `auto` 时按自身名称调用（`tool_call` 保留作兜底）；`activate_tools(session, names)` 把隐藏工具加入单个运行中的任务，对 agent 而言新的工具在该任务的运行期间有效，因等待输入而暂停的运行把它保留给下一次运行 |
 | `TeamSkillCreateRail` | 团队技能创建护栏，自动检测多 Agent 协作模式并建议创建团队技能 |
 | `TeamSkillEvolutionRail` | 使用聚合 team trajectory 演进已有 team skill，并通过审批治理经验记录 |
 | `TeamSkillRail` | `TeamSkillEvolutionRail` 的兼容 alias，使用聚合 team trajectory 演进已有 team skill，并通过审批治理经验记录 |
