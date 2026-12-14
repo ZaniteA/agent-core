@@ -46,6 +46,16 @@ class ResponsesRequestPlan:
         """
         return self.origin is not None and self.rules.announces_tools and self.options.announce_tools != "off"
 
+    @property
+    def loads_searched_tools(self) -> bool:
+        """Whether a ``ToolSearchInfo`` tool goes as the provider's client-run tool search.
+
+        The rules row must list the model (by name prefix, case ignored) and the ``tool_search``
+        option must not be off. The tools a search finds then load in place.
+        """
+        listed = self.rules.client_tool_search_models
+        return self.options.tool_search != "off" and self.model.lower().startswith(listed)
+
 
 def resolve_request_plan(config: ModelClientConfig, *, model: str) -> ResponsesRequestPlan:
     """The plan for one request with ``config`` to ``model``.
