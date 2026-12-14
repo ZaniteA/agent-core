@@ -121,6 +121,15 @@ def test_attachments_the_model_cant_take_become_their_text_or_a_note(item, fallb
     assert attachment_fallback(item) == fallback
 
 
+def test_a_pdf_without_text_such_as_a_scan_gets_the_note():
+    report = make_tool_attachment(tiny_pdf(""), source_path="/data/scan.pdf")
+
+    assert "text" not in report
+    assert attachment_fallback(report) == (
+        "[File scan.pdf (application/pdf) not attached: this model can't take files here, and it has no text to show.]"
+    )
+
+
 @pytest.mark.parametrize("damage", sorted(PDF_DAMAGE))
 def test_a_damaged_pdf_has_no_text_and_gets_the_note(damage):
     report = make_tool_attachment(damaged_pdf("The code is K7", damage), source_path="/data/q3.pdf")
