@@ -1773,14 +1773,17 @@ def _with_client_tool_search(
 ) -> list[dict[str, Any]]:
     """The top-level tools with ``search_name`` declared as the client-run ``tool_search``.
 
-    A function tool that a ``tool_search_output`` item of ``input_items`` loaded is left out: it is
-    available from that item on, and leaving it out keeps the top-level list, and so the cached
-    start of the request, as it was before the search.
+    A function tool that a ``tool_search_output`` item of ``input_items`` loaded with the same
+    definition is left out: it is available from that item on, and leaving it out keeps the
+    top-level list, and so the cached start of the request, as it was before the search. One loaded
+    there with another definition stays in the list and leaves that item, so the current definition
+    wins, as between outputs; the request then changes from that item on.
     """
-    loaded: set[str] = set()
+    loaded: dict[str, list[dict[str, Any]]] = {}
     for item in input_items:
         if item.get("type") == "tool_search_output":
-            loaded.update(str(tool.get("name") or "") for tool in item["tools"])
+            for tool in item["tools"]:
+                loaded[str(tool.get("name") or "")] = item["tools"]
     declared = []
     for tool in tools:
         name = tool.get("name") if tool.get("type") == "function" else None
@@ -1793,9 +1796,19 @@ def _with_client_tool_search(
                     "parameters": tool.get("parameters") or {},
                 }
             )
-        elif name not in loaded:
-            declared.append(tool)
+            continue
+        output_tools = loaded.get(name)
+        if output_tools is not None:
+            if any(other["name"] == name and _same_definition(tool, other) for other in output_tools):
+                continue
+            output_tools[:] = [other for other in output_tools if other["name"] != name]
+        declared.append(tool)
     return declared
+
+
+def _same_definition(tool: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
+    """Whether two function tools of one name have the same description and parameters."""
+    return tool.get("description") == other.get("description") and tool.get("parameters") == other.get("parameters")
 
 
 def _tool_search_call_item(call_item: dict[str, Any]) -> dict[str, Any]:
