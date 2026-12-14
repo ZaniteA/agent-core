@@ -69,7 +69,7 @@ from openjiuwen.core.foundation.llm.schema.config import (
 )
 from openjiuwen.core.foundation.llm.schema.message import OPENJIUWEN_TOOL_IMAGE_CALL_IDS_METADATA
 from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
-from openjiuwen.core.foundation.llm.utils.message_attachments import add_tool_attachments
+from openjiuwen.core.foundation.llm.utils.message_attachments import add_tool_attachments, observation_dump
 from openjiuwen.core.foundation.prompt import PromptTemplate
 from openjiuwen.core.foundation.tool import ToolInfo
 from openjiuwen.core.kv_cache.kv_cache_config import KVCacheAffinityConfig
@@ -2724,7 +2724,7 @@ class ReActAgent(BaseAgent):
                 add_tool_attachments(tool_message, tool_result)
                 await context.add_messages(tool_message)
                 if cast(ReActAgentConfig, self._config).on_max_iterations != "error":
-                    observation = tool_message.model_dump(mode="json")
+                    observation = observation_dump(tool_message)
                     observation["name"] = observation.get("name") or tool_names.get(tool_message.tool_call_id)
                     ctx.extra.setdefault("_iteration_observations", []).append(observation)
 
@@ -3688,7 +3688,7 @@ class ReActAgent(BaseAgent):
             elif isinstance(message, AssistantMessage):
                 tool_names.update({call.id: call.name for call in message.tool_calls or []})
             elif isinstance(message, ToolMessage):
-                observation = message.model_dump(mode="json")
+                observation = observation_dump(message)
                 observation["name"] = observation.get("name") or tool_names.get(message.tool_call_id)
                 observations.append(observation)
         return observations

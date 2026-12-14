@@ -13,6 +13,8 @@ a file goes as its text (PDFs) or a note, audio and video as a note. Nothing is 
 - A user's attachments in Responses mode: :func:`user_attachment_part` sends a file, audio or video
   part natively where the rules row takes it, and as text or a note elsewhere. Reading a PDF's text
   takes time, so the client builds such a request off the event loop (:func:`reads_user_files`).
+- Logs and an agent's observations leave the stored files out (:func:`without_tool_attachments`,
+  :func:`observation_dump`); the history keeps them.
 """
 
 from __future__ import annotations
@@ -72,6 +74,31 @@ def add_tool_attachments(tool_message: Any, tool_result: Any) -> None:
             files.append({**stored, "fallback": fallback})
     if files:
         tool_message.metadata = {**tool_message.metadata, OPENJIUWEN_TOOL_ATTACHMENTS_METADATA: files}
+
+
+def observation_dump(tool_message: Any) -> dict[str, Any]:
+    """``tool_message`` as JSON for an agent's observations: without its files, whose text stays in its content."""
+    return tool_message.model_dump(mode="json", exclude={"metadata": {OPENJIUWEN_TOOL_ATTACHMENTS_METADATA}})
+
+
+def without_tool_attachments(messages: Any) -> Any:
+    """``messages`` without the files kept in tool messages' metadata, for logs; their text stays.
+
+    Takes one message (object or dict), a list of them, or anything else. A message that holds the
+    key is copied, so the caller's messages never change.
+    """
+    if isinstance(messages, list):
+        return [without_tool_attachments(message) for message in messages]
+    if isinstance(messages, dict):
+        metadata = messages.get("metadata")
+    else:
+        metadata = getattr(messages, "metadata", None)
+    if not isinstance(metadata, dict) or OPENJIUWEN_TOOL_ATTACHMENTS_METADATA not in metadata:
+        return messages
+    rest = {key: value for key, value in metadata.items() if key != OPENJIUWEN_TOOL_ATTACHMENTS_METADATA}
+    if isinstance(messages, dict):
+        return {**messages, "metadata": rest}
+    return messages.model_copy(update={"metadata": rest})
 
 
 def tool_output_with_files(

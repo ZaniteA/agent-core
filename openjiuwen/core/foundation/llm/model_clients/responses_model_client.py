@@ -29,7 +29,7 @@ from openjiuwen.core.foundation.llm.schema.config import LLMApiMode, ModelClient
 from openjiuwen.core.foundation.llm.schema.message import AssistantMessage, BaseMessage
 from openjiuwen.core.foundation.llm.schema.message_chunk import AssistantMessageChunk
 from openjiuwen.core.foundation.llm.utils.endpoint_profiles import resolve_responses_rules
-from openjiuwen.core.foundation.llm.utils.message_attachments import reads_user_files
+from openjiuwen.core.foundation.llm.utils.message_attachments import reads_user_files, without_tool_attachments
 from openjiuwen.core.foundation.llm.utils.openai_urls import is_openai_api_host
 from openjiuwen.core.foundation.llm.utils.provider_error import format_provider_exception
 from openjiuwen.core.foundation.llm.utils.provider_utils import (
@@ -646,7 +646,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
             event_type=LogEventType.LLM_CALL_END,
             model_name=body.get("model"),
             model_provider=self.model_client_config.client_provider,
-            messages=without_reply_items(messages),
+            messages=without_tool_attachments(without_reply_items(messages)),
             tools=tools,
             temperature=body.get("temperature"),
             top_p=body.get("top_p"),
@@ -792,7 +792,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
             event_type=LogEventType.LLM_CALL_ERROR,
             model_name=body.get("model"),
             model_provider=self.model_client_config.client_provider,
-            messages=without_reply_items(messages),
+            messages=without_tool_attachments(without_reply_items(messages)),
             tools=tools,
             is_stream=is_stream,
             exception=format_provider_exception(error),
