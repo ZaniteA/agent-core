@@ -9,11 +9,19 @@ can't take audio or video gets a note saying so.
 from __future__ import annotations
 
 import base64
+import threading
 from typing import Any
 
 import pytest
 
-from openjiuwen.core.foundation.llm import AssistantMessage, ModelClientConfig, ToolMessage, UserMessage
+from openjiuwen.core.foundation.llm import (
+    AssistantMessage,
+    Model,
+    ModelClientConfig,
+    ModelRequestConfig,
+    ToolMessage,
+    UserMessage,
+)
 from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
 from openjiuwen.core.foundation.llm.utils import message_attachments
 from openjiuwen.core.foundation.llm.utils.message_attachments import add_tool_attachments
@@ -21,6 +29,7 @@ from openjiuwen.core.foundation.llm.utils.responses_plan import resolve_request_
 from openjiuwen.core.foundation.llm.utils.responses_utils import build_request_body
 from openjiuwen.core.foundation.tool import make_tool_attachment, tool_output_with_attachments
 from openjiuwen.core.foundation.tool.pdf_text import extract_pdf_text
+from tests.unit_tests.fixtures.fake_llm_servers import fake_model_server  # noqa: F401  (a fixture)
 from tests.unit_tests.fixtures.tiny_pdf import tiny_pdf
 
 _PDF = tiny_pdf("The code is K7-QX2")
@@ -122,6 +131,31 @@ def test_a_user_pdf_is_read_once_and_only_its_text_is_kept(monkeypatch):
         assert content == [{"type": "input_text", "text": _PDF_TEXT}]
     assert reads == [_PDF], "read once: every request resends the history"
     assert message_attachments._PDF_TEXTS.values() == ["## Page 1\nThe code is K7-QX2"], "no copy of the PDF"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("call", ["invoke", "stream"])
+async def test_a_user_pdf_is_read_off_the_event_loop(fake_model_server, monkeypatch, call):
+    message_attachments._PDF_TEXTS.clear()
+    threads = []
+    monkeypatch.setattr(
+        message_attachments,
+        "extract_pdf_text",
+        lambda content: threads.append(threading.get_ident()) or extract_pdf_text(content),
+    )
+    fake_model_server.add_reply(text="K7-QX2.")
+    config = ModelClientConfig(api_key="sk-test", api_mode="responses", verify_ssl=False, **_ROWS["default"])
+    model = Model(config, ModelRequestConfig(model="gpt-test"))
+    messages = [UserMessage(content=[{"type": "text", "text": "Read the code."}, _USER_FILE])]
+
+    if call == "invoke":
+        await model.invoke(messages)
+    else:
+        [chunk async for chunk in model.stream(messages)]
+
+    assert threads, "the PDF was read"
+    assert threading.get_ident() not in threads, "the PDF was read on the event loop"
+    assert fake_model_server.requests[0].body["input"][0]["content"][1] == {"type": "input_text", "text": _PDF_TEXT}
 
 
 _USER_AUDIO = {"type": "input_audio", "input_audio": {"data": _WAV, "format": "wav"}}

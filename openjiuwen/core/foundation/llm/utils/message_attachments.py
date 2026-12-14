@@ -11,7 +11,8 @@ a file goes as its text (PDFs) or a note, audio and video as a note. Nothing is 
   message's metadata. :func:`tool_output_with_files` swaps the text for the file where the rules
   row takes files in tool results. No provider in scope takes audio or video there.
 - A user's attachments in Responses mode: :func:`user_attachment_part` sends a file, audio or video
-  part natively where the rules row takes it, and as text or a note elsewhere.
+  part natively where the rules row takes it, and as text or a note elsewhere. Reading a PDF's text
+  takes time, so the client builds such a request off the event loop (:func:`reads_user_files`).
 """
 
 from __future__ import annotations
@@ -127,6 +128,26 @@ def user_attachment_part(part: Any, plan: ResponsesRequestPlan) -> Optional[dict
         if isinstance(url, str) and url.startswith(("http://", "https://")):
             return _note("[Image not attached: this model takes only base64 images, not links.]")
     return None
+
+
+def reads_user_files(messages: Any, rules: ResponsesEndpointRules) -> bool:
+    """Whether building a request for ``rules`` reads a user file's text.
+
+    True on a row that doesn't take files when a user message has a file part, whose PDF text
+    :func:`user_attachment_part` extracts.
+    """
+    if rules.user_files or not isinstance(messages, list):
+        return False
+    for message in messages:
+        is_dict = isinstance(message, dict)
+        role = message.get("role") if is_dict else getattr(message, "role", None)
+        content = message.get("content") if is_dict else getattr(message, "content", None)
+        if role != "user" or not isinstance(content, list):
+            continue
+        for part in content:
+            if isinstance(part, dict) and part.get("type") in ("file", "input_file"):
+                return True
+    return False
 
 
 def _is_pdf_in(file: dict[str, Any], text: str) -> bool:

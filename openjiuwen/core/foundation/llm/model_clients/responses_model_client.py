@@ -29,6 +29,7 @@ from openjiuwen.core.foundation.llm.schema.config import LLMApiMode, ModelClient
 from openjiuwen.core.foundation.llm.schema.message import AssistantMessage, BaseMessage
 from openjiuwen.core.foundation.llm.schema.message_chunk import AssistantMessageChunk
 from openjiuwen.core.foundation.llm.utils.endpoint_profiles import resolve_responses_rules
+from openjiuwen.core.foundation.llm.utils.message_attachments import reads_user_files
 from openjiuwen.core.foundation.llm.utils.openai_urls import is_openai_api_host
 from openjiuwen.core.foundation.llm.utils.provider_error import format_provider_exception
 from openjiuwen.core.foundation.llm.utils.provider_utils import (
@@ -432,15 +433,18 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         return body
 
     async def _request_body(self, *, messages: Any, **kwargs) -> dict[str, Any]:
-        """Build the request body, in a worker thread when its tool images are fitted to limits.
+        """Build the request body, in a worker thread when its tool images are fitted to limits, or
+        when a user PDF goes as its text.
 
-        Decoding and re-encoding a picture (see ``image_fit``) would otherwise hold up every other
-        agent and stream on the event loop. The builder only reads the client's state, apart from its
-        warn-once flags (a race repeats a warning at worst) and the fit cache, which has a lock; the
-        remembered refusals are applied afterwards, on the loop. The thread gets its own list of the
-        messages, and ``asyncio.to_thread`` carries the caller's context variables over.
+        Decoding and re-encoding a picture (see ``image_fit``), or reading a PDF's text (see
+        ``message_attachments``), would otherwise hold up every other agent and stream on the event
+        loop. The builder only reads the client's state, apart from its warn-once flags (a race repeats
+        a warning at worst) and the fit and PDF-text caches, which have a lock; the remembered refusals
+        are applied afterwards, on the loop. The thread gets its own list of the messages, and
+        ``asyncio.to_thread`` carries the caller's context variables over.
         """
-        if has_tool_images(messages) and resolve_responses_rules(self.model_client_config).image_limits is not None:
+        rules = resolve_responses_rules(self.model_client_config)
+        if (has_tool_images(messages) and rules.image_limits is not None) or reads_user_files(messages, rules):
             return await asyncio.to_thread(
                 partial(self._build_responses_request_body, messages=list(messages), **kwargs)
             )
