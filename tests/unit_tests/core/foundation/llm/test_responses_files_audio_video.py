@@ -90,6 +90,24 @@ def test_tool_pdfs_go_inside_their_call_output_where_the_rules_allow_it(row):
     ]
 
 
+@pytest.mark.parametrize(
+    ("row", "reason"),
+    [
+        pytest.param("openai", "only PDFs are sent to this model here", id="openai"),
+        pytest.param("deepseek", "this model can't take files here", id="deepseek"),
+    ],
+)
+def test_other_tool_files_say_only_pdfs_are_sent_where_files_are_taken(row, reason):
+    table = make_tool_attachment(b"a,b\n1,2\n", mime_type="text/csv", source_path="/data/sales.csv")
+    message = ToolMessage(content="Exported.", tool_call_id="call_1")
+    add_tool_attachments(message, tool_output_with_attachments("Exported.", [table]))
+    turn = [UserMessage(content="Export it."), AssistantMessage(content="", tool_calls=[_CALL]), message]
+
+    assert _input(row, turn)[-1]["output"] == (
+        f"Exported.\n\n[File sales.csv (text/csv) not attached: {reason}, and it has no text to show.]"
+    )
+
+
 @pytest.mark.parametrize("row", ["zhipu", "dashscope", "moonshot", "deepseek", "default"])
 def test_tool_pdfs_go_as_their_text_elsewhere_and_audio_as_a_note(row):
     output = _input(row, _tool_turn())[-1]["output"]
@@ -260,6 +278,15 @@ def test_user_audio_other_than_wav_or_mp3_gets_a_note():
     note = "[Audio attachment (audio/ogg) not attached: only WAV and MP3 audio can be sent here.]"
 
     assert _input("openrouter", [UserMessage(content=[ogg])], model="google/gemini-3-flash")[0]["content"] == [
+        {"type": "input_text", "text": note},
+    ]
+
+
+def test_user_audio_without_data_or_link_gets_a_note():
+    empty = {"type": "input_audio", "input_audio": {"format": "wav"}}
+    note = "[Audio attachment (audio/wav) not attached: it holds no audio data or link.]"
+
+    assert _input("dashscope", [UserMessage(content=[empty])], model="qwen3.8-omni-flash")[0]["content"] == [
         {"type": "input_text", "text": note},
     ]
 
