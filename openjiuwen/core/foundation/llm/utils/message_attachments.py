@@ -14,8 +14,9 @@ a file goes as its text (PDFs) or a note, audio and video as a note. Nothing is 
   audio there, and MiniMax's video there isn't sent yet.
 - A user's attachments in Responses mode: :func:`user_attachment_part` sends a file, audio or video
   part natively where the rules row takes it, and as text or a note elsewhere; a file given by URL
-  or ID goes as it is. Reading a PDF's text
-  takes time, so the client builds such a request off the event loop (:func:`reads_user_files`).
+  or ID goes as it is. A PDF is opened on every row, as a tool's is, and one that can't be read goes
+  as a note. Opening it takes time, so the client builds such a request off the event loop
+  (:func:`reads_user_files`).
 - A file, audio or video over the row's size limits (``attachment_limits``) goes as text or a note too,
   and so do a request's oldest files when all it sends are over the row's limit for one request
   (:func:`within_request_file_limit`).
@@ -54,8 +55,10 @@ _AUDIO_TYPE_FORMATS = {
 # A user message is sent again with every request, so each PDF's text is kept, keyed by the PDF's
 # digest, for every client in the process. A text keeps to pdf_text's budget (about 100,000
 # characters) but for its first page, which is kept whole; a text over the cache's size is read
-# again each time.
+# again each time. A PDF that can't be read is kept as _UNREADABLE.
 _PDF_TEXTS: BoundedCache[str] = BoundedCache(max_entries=32, max_size=4 * 1_048_576, size=len)
+# Never a PDF's text, which is "" or starts with a page heading.
+_UNREADABLE = "\0"
 _Built = TypeVar("_Built")
 
 
@@ -252,16 +255,13 @@ def user_image_part(image: dict[str, Any], plan: ResponsesRequestPlan) -> dict[s
     return image
 
 
-def reads_user_files(messages: Any, rules: ResponsesEndpointRules) -> bool:
-    """Whether building a request for ``rules`` reads a user file's text.
+def reads_user_files(messages: Any) -> bool:
+    """Whether building a request reads a user file: true when a user message has a file part.
 
-    True when a user message has a file part, on a row that doesn't take files or has a size limit
-    for them: :func:`user_attachment_part` then extracts a PDF's text, for every file or for one
-    over a limit.
+    :func:`user_attachment_part` opens every PDF, on rows that take files to see that it can be read,
+    and elsewhere for its text.
     """
-    limits = rules.attachment_limits
-    limited = limits is not None and (limits.max_file_bytes is not None or limits.max_request_file_bytes is not None)
-    if (rules.user_files and not limited) or not isinstance(messages, list):
+    if not isinstance(messages, list):
         return False
     for message in messages:
         is_dict = isinstance(message, dict)
@@ -297,6 +297,14 @@ def _user_file_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[st
     filename = fields.get("filename")
     file_data = fields.get("file_data")
     has_bytes = isinstance(file_data, str) and bool(file_data)
+    mime_type = _data_url_type(file_data) if has_bytes else ""
+    text = _pdf_text(file_data) if mime_type == "application/pdf" else ""
+    if text is None:
+        # Providers refuse such a PDF ("badly formatted or corrupted"), and the history would resend it,
+        # so it goes as a note on every row, as a tool's does. Checked first, so it doesn't count in
+        # the request's file budget.
+        unreadable = {"type": "file", "filename": filename, "mime_type": mime_type, "unreadable": True}
+        return _note(attachment_fallback(unreadable))
     too_large = has_bytes and _file_too_large(file_data, rules)
     too_large = too_large or (has_bytes and rules.user_files and not _fits_request(file_data, plan))
     reference = {key: fields[key] for key in ("file_id", "file_url") if fields.get(key)}
@@ -311,8 +319,6 @@ def _user_file_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[st
         # documents file URLs, DeepSeek the IDs of uploaded files, and the default row (Azure OpenAI,
         # a LiteLLM proxy) both, as OpenAI does. Other rows get it as it is too, as before.
         return dict(part) if part.get("type") == "input_file" else {"type": "input_file", **reference}
-    mime_type = _data_url_type(file_data) if isinstance(file_data, str) else ""
-    text = _pdf_text(file_data) if mime_type == "application/pdf" else ""
     item = {"type": "file", "filename": filename, "mime_type": mime_type or None, "text": text}
     return _note(attachment_fallback(item, too_large=too_large))
 
@@ -404,20 +410,21 @@ def _takes(models: bool | tuple[str, ...], model: str) -> bool:
     return any(name.startswith(prefix) for prefix in models)
 
 
-def _pdf_text(data_url: str) -> str:
-    """The text of a PDF data URL, "" when it has none (see ``_PDF_TEXTS``)."""
+def _pdf_text(data_url: str) -> Optional[str]:
+    """The text of a PDF data URL: "" when it has none, None when it can't be read (see ``_PDF_TEXTS``)."""
     # Whitespace goes first, as in make_tool_image: base64 often comes in lines.
     payload = "".join(data_url.partition(",")[2].split())
     key = hashlib.sha256(payload.encode("utf-8", "surrogatepass")).digest()
-    text = _PDF_TEXTS.get(key)
-    if text is None:
-        try:
-            text = extract_pdf_text(base64.b64decode(payload, validate=True)) or ""
-        except (binascii.Error, ValueError):
-            text = ""
-        except MemoryError:
-            return ""  # not the PDF's fault, so it isn't cached: the next request reads it again
-        _PDF_TEXTS.put(key, text)
+    kept = _PDF_TEXTS.get(key)
+    if kept is not None:
+        return None if kept == _UNREADABLE else kept
+    try:
+        text = extract_pdf_text(base64.b64decode(payload, validate=True))
+    except (binascii.Error, ValueError):
+        text = None  # not base64, so no PDF either
+    except MemoryError:
+        return None  # not the PDF's fault, so it isn't cached: the next request reads it again
+    _PDF_TEXTS.put(key, _UNREADABLE if text is None else text)
     return text
 
 

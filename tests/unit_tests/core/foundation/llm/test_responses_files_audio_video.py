@@ -215,6 +215,7 @@ _USER_FILE = {"type": "file", "file": {"filename": "q3.pdf", "file_data": _PDF_U
     ("row", "expected"),
     [
         ("openai", {"type": "input_file", "filename": "q3.pdf", "file_data": _PDF_URL}),
+        ("chatgpt", {"type": "input_file", "filename": "q3.pdf", "file_data": _PDF_URL}),
         ("openrouter", {"type": "input_file", "filename": "q3.pdf", "file_data": _PDF_URL}),
         ("zhipu", {"type": "input_file", "file_data": _PDF_URL}),
         ("deepseek", {"type": "input_text", "text": _PDF_TEXT}),
@@ -292,7 +293,24 @@ def test_a_user_pdf_is_read_once_and_only_its_text_is_kept(monkeypatch):
     assert message_attachments._PDF_TEXTS.values() == ["## Page 1\nThe code is K7-QX2"], "no copy of the PDF"
 
 
-def test_a_user_pdf_read_that_runs_out_of_memory_is_read_again_next_time(monkeypatch):
+def test_a_user_pdf_sent_natively_is_read_once(monkeypatch):
+    message_attachments._PDF_TEXTS.clear()
+    reads = []
+    monkeypatch.setattr(
+        message_attachments, "extract_pdf_text", lambda content: reads.append(content) or extract_pdf_text(content)
+    )
+
+    for _ in range(2):
+        content = _input("openai", [UserMessage(content=[_USER_FILE])])[0]["content"]
+        assert content == [{"type": "input_file", "filename": "q3.pdf", "file_data": _PDF_URL}]
+    assert reads == [_PDF], "opened once, to see that it can be read: every request resends the history"
+
+
+_UNREADABLE_NOTE = "[File q3.pdf (application/pdf) not attached: it can't be read and may be damaged.]"
+
+
+@pytest.mark.parametrize(("row", "second"), [("default", _PDF_TEXT), ("openai", None)])
+def test_a_user_pdf_read_that_runs_out_of_memory_is_read_again_next_time(monkeypatch, row, second):
     message_attachments._PDF_TEXTS.clear()
     real_open, calls = pdf_text.pdfplumber.open, []
 
@@ -303,30 +321,75 @@ def test_a_user_pdf_read_that_runs_out_of_memory_is_read_again_next_time(monkeyp
         return real_open(*args, **kwargs)
 
     monkeypatch.setattr(pdf_text.pdfplumber, "open", out_of_memory_once)
-    report = {"type": "file", "file": {"filename": "q3.pdf", "file_data": _PDF_URL}}
-    note = "[File q3.pdf (application/pdf) not attached: this model can't take files here, and it has no text to show.]"
+    native = {"type": "input_file", "filename": "q3.pdf", "file_data": _PDF_URL}
 
-    first, second = (_input("default", [UserMessage(content=[report])])[0]["content"] for _ in range(2))
+    first, then = (_input(row, [UserMessage(content=[_USER_FILE])])[0]["content"] for _ in range(2))
 
-    assert first == [{"type": "input_text", "text": note}]
-    assert second == [{"type": "input_text", "text": _PDF_TEXT}], "the failed read wasn't cached"
+    assert first == [{"type": "input_text", "text": _UNREADABLE_NOTE}]
+    assert then == [{"type": "input_text", "text": second} if second else native], "the failed read wasn't cached"
 
 
 def test_a_damaged_user_pdf_becomes_a_note_on_every_request():
     message_attachments._PDF_TEXTS.clear()
     data_url = "data:application/pdf;base64," + base64.b64encode(damaged_pdf("The code is K7")).decode()
     damaged = {"type": "file", "file": {"filename": "q3.pdf", "file_data": data_url}}
-    note = "[File q3.pdf (application/pdf) not attached: this model can't take files here, and it has no text to show.]"
 
     for _ in range(2):  # the history resends it with every request
         assert _input("default", [UserMessage(content=[damaged])])[0]["content"] == [
-            {"type": "input_text", "text": note},
+            {"type": "input_text", "text": _UNREADABLE_NOTE},
         ]
 
 
+@pytest.mark.parametrize("row", ["openai", "chatgpt", "openrouter", "default"])
+@pytest.mark.parametrize(
+    "pdf",
+    [pytest.param(cut_pdf("The code is K7"), id="cut_off"), pytest.param(fuzzed_pdf("The code is K7"), id="fuzzed")],
+)
+def test_a_user_pdf_that_cant_be_read_goes_as_a_note_on_every_row(monkeypatch, row, pdf):
+    # Providers refuse it as they do a tool's ("badly formatted or corrupted"), and the history resends it.
+    message_attachments._PDF_TEXTS.clear()
+    reads = []
+    monkeypatch.setattr(
+        message_attachments, "extract_pdf_text", lambda content: reads.append(content) or extract_pdf_text(content)
+    )
+    data_url = "data:application/pdf;base64," + base64.b64encode(pdf).decode()
+    chat_part = {"type": "file", "file": {"filename": "q3.pdf", "file_data": data_url}}
+    responses_part = {"type": "input_file", "filename": "q3.pdf", "file_data": data_url}
+
+    for part in (chat_part, responses_part, chat_part):
+        assert _input(row, [UserMessage(content=[part])])[0]["content"] == [
+            {"type": "input_text", "text": _UNREADABLE_NOTE},
+        ]
+    assert reads == [pdf], "opened once"
+
+
+def test_a_user_pdf_that_isnt_base64_goes_as_a_note():
+    part = {"type": "input_file", "filename": "q3.pdf", "file_data": "data:application/pdf;base64,@@@@"}
+
+    assert _input("openai", [UserMessage(content=[part])])[0]["content"] == [
+        {"type": "input_text", "text": _UNREADABLE_NOTE},
+    ]
+
+
+def test_a_scanned_user_pdf_still_goes_natively():
+    scan_url = "data:application/pdf;base64," + base64.b64encode(tiny_pdf("")).decode()
+    scan = {"type": "file", "file": {"filename": "scan.pdf", "file_data": scan_url}}
+
+    assert _input("openai", [UserMessage(content=[scan])])[0]["content"] == [
+        {"type": "input_file", "filename": "scan.pdf", "file_data": scan_url},
+    ]
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("row", "sent"),
+    [
+        ("default", {"type": "input_text", "text": _PDF_TEXT}),
+        ("openrouter", {"type": "input_file", "filename": "q3.pdf", "file_data": _PDF_URL}),
+    ],
+)
 @pytest.mark.parametrize("call", ["invoke", "stream"])
-async def test_a_user_pdf_is_read_off_the_event_loop(fake_model_server, monkeypatch, call):
+async def test_a_user_pdf_is_read_off_the_event_loop(fake_model_server, monkeypatch, row, sent, call):
     message_attachments._PDF_TEXTS.clear()
     threads = []
     monkeypatch.setattr(
@@ -335,7 +398,7 @@ async def test_a_user_pdf_is_read_off_the_event_loop(fake_model_server, monkeypa
         lambda content: threads.append(threading.get_ident()) or extract_pdf_text(content),
     )
     fake_model_server.add_reply(text="K7-QX2.")
-    config = ModelClientConfig(api_key="sk-test", api_mode="responses", verify_ssl=False, **_ROWS["default"])
+    config = ModelClientConfig(api_key="sk-test", api_mode="responses", verify_ssl=False, **_ROWS[row])
     model = Model(config, ModelRequestConfig(model="gpt-test"))
     messages = [UserMessage(content=[{"type": "text", "text": "Read the code."}, _USER_FILE])]
 
@@ -346,7 +409,7 @@ async def test_a_user_pdf_is_read_off_the_event_loop(fake_model_server, monkeypa
 
     assert threads, "the PDF was read"
     assert threading.get_ident() not in threads, "the PDF was read on the event loop"
-    assert fake_model_server.requests[0].body["input"][0]["content"][1] == {"type": "input_text", "text": _PDF_TEXT}
+    assert fake_model_server.requests[0].body["input"][0]["content"][1] == sent
 
 
 _USER_AUDIO = {"type": "input_audio", "input_audio": {"data": _WAV, "format": "wav"}}
@@ -566,6 +629,19 @@ def test_a_user_pdf_counts_in_the_request_limit():
     assert no_files[0]["content"] == [{"type": "input_text", "text": _PDF_TEXT}]
 
 
+def test_a_user_pdf_that_cant_be_read_doesnt_count_in_the_request_limit():
+    cut_url = "data:application/pdf;base64," + base64.b64encode(cut_pdf("The code is K7")).decode()
+    cut = {"type": "file", "file": {"filename": "q3.pdf", "file_data": cut_url}}
+    messages = [UserMessage(content=[_USER_FILE]), UserMessage(content=[cut])]
+
+    sent = _input("openai", messages, limits=AttachmentLimits(max_request_file_bytes=len(_PDF)))
+
+    assert [message["content"] for message in sent] == [
+        [{"type": "input_file", "filename": "q3.pdf", "file_data": _PDF_URL}],
+        [{"type": "input_text", "text": _UNREADABLE_NOTE}],
+    ]
+
+
 _AUDIO_URL = f"data:audio/wav;base64,{_WAV}"
 _USER_AUDIO_URL = {"type": "input_audio", "input_audio": {"audio_url": _AUDIO_URL, "format": "wav"}}
 
@@ -604,10 +680,7 @@ def test_user_audio_and_video_at_the_row_limit_go_natively(row, model, part, siz
     assert _input(row, [UserMessage(content=[part])], model, limits)[0]["content"] == [sent]
 
 
-def test_a_user_pdf_is_read_off_the_loop_where_a_size_limit_may_need_its_text():
-    messages = [UserMessage(content=[_USER_FILE])]
-
-    assert reads_user_files(messages, _plan("openai").rules), "OpenAI takes files up to 50 MB"
-    only_request_limit = _plan("openai", limits=AttachmentLimits(max_request_file_bytes=len(_PDF))).rules
-    assert reads_user_files(messages, only_request_limit), "a request's oldest PDF may go as its text"
-    assert not reads_user_files(messages, _plan("openrouter").rules), "OpenRouter takes every file"
+def test_a_request_is_built_off_the_loop_only_when_a_user_message_has_a_file():
+    assert reads_user_files([UserMessage(content=[_USER_FILE])]), "its PDF is opened on every row"
+    assert reads_user_files([{"role": "user", "content": [{"type": "input_file", "file_id": "file-q3"}]}])
+    assert not reads_user_files([UserMessage(content=[_USER_AUDIO]), AssistantMessage(content="Heard it.")])
