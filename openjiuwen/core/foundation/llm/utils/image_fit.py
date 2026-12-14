@@ -26,7 +26,7 @@ from openjiuwen.core.foundation.llm.utils.endpoint_profiles import ImageLimits
 # An image this many times over a byte limit is not decoded at all.
 _FAR_OVER_FACTOR = 10
 # Nor is an image with more pixels than this (Pillow's own default limit): a small file can declare a
-# huge picture. One just under it is still decoded whole, and decoding and shrinking it peak at about 820 MB.
+# huge picture. One just under it is still decoded whole, and decoding and shrinking it add about 720 MB.
 _MAX_PIXELS = 89_478_485
 # Each shrinking round scales the sides by this much, for at most this many rounds.
 _SHRINK_STEP = 0.7
