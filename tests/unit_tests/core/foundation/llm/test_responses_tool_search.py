@@ -152,6 +152,18 @@ def test_a_tool_found_again_loads_its_latest_definition(same_turn, found_again, 
     ]
 
 
+@pytest.mark.parametrize(("offered", "loaded", "top_level"), [
+    pytest.param(_NEW_PRICE, [], [_NEW_PRICE["parameters"]], id="changed_since_the_search"),
+    pytest.param(_PRICE, ["get_price"], [], id="same_definition_guard"),
+])
+def test_the_tool_lists_definition_beats_an_older_one_a_search_loaded(offered, loaded, top_level):
+    """A tool offered with another definition than an earlier search loaded stays listed and leaves that output."""
+    body = _body(_searched(), [_SEARCH, _RELAY, ToolInfo(**offered)])
+
+    outputs = [item for item in body["input"] if item.get("type") == "tool_search_output"]
+    assert [tool["name"] for item in outputs for tool in item["tools"]] == loaded
+    assert [tool["parameters"] for tool in body["tools"] if tool.get("name") == "get_price"] == top_level
+
 def test_a_search_result_goes_only_to_its_own_call():
     """A later call that reuses a search call's id gets its own result back as usual."""
     price_call = ToolCall(id="call_1", type="function", name="get_price", arguments='{"code": "ACME"}')
