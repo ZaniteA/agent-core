@@ -415,6 +415,8 @@ def _pdf_text(data_url: str) -> str:
             text = extract_pdf_text(base64.b64decode(payload, validate=True)) or ""
         except (binascii.Error, ValueError):
             text = ""
+        except MemoryError:
+            return ""  # not the PDF's fault, so it isn't cached: the next request reads it again
         _PDF_TEXTS.put(key, text)
     return text
 

@@ -57,15 +57,23 @@ def extract_pdf_text(content: bytes, *, max_tokens: int = PDF_TEXT_MAX_TOKENS) -
     """The text of a whole PDF (see :func:`pdf_pages_text`).
 
     "" when the PDF has no text, as a scanned one; None when it can't be read: reading it raises, as for a
-    damaged or cut-off file, or it has no pages.
+    damaged or cut-off file, or it has no pages. Either failure is logged once as a warning, without the
+    file's content. ``MemoryError`` is raised again after it is logged, since it says nothing about the
+    PDF: the caller decides what the model gets, and doesn't keep that result.
     """
     try:
         with pdfplumber.open(io.BytesIO(content)) as pdf:
-            if not pdf.pages:
-                return None
-            text = pdf_pages_text(pdf, 1, len(pdf.pages), max_tokens=max_tokens)
+            text = pdf_pages_text(pdf, 1, len(pdf.pages), max_tokens=max_tokens) if pdf.pages else None
     except Exception as exc:  # pdfplumber and pdfminer raise many types for a damaged PDF
-        logger.debug("PDF text is not readable: %s", exc)
+        # Only the error's type is logged: its message can quote the file.
+        logger.warning(
+            "A PDF of %d bytes can't be read (%s); a note goes in its place", len(content), type(exc).__name__
+        )
+        if isinstance(exc, MemoryError):
+            raise
+        return None
+    if text is None:
+        logger.warning("A PDF of %d bytes has no pages; a note goes in its place", len(content))
         return None
     # A scanned PDF has page headings and nothing else.
     has_text = any(line and not line.startswith("## Page ") for line in text.splitlines())
