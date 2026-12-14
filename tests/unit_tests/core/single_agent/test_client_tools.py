@@ -844,6 +844,23 @@ async def test_a_client_pdf_is_read_off_the_event_loop(tmp_path, runner, tool, t
 
 
 @pytest.mark.asyncio
+async def test_an_async_complete_set_on_an_instance_is_awaited(tmp_path, runner):
+    tool = SectionTool()
+
+    async def complete(arguments, result, context):
+        return f"done: {result.content}"
+
+    tool.complete = complete
+    agent = make_deep_agent(tmp_path, tools=[tool])
+    llm = _script(create_tool_call_response("edit_section", '{"section": 1}', tool_call_id="call_1"))
+    with scripted(llm):
+        [(_, request)] = pending(await run(agent, "edit", "instance-complete"))
+        await run(agent, by_interrupt_id(request, "edited"), "instance-complete")
+
+    assert tool_results_seen(llm) == [("call_1", "done: edited")]
+
+
+@pytest.mark.asyncio
 async def test_non_object_arguments_fail_the_call(tmp_path, runner):
     tool = SectionTool()
     agent = make_deep_agent(tmp_path, tools=[tool])

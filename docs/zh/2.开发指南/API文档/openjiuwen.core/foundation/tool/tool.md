@@ -247,7 +247,7 @@ class ClientTool(Tool)
 客户端工具基类。构造时使用标记为 `execution="client"` 的卡片（必要时为副本，不修改传入的卡片）。`invoke` 不会被调用。
 
 * **build_request**(arguments: dict, context: ClientToolContext) -> dict：返回客户端执行所需的信息（作为 `client_request` 发给宿主）。抛出 `ClientToolUnavailable(message)` 时调用直接以工具错误结束，不联系客户端（例如没有打开的文档、输入不合法）。可为 `async`。
-* **complete**(arguments: dict, result: ClientToolResult, context: ClientToolContext) -> ToolOutput：把客户端结果变成工具输出；`arguments` 为发给客户端的参数。返回非 `ToolOutput` 时作为结果文本，图片与状态保留。可为 `async`。默认使用 `default_client_output`。
+* **complete**(arguments: dict, result: ClientToolResult, context: ClientToolContext) -> ToolOutput：把客户端结果变成工具输出；`arguments` 为发给客户端的参数。返回非 `ToolOutput` 时作为结果文本，图片与状态保留。可为 `async`。默认使用 `default_client_output`，在工作线程中运行；覆写的 `complete` 在事件循环上运行，而 `default_client_output` 会读取 PDF 的文本、耗时较长，覆写中调用它时应使用 `asyncio.to_thread`。
 
 ### class ClientToolContext
 

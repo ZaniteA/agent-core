@@ -1737,8 +1737,9 @@ class AbilityManager:
         if client_tool is not None:
             context = ClientToolContext(tool_call=tool_call, session=session, agent=ctx.agent, callback_context=ctx)
             # Complete with the arguments the client was asked to run. The default output reads a PDF's
-            # text, which takes time, so it's made off the event loop.
-            if type(client_tool).complete is ClientTool.complete:
+            # text, which takes time, so it's made off the event loop: the default complete runs in a
+            # thread, while one set on a subclass or an instance may be async, so it runs on the loop.
+            if getattr(client_tool.complete, "__func__", None) is ClientTool.complete:
                 raw_output = await asyncio.to_thread(client_tool.complete, answer.request.arguments, result, context)
             else:
                 raw_output = await _maybe_await(client_tool.complete(answer.request.arguments, result, context))
