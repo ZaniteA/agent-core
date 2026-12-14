@@ -432,6 +432,85 @@ async def test_a_tool_the_task_added_found_again_loads_once_through_deepseeks_to
     assert price_tool.codes == ["ACME-7731"]
 
 
+
+class _SymbolPriceTool(_PriceTool):
+    """get_price with another schema: a stock symbol and its exchange."""
+
+    def __init__(self, card_id: str):
+        super().__init__(card_id)
+        self.card.input_params = {
+            "type": "object", "properties": {"symbol": {"type": "string"}, "exchange": {"type": "string"}},
+            "required": ["symbol", "exchange"],
+        }
+
+    async def invoke(self, inputs, **kwargs):
+        self.codes.append(f"{inputs['symbol']}@{inputs['exchange']}")
+        return "12.5"
+
+
+async def _found_then_replaced_on_deepseek(server, agent_id: str):
+    """Run 1 adds get_price {code}, finds it with a search, then pauses; run 2 adds its own get_price."""
+    price_tools = [_PriceTool(f"get_price_{agent_id}_1"), _SymbolPriceTool(f"get_price_{agent_id}_2")]
+    added: list[list[str]] = []
+    agent = None
+
+    def add_price_tool(session):
+        (rail,) = agent.find_rails_by_type((ProgressiveToolRail,))
+        added.append(rail.activate_tools(session, [price_tools[len(added)]]))
+
+    agent = _agent(
+        agent_id, [_LookupTool(f"lookup_code_{agent_id}", add_price_tool), _ConfirmTool(f"confirm_{agent_id}")],
+        client=_DEEPSEEK, model_name="deepseek-flash", progressive_tool_discovered_exposure="auto",
+    )
+    server.add_reply(tool_calls=[FakeToolCall(name="lookup_code", arguments={"company": "ACME"}, call_id="call_1")])
+    server.add_reply(
+        tool_calls=[FakeToolCall(name="", arguments={"query": "stock price"}, call_id="call_2", tool_search=True)]
+    )
+    server.add_reply(tool_calls=[FakeToolCall(name="confirm", arguments={}, call_id="call_3")])
+    await _run(agent, "Price of ACME?", agent_id)
+    run_2_start = len(server.requests)
+    server.add_reply(tool_calls=[FakeToolCall(name="lookup_code", arguments={"company": "BETA"}, call_id="call_4")])
+    server.add_reply(tool_calls=[
+        FakeToolCall(name="get_price", arguments={"symbol": "BETA", "exchange": "XNAS"}, call_id="call_5")
+    ])
+    server.add_reply(text="BETA trades at 12.5.")
+    await _run(agent, "Price of BETA on XNAS?", agent_id)
+    return agent, price_tools, [request.body for request in server.requests[run_2_start:]]
+
+
+def _loaded(body: dict[str, Any]) -> list[str]:
+    outputs = [item for item in body["input"] if item.get("type") == "tool_search_output"]
+    return [tool["name"] for item in outputs for tool in item["tools"]]
+
+
+@pytest.mark.asyncio
+async def test_a_later_runs_own_tool_beats_the_one_its_session_found_on_deepseek(fake_model_server, runner):
+    """The tool list's current definition wins over an older one that a search in the history loaded."""
+    _agent_instance, price_tools, run_2 = await _found_then_replaced_on_deepseek(fake_model_server, "found_replaced")
+
+    for body in run_2[1:]:
+        offered = [sorted(tool["parameters"]["properties"]) for tool in body["tools"]
+                   if tool.get("name") == "get_price"]
+        assert (_loaded(body), offered) == ([], [["exchange", "symbol"]])
+    assert [tool.codes for tool in price_tools] == [[], ["BETA@XNAS"]]
+
+
+@pytest.mark.asyncio
+async def test_a_call_to_a_released_tool_still_loaded_on_deepseek_says_it_is_gone(fake_model_server, runner):
+    """A tool found by search stays loaded from the history after its run lets go of it; a call to it says so."""
+    agent, _price_tools, _run_2 = await _found_then_replaced_on_deepseek(fake_model_server, "found_released")
+    fake_model_server.add_reply(
+        tool_calls=[FakeToolCall(name="get_price", arguments={"code": "ACME-7731"}, call_id="call_6")]
+    )
+    fake_model_server.add_reply(text="get_price is gone.")
+
+    await _run(agent, "And ACME again?", "found_released")
+
+    first, last = (request.body for request in fake_model_server.requests[-2:])
+    refused = next(item for item in last["input"] if item.get("call_id") == "call_6" and "output" in item)
+    assert _loaded(first) == ["get_price"]
+    assert "no longer available" in str(refused["output"])
+
 @pytest.mark.asyncio
 async def test_a_found_tool_that_changed_loads_its_new_definition_when_found_again(fake_model_server, runner):
     """On DeepSeek the search again that the rail asks for brings the tool's new definition."""
