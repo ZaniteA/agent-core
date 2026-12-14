@@ -293,24 +293,23 @@ def test_glm_files_in_bare_base64_get_the_type_their_first_bytes_show():
     ]
 
 
-@pytest.mark.parametrize("row", ["openai", "chatgpt", "openrouter", "zhipu"])
-def test_bare_base64_in_lines_goes_as_a_data_url_without_its_line_breaks(row):
-    # base64.encodebytes gives lines of 76 characters; both OpenAI hosts refused them in a data URL (HTTP 400).
-    in_lines = base64.encodebytes(_PDF).decode()
-    part = {"type": "input_file", "filename": "q3.pdf", "file_data": in_lines}
-
-    sent = _input(row, [UserMessage(content=[part])])[0]["content"]
-
-    assert "\n" in in_lines
-    assert [item["file_data"] for item in sent] == [_PDF_URL]
-
-
 _LINE_BREAKS = pytest.mark.parametrize("line_break", ["\n", "\r\n", "\t"], ids=["lf", "crlf", "tab"])
 
 
 def _in_lines(b64: str, line_break: str) -> str:
     """``b64`` with ``line_break`` after every 16 characters: base64.encodebytes writes LF lines, MIME CRLF lines."""
     return "".join(b64[start:start + 16] + line_break for start in range(0, len(b64), 16))
+
+
+@_LINE_BREAKS
+@pytest.mark.parametrize("row", ["openai", "chatgpt", "openrouter", "zhipu"])
+def test_bare_base64_in_lines_goes_as_a_data_url_without_its_line_breaks(row, line_break):
+    # Both OpenAI hosts refused base64 in lines in a data URL (HTTP 400).
+    part = {"type": "input_file", "filename": "q3.pdf", "file_data": _in_lines(_BARE_PDF, line_break)}
+
+    sent = _input(row, [UserMessage(content=[part])])[0]["content"]
+
+    assert [item["file_data"] for item in sent] == [_PDF_URL]
 
 
 @_LINE_BREAKS
@@ -772,6 +771,40 @@ def test_a_data_url_type_wins_over_the_format_name_on_other_rows():
     assert _input("openrouter", [UserMessage(content=[part])], model="google/gemini-3-flash")[0]["content"] == [
         {"type": "input_audio", "input_audio": {"data": "AAAA", "format": "mp3"}},
     ]
+
+
+@pytest.mark.parametrize(
+    ("row", "model", "part", "sent"),
+    [
+        pytest.param(
+            "openai", "gpt-6.3-astra",
+            {"type": "input_audio", "input_audio": {"data": f"{_OCTET}AAAA", "format": "wav"}},
+            {"type": "input_audio", "audio_url": _WAV_URL},
+            id="octet_stream_data",
+        ),
+        pytest.param(
+            "chatgpt", "gpt-6.3-astra",
+            {"type": "input_audio", "audio_url": f"{_OCTET}AAAA", "format": {"type": "audio/mpeg"}},
+            {"type": "input_audio", "audio_url": "data:audio/mpeg;base64,AAAA", "format": {"type": "audio/mpeg"}},
+            id="octet_stream_audio_url",
+        ),
+        pytest.param(
+            "chatgpt", "gpt-6.3-astra",
+            {"type": "input_audio", "input_audio": {"data": "data:audio/x-unknown;base64,AAAA", "format": "mp3"}},
+            {"type": "input_audio", "audio_url": "data:audio/mpeg;base64,AAAA"},
+            id="unknown_type",
+        ),
+        pytest.param(
+            "openrouter", "google/gemini-3-flash",
+            {"type": "input_audio", "audio_url": f"{_OCTET}AAAA", "format": {"type": "audio/wav"}},
+            {"type": "input_audio", "input_audio": {"data": "AAAA", "format": "wav"}},
+            id="octet_stream_on_openrouter",
+        ),
+    ],
+)
+def test_an_untyped_audio_data_url_keeps_the_declared_format(row, model, part, sent):
+    # Only a known audio type in the data URL wins; application/octet-stream or an unknown one says nothing.
+    assert _input(row, [UserMessage(content=[part])], model=model)[0]["content"] == [sent]
 
 
 @_ASTRA_ROWS
