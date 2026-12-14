@@ -354,6 +354,8 @@ class openjiuwen.core.foundation.llm.model_clients.responses_model_client.Respon
 
 `init_model(api_mode=...)` 与 `ReActAgentConfig.configure_model_client(api_mode=...)` 用于选择模式；未设置时为 Chat Completions。Responses 模式下，GLM 的 Chat Completions 地址（`open.bigmodel.cn` 或 `api.z.ai` 上的 `.../paas/v4`）在构造客户端时即被拒绝，错误信息会给出 GLM 的 Responses 地址。`/responses` 返回 404 或 405 时，错误信息会提示检查 `api_base`。
 
+在 DeepSeek 的 deepseek-flash 上，以 `ToolSearchInfo`（用于搜索其他工具的工具的 `ToolInfo`）传入的工具声明为 DeepSeek 由客户端执行的 `tool_search`，模型返回的 `tool_search_call` 作为对该工具的普通调用返回。之后的请求把该调用作为 `tool_search_call` 输入项发回，把其结果作为 `tool_search_output` 输入项发回，加载结果消息 `metadata["loaded_tools"]` 列出的工具（每个含 `name`、`description` 与 `parameters`）。加载的工具不加入顶层 `tools` 列表，因此提示已缓存的开头保持不变。同一请求中每个工具只加载一次，因为 DeepSeek 会拒绝重复加载同一名称的请求。工具也只按其当前定义加载：之后的搜索以变化后的定义找到它，或顶层列表以不同定义携带它时，改从那里加载，并从较早的输出项中移除。请求随之从该输出项起发生变化，只有它之前的部分能命中缓存。除此之外较早的输出项按原样发回，因此应用已不再提供的工具仍保持加载；应用需拒绝对它的调用，`ProgressiveToolRail` 即如此处理。发回的只有工具，不含结果文本。设置 `extensions.responses.tool_search: "off"` 可对该模型关闭此行为；请求被拒绝时不会重试。在其他情况下，`ToolSearchInfo` 作为普通函数工具发送。
+
 **参数**：
 
 * **model_config**(ModelRequestConfig)：模型请求参数。
