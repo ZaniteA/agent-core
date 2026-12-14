@@ -108,7 +108,9 @@ class PlaywrightClient(McpClient):
         try:
             logger.info(f"Calling browser tool '{tool_name}' with arguments: {arguments}")
             tool_result = await self._session.call_tool(tool_name, arguments=arguments)
-            result_content = extract_mcp_tool_result_content(
+            # Off the event loop: reading a PDF's text takes time.
+            result_content = await asyncio.to_thread(
+                extract_mcp_tool_result_content,
                 tool_result,
                 include_image_content=self._include_image_content,
                 tool_name=tool_name,

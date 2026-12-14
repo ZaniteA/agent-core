@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 # coding: utf-8
 # Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
+import asyncio
 import base64
 import sys
 import types
@@ -20,6 +21,7 @@ from openjiuwen.core.foundation.tool.mcp.client.streamable_http_client import (
 from openjiuwen.core.runner import Runner
 from openjiuwen.core.runner.resources_manager.resource_manager import ResourceMgr
 from openjiuwen.core.runner.resources_manager.tool_manager import ToolMgr
+from tests.unit_tests.fixtures.slow_pdf_text import SlowPdfText
 from tests.unit_tests.fixtures.tiny_pdf import tiny_pdf
 
 
@@ -507,6 +509,30 @@ class TestMcpToolResultExtraction(unittest.TestCase):
         raw = CallToolResult(content=[TextContent(type="text", text=message)], isError=False)
 
         self.assertEqual(extract_mcp_tool_result_content(raw), message)
+
+
+class TestMcpToolResultOffTheEventLoop(unittest.IsolatedAsyncioTestCase):
+    async def test_every_client_reads_a_pdf_off_the_event_loop(self):
+        from mcp.types import BlobResourceContents, CallToolResult, EmbeddedResource
+
+        from openjiuwen.core.foundation.tool import attachments
+        from openjiuwen.core.foundation.tool.mcp.client.playwright_client import PlaywrightClient
+        from openjiuwen.core.foundation.tool.mcp.client.sse_client import SseClient
+        from openjiuwen.core.foundation.tool.mcp.client.stdio_client import StdioClient
+
+        pdf = base64.b64encode(tiny_pdf("The code is K7")).decode()
+        resource = BlobResourceContents(uri="file:///data/q3.pdf", mimeType="application/pdf", blob=pdf)
+        tool_result = CallToolResult(content=[EmbeddedResource(type="resource", resource=resource)])
+        for client_class in (SseClient, StdioClient, StreamableHttpClient, PlaywrightClient):
+            with self.subTest(client=client_class.__name__):
+                client = client_class(McpServerConfig(server_name="files", server_path="http://localhost:1"))
+                client._session = SimpleNamespace(call_tool=AsyncMock(return_value=tool_result))
+                reader = SlowPdfText()
+                with patch.object(attachments, "extract_pdf_text", reader.read):
+                    result, _ = await asyncio.gather(client.call_tool("fetch_report", {}), reader.release())
+
+                self.assertEqual(reader.free, [True])
+                self.assertEqual([item["filename"] for item in result.data["multimodal"]], ["q3.pdf"])
 
 
 class TestMcpModelToolNameHelpers(unittest.TestCase):

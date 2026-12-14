@@ -8,6 +8,7 @@ handler and resume path) with a scripted model.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 from typing import Any, List
@@ -50,6 +51,7 @@ from tests.unit_tests.fixtures.deep_agent_interrupts import (
     tool_results_seen,
 )
 from tests.unit_tests.fixtures.mock_llm import MockLLMModel, create_text_response, create_tool_call_response
+from tests.unit_tests.fixtures.slow_pdf_text import SlowPdfText
 from tests.unit_tests.fixtures.tiny_pdf import tiny_pdf
 
 PNG_DATA_URL = (
@@ -765,6 +767,38 @@ async def test_complete_returning_text_keeps_the_images(tmp_path, runner):
 
     assert tool_results_seen(llm) == [("call_1", "done: section")]
     assert _image_urls(llm) == [PNG_DATA_URL]
+
+
+class TextCompleteTool(SectionTool):
+    def complete(self, arguments, result, context):
+        return "done"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool", "text"),
+    [
+        pytest.param(SectionTool(), "Exported.", id="default_complete"),
+        pytest.param(TextCompleteTool(), "done", id="complete_returns_text"),
+        pytest.param(ServerToolMarkedClient(), "Exported.", id="card_only"),
+    ],
+)
+async def test_a_client_pdf_is_read_off_the_event_loop(tmp_path, runner, tool, text):
+    from openjiuwen.core.foundation.tool import attachments
+
+    agent = make_deep_agent(tmp_path, tools=[tool])
+    llm = _script(create_tool_call_response(tool.card.name, "{}", tool_call_id="call_1"))
+    pdf_url = "data:application/pdf;base64," + base64.b64encode(tiny_pdf("The code is K7")).decode()
+    pdf = {"type": "file", "file": {"filename": "q3.pdf", "file_data": pdf_url}}
+    answer = {"content": [{"type": "text", "text": "Exported."}, pdf]}
+    reader = SlowPdfText()
+    with scripted(llm), patch.object(attachments, "extract_pdf_text", reader.read):
+        [(_, request)] = pending(await run(agent, "export", "pdf-off-loop"))
+        await asyncio.gather(run(agent, by_interrupt_id(request, answer), "pdf-off-loop"), reader.release())
+
+    assert reader.free == [True]
+    [(_, content)] = tool_results_seen(llm)
+    assert content.startswith(f"{text}\n\n[File ")
 
 
 @pytest.mark.asyncio
