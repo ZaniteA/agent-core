@@ -135,20 +135,28 @@ class MultimodalContextSummarizerRail(AgentRail):
     def _archive_old_attachments(self, ctx: AgentCallbackContext) -> None:
         """Stop sending the files, audio and video of older turns, keeping as many turns as screenshots.
 
-        A tool's file keeps its text or note in the tool message; a user's part becomes a placeholder.
+        A turn is what one model call is given: the messages after the previous call, such as the
+        results of its parallel tool calls (one tool message each). The newest turn, which the model
+        hasn't seen yet, is always kept. A tool's file keeps its text or note in the tool message; a
+        user's part becomes a placeholder.
         """
         all_msgs = ctx.context.get_messages()
-        indices: list[int] = []
+        turns: dict[int, list[int]] = {}
+        last_call = -1
         for i, msg in enumerate(all_msgs or []):
-            if _has_attachments(msg) and getattr(msg, "name", None) not in self._protected_user_message_names:
-                indices.append(i)
-        if len(indices) <= self._screenshots_to_keep:
+            if msg.role == "assistant":
+                last_call = i
+            elif _has_attachments(msg) and getattr(msg, "name", None) not in self._protected_user_message_names:
+                turns.setdefault(last_call, []).append(i)
+        keep = max(self._screenshots_to_keep, 1 if last_call in turns else 0)
+        if len(turns) <= keep:
             return
-        old_indices = indices[: -self._screenshots_to_keep] if self._screenshots_to_keep else indices
-        for index in old_indices:
-            _archive_attachments(all_msgs[index])
+        old_turns = list(turns.values())[: len(turns) - keep]
+        for turn in old_turns:
+            for index in turn:
+                _archive_attachments(all_msgs[index])
         ctx.context.set_messages(all_msgs)
         logger.info(
             "[MultimodalContextSummarizerRail] stopped sending files, audio and video in %s older turn(s)",
-            len(old_indices),
+            len(old_turns),
         )
