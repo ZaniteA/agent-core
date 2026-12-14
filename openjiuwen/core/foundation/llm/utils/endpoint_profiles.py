@@ -94,8 +94,8 @@ class ResponsesEndpointRules(BaseModel):
         tool_result_files: A tool's PDFs go natively, as ``input_file`` parts inside its
             ``function_call_output``, rather than as their text.
         user_files: ``input_file`` parts are taken in user messages; elsewhere a file goes as its text.
-        file_data_url: How an ``input_file`` carries its bytes: True, a filename and a data URL;
-            False, bare base64 and no filename (GLM).
+        file_names: An ``input_file`` carries the file's name next to its data URL; False leaves the
+            name out (GLM, whose ``input_file`` has no field for it).
         audio: Which models take audio in user messages: True for all, or model-name prefixes.
         video: Which models take video in user messages, in the same form.
         audio_part: The audio part's shape: ``"nested"``, ``input_audio`` holding ``data`` and
@@ -116,7 +116,7 @@ class ResponsesEndpointRules(BaseModel):
     images_need_data_url: bool = False
     tool_result_files: bool = False
     user_files: bool = False
-    file_data_url: bool = True
+    file_names: bool = True
     audio: bool | tuple[str, ...] = False
     video: bool | tuple[str, ...] = False
     audio_part: Literal["nested", "flat"] = "nested"
@@ -264,6 +264,8 @@ ENDPOINT_PROFILES: dict[str, EndpointProfile] = {
     "qianfan": EndpointProfile(name="qianfan"),
     "volcengine": EndpointProfile(name="volcengine"),
     # Zhipu documents a text-only function_call_output, so its tool images stay in a separate message.
+    # Its Responses page asks for "file base64" with no example; its Chat page for a data URL, which is
+    # sent here, since input_file has no field for the type (not checked live).
     "zhipu": EndpointProfile(
         name="zhipu",
         responses_rules=ResponsesEndpointRules(
@@ -271,7 +273,7 @@ ENDPOINT_PROFILES: dict[str, EndpointProfile] = {
             reasoning_replay="text",
             image_limits=_ZHIPU_IMAGE_LIMITS,
             user_files=True,
-            file_data_url=False,
+            file_names=False,
             attachment_limits=_ZHIPU_ATTACHMENT_LIMITS,
         ),
     ),

@@ -149,7 +149,7 @@ _USER_FILE = {"type": "file", "file": {"filename": "q3.pdf", "file_data": _PDF_U
     [
         ("openai", {"type": "input_file", "filename": "q3.pdf", "file_data": _PDF_URL}),
         ("openrouter", {"type": "input_file", "filename": "q3.pdf", "file_data": _PDF_URL}),
-        ("zhipu", {"type": "input_file", "file_data": base64.b64encode(_PDF).decode()}),
+        ("zhipu", {"type": "input_file", "file_data": _PDF_URL}),
         ("deepseek", {"type": "input_text", "text": _PDF_TEXT}),
         ("default", {"type": "input_text", "text": _PDF_TEXT}),
     ],
@@ -160,6 +160,15 @@ def test_user_files_go_natively_where_accepted_and_as_text_elsewhere(row, expect
     assert _input(row, [UserMessage(content=content)])[0]["content"] == [
         {"type": "input_text", "text": "Summarise this."},
         expected,
+    ]
+
+
+def test_glm_files_go_as_a_data_url_without_their_name():
+    # GLM's input_file has no field for the name; its Chat page asks for a data URL (not checked live).
+    part = {"type": "input_file", "filename": "q3.pdf", "file_data": _PDF_URL}
+
+    assert _input("zhipu", [UserMessage(content=[part])])[0]["content"] == [
+        {"type": "input_file", "file_data": _PDF_URL},
     ]
 
 
