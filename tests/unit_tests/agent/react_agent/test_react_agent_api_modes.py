@@ -62,7 +62,7 @@ _IMAGE_URL = "data:image/png;base64,iVBORw0KGgo="
 _ANSWER = "A cat sits on a mat."
 _CAMERA_PARAMS = {"type": "object", "properties": {"label": {"type": "string"}}, "required": ["label"]}
 _AUDIO_BASE64 = "UklGRiQAAABXQVZF"  # the start of a WAV file
-_PDF_BASE64 = "JVBERi0xLjQK"  # the start of a PDF file
+_PDF_BASE64 = base64.b64encode(tiny_pdf("")).decode()  # a page with no text, as a scan has
 
 # Top-level request keys that only one protocol uses.
 _CHAT_ONLY_KEYS = frozenset(
@@ -392,7 +392,7 @@ _FILE_NOTE = (
 async def test_mcp_audio_and_file_reach_the_model_as_a_note_or_the_file(
     fake_model_server, runner, api_mode, api_base, expected,
 ):
-    # Audio becomes a note everywhere; the PDF (too short to have text) a note, or the file itself
+    # Audio becomes a note everywhere; the PDF (a page with no text) a note, or the file itself
     # where the provider takes files in tool results. No base64 data reaches the tool text.
     client = StdioClient(
         McpServerConfig(

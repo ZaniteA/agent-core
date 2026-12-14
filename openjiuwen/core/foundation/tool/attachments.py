@@ -136,7 +136,8 @@ def make_tool_attachment(
         source: Who made the attachment, shown to the model with it.
         source_path: What the attachment is (a file path, a tool name), shown after ``source``.
         text: What the model reads where the file can't go natively. For a PDF it is extracted from
-            the file when not given; other files without it get a note.
+            the file when not given; other files without it get a note. A PDF read here that can't be
+            read (damaged or cut off) is marked ``unreadable`` and goes as a note on every row.
 
     Returns:
         The item, to put in the result's ``multimodal`` list (see :func:`tool_output_with_attachments`).
@@ -180,6 +181,8 @@ def make_tool_attachment(
     }
     if text is None and mime == "application/pdf":
         text = extract_pdf_text(raw)
+        if text is None:
+            item["unreadable"] = True  # a provider refuses such a file, so it is never sent natively
     if text:
         item["text"] = text
     return item
@@ -218,6 +221,8 @@ def attachment_fallback(item: Mapping[str, Any], *, too_large: bool = False, rea
         reason = f"it's over this model's size limit for {kinds}"
     elif reason is None:
         reason = f"this model can't take {kinds} here"
+    if kind == "file" and item.get("unreadable"):
+        return f"[File {label} not attached: it can't be read and may be damaged.]"
     if kind == "file" and item.get("text"):
         return f"[File {label} shown as its text: {reason}.]\n{item['text']}"
     if kind == "file":
