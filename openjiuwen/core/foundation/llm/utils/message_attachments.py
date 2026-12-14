@@ -11,7 +11,8 @@ a file goes as its text (PDFs) or a note, audio and video as a note. Nothing is 
   message's metadata. :func:`tool_output_with_files` swaps the text for the file where the rules
   row takes files in tool results. No provider in scope takes audio or video there.
 - A user's attachments in Responses mode: :func:`user_attachment_part` sends a file, audio or video
-  part natively where the rules row takes it, and as text or a note elsewhere. Reading a PDF's text
+  part natively where the rules row takes it, and as text or a note elsewhere; a file given by URL
+  or ID goes as it is. Reading a PDF's text
   takes time, so the client builds such a request off the event loop (:func:`reads_user_files`).
 - A file, audio or video over the row's size limits (``attachment_limits``) goes as text or a note too.
 - Logs and an agent's observations leave the stored files out (:func:`without_tool_attachments`,
@@ -197,14 +198,19 @@ def _user_file_part(part: dict[str, Any], rules: ResponsesEndpointRules) -> dict
     fields = part.get("file") if part.get("type") == "file" and isinstance(part.get("file"), dict) else part
     filename = fields.get("filename")
     file_data = fields.get("file_data")
-    too_large = isinstance(file_data, str) and _file_too_large(file_data, rules)
+    has_bytes = isinstance(file_data, str) and bool(file_data)
+    too_large = has_bytes and _file_too_large(file_data, rules)
+    reference = {key: fields[key] for key in ("file_id", "file_url") if fields.get(key)}
     if rules.user_files and not too_large:
         if part.get("type") == "input_file" and rules.file_data_url:
             return dict(part)
-        if isinstance(file_data, str) and file_data:
+        if has_bytes:
             return _input_file(filename, file_data, rules)
-        reference = {key: fields[key] for key in ("file_id", "file_url") if fields.get(key)}
         return {"type": "input_file", **reference}
+    if reference and not has_bytes:
+        # A file given by URL or ID has no bytes to read as text, so it goes as it is: DashScope
+        # documents file URLs, and DeepSeek the IDs of uploaded files.
+        return dict(part) if part.get("type") == "input_file" else {"type": "input_file", **reference}
     mime_type = _data_url_type(file_data) if isinstance(file_data, str) else ""
     text = _pdf_text(file_data) if mime_type == "application/pdf" else ""
     item = {"type": "file", "filename": filename, "mime_type": mime_type or None, "text": text}
