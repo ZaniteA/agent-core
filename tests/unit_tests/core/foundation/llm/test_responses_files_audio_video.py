@@ -464,6 +464,18 @@ _VIDEO_LINKS_NOTE = "[Video attachment (video/mp4) not attached: only video link
             {"type": "input_text", "text": _VIDEO_TAKEN_NOTE},
             id="openai",
         ),
+        pytest.param(
+            "chatgpt", "gpt-6.3-astra",
+            {"type": "input_audio", "audio_url": f"data:audio/wav;base64,{_WAV}"},
+            {"type": "input_text", "text": _VIDEO_TAKEN_NOTE},
+            id="chatgpt_astra",
+        ),
+        pytest.param(
+            "chatgpt", "gpt-5.6-luna",
+            {"type": "input_text", "text": _AUDIO_TAKEN_NOTE},
+            {"type": "input_text", "text": _VIDEO_TAKEN_NOTE},
+            id="chatgpt",
+        ),
     ],
 )
 def test_user_audio_and_video_go_natively_where_accepted_and_as_a_note_elsewhere(row, model, audio, video):
@@ -485,7 +497,10 @@ def test_a_video_link_goes_as_it_is_to_qwen_omni():
     ]
 
 
-@pytest.mark.parametrize(("row", "model"), [("openai", "gpt-6.3-astra"), ("openrouter", "google/gemini-3-flash")])
+@pytest.mark.parametrize(
+    ("row", "model"),
+    [("openai", "gpt-6.3-astra"), ("chatgpt", "gpt-6.3-astra"), ("openrouter", "google/gemini-3-flash")],
+)
 def test_audio_links_get_a_note_where_only_base64_audio_is_taken(row, model):
     # OpenAI's audio_url takes only a data URL: "Remote URLs are not supported."
     link = {"type": "input_audio", "input_audio": {"audio_url": "https://example.com/memo.wav", "format": "wav"}}
