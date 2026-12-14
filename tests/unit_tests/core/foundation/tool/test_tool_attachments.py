@@ -122,10 +122,13 @@ def test_attachments_the_model_cant_take_become_their_text_or_a_note(item, fallb
 
 
 @pytest.mark.parametrize(
-    "data",
-    [b"plain bytes", "https://example.com/a.pdf", "@@not base64@@"],
-    ids=["unknown_type", "url", "bad_base64"],
+    ("data", "reason"),
+    [
+        pytest.param(b"plain bytes", "type is not recognised", id="unknown_type"),
+        pytest.param("https://example.com/a.pdf", "URL is not downloaded", id="url"),
+        pytest.param("@@not base64@@", "attachment is not valid base64", id="bad_base64"),
+    ],
 )
-def test_unusable_attachments_are_refused(data):
-    with pytest.raises(BaseError):
+def test_unusable_attachments_are_refused(data, reason):
+    with pytest.raises(BaseError, match=reason):
         make_tool_attachment(data)

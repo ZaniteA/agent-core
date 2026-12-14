@@ -159,7 +159,7 @@ def make_tool_attachment(
                 StatusCode.TOOL_ATTACHMENT_INVALID,
                 reason="an attachment URL is not downloaded; pass the bytes, base64 text or a data URL",
             )
-        mime = mime or _sniffed_attachment_type(_base64_prefix(encoded))
+        mime = mime or _sniffed_attachment_type(_decoded(encoded[:16]))
     else:
         raise_error(
             StatusCode.TOOL_ATTACHMENT_INVALID,
