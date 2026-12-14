@@ -77,6 +77,30 @@ i18n、工具生命周期。`tools/` 是 harness 最大的子模块（130 文件
    调用 schema 或单工具授权指纹。
    索引版本必须包含这些发现元数据，原地修改别名也会触发重建。未声明或格式错误时保持
    原名称、描述和参数的旧检索行为。
+   找到的工具与任务中途新增的工具：
+   - 暴露方式：`DeepAgentConfig.progressive_tool_discovered_exposure`。`relay`（默认）只经
+     `tool_call`；`direct` 把本会话找到的工具按找到顺序追加到工具列表，按自身名称调用，`tool_call`
+     保留作兜底；`auto` 在会话首次模型调用时判定一次并存入会话状态，请求计划能原位接收找到的工具时
+     （Responses 模式下原位宣告新增工具，或如 deepseek-flash 经客户端执行的工具搜索加载）取 direct，
+     否则取 relay。
+   - 校验：直调与 `tool_call` 同样校验仍已注册、仍为 deferred、单工具指纹未变，不满足即不再提供，
+     直调被拒；提供的工具使用 card 的当前定义。direct 模式下 `tool_search` 以 `ToolSearchInfo` 交给
+     模型，结果消息的 `metadata["loaded_tools"]` 列出通过校验的找到的工具；relay 模式不写该列表。
+   - `activate_tools(session, names)`：供 rail 或外部应用把工具加入单个运行中的任务，任何模式下都
+     生效。拒绝未知工具、已对所有会话可见的工具和 `tool_search` / `tool_call`，任一条目被拒时整批
+     不生效；注册失败时整批撤销，恢复 card 与被替换的工具；rail `uninit` 时撤销其余注册。对本 agent
+     新的 `Tool` 以 deferred 注册并只归属该会话，不进入目录、共享 BM25 索引和目录指纹，只有该会话的
+     搜索能找到它，其他会话直调按未知工具拒绝。
+   - 生命周期：运行结束时释放会话持有的新工具，无会话持有即注销（校验 card 身份）；按名称激活的
+     已注册隐藏工具在会话余下的运行中保持激活。会话状态留有暂停状态（`INTERRUPTION_KEY`）时运行视为
+     暂停，工具保留给下一次运行：agent 用下一次运行的任何输入回答暂停的调用，再次请求输入时继续保留。
+     下一次运行可用同名 `Tool` 替换只有本会话持有的保留工具，其他会话持有或本会话运行中激活的同名
+     工具仍被拒绝。会话不再运行时保留到 rail 移除。持有按会话计：同一会话的两次运行重叠时，先结束的
+     运行释放全部这些工具，因此一个会话同一时间应只运行一个任务。
+   - 已释放的名称记入会话状态，对其直调（如 DeepSeek 上仍从历史中加载的工具）返回“已不可用、请重新
+     搜索”的工具错误，而非“未知工具”；会话再次持有某名称时将其移出记录。
+   - 已知限制：持有新工具的会话每次搜索都在整个 deferred 目录上重建 BM25 索引，不做缓存；已释放名称
+     的记录不设上限，随会话状态保存。
 4. **工具分组簇**：
    - web：`create_web_tools()`（fetch / free_search / paid_search）+ `WebFreeSearchTool` /
      `WebFetchWebpageTool`；`is_free_search_enabled()` / `is_paid_search_enabled()` 门控。
