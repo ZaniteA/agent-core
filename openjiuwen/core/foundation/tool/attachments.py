@@ -180,7 +180,10 @@ def make_tool_attachment(
         "data_url": f"data:{mime};base64,{encoded}",
     }
     if text is None and mime == "application/pdf":
-        text = extract_pdf_text(raw)
+        try:
+            text = extract_pdf_text(raw)
+        except MemoryError:
+            text = None  # the item is made once, so it gets the note
         if text is None:
             item["unreadable"] = True  # a provider refuses such a file, so it is never sent natively
     if text:

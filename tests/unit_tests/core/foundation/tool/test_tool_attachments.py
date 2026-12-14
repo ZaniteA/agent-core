@@ -10,6 +10,7 @@ import pytest
 
 from openjiuwen.core.common.exception.errors import BaseError
 from openjiuwen.core.foundation.tool import make_tool_attachment, make_tool_image, tool_output_with_attachments
+from openjiuwen.core.foundation.tool import pdf_text
 from openjiuwen.core.foundation.tool.attachments import attachment_fallback, tool_result_attachments
 from openjiuwen.core.single_agent.agents.react_agent import ReActAgent
 from tests.unit_tests.fixtures.tiny_pdf import PDF_DAMAGE, cut_pdf, damaged_pdf, fuzzed_pdf, tiny_pdf
@@ -146,6 +147,43 @@ def test_a_pdf_that_cant_be_read_is_marked_and_gets_its_own_note(damage):
     assert attachment_fallback(report) == (
         "[File q3.pdf (application/pdf) not attached: it can't be read and may be damaged.]"
     )
+
+
+class _Log:
+    def __init__(self):
+        self.warnings = []
+
+    def warning(self, message, *args):
+        self.warnings.append(message % args)
+
+
+@pytest.mark.parametrize(
+    ("damage", "why"),
+    [("cut_off", "can't be read (PdfminerException)"), ("no_pages", "has no pages")],
+)
+def test_a_pdf_that_cant_be_read_is_logged_once_as_a_warning_without_its_content(monkeypatch, damage, why):
+    log = _Log()
+    monkeypatch.setattr(pdf_text, "logger", log)
+    pdf = _UNREADABLE_PDFS[damage]
+
+    make_tool_attachment(pdf, source_path="/data/q3.pdf")
+
+    assert log.warnings == [f"A PDF of {len(pdf)} bytes {why}; a note goes in its place"]
+
+
+def test_a_pdf_read_that_runs_out_of_memory_gets_the_note(monkeypatch):
+    def out_of_memory(*_args, **_kwargs):
+        raise MemoryError
+
+    log = _Log()
+    monkeypatch.setattr(pdf_text, "logger", log)
+    monkeypatch.setattr(pdf_text.pdfplumber, "open", out_of_memory)
+    pdf = tiny_pdf("The code is K7")
+
+    report = make_tool_attachment(pdf, source_path="/data/q3.pdf")
+
+    assert report["unreadable"] is True
+    assert log.warnings == [f"A PDF of {len(pdf)} bytes can't be read (MemoryError); a note goes in its place"]
 
 
 @pytest.mark.parametrize(

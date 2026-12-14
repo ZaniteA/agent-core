@@ -34,7 +34,7 @@ from openjiuwen.core.foundation.llm.utils.message_attachments import (
 )
 from openjiuwen.core.foundation.llm.utils.responses_plan import resolve_request_plan
 from openjiuwen.core.foundation.llm.utils.responses_utils import build_request_body
-from openjiuwen.core.foundation.tool import make_tool_attachment, tool_output_with_attachments
+from openjiuwen.core.foundation.tool import make_tool_attachment, pdf_text, tool_output_with_attachments
 from openjiuwen.core.foundation.tool.pdf_text import extract_pdf_text
 from tests.unit_tests.fixtures.fake_llm_servers import fake_model_server  # noqa: F401  (a fixture)
 from tests.unit_tests.fixtures.tiny_pdf import cut_pdf, damaged_pdf, fuzzed_pdf, tiny_pdf
@@ -267,6 +267,26 @@ def test_a_user_pdf_is_read_once_and_only_its_text_is_kept(monkeypatch):
         assert content == [{"type": "input_text", "text": _PDF_TEXT}]
     assert reads == [_PDF], "read once: every request resends the history"
     assert message_attachments._PDF_TEXTS.values() == ["## Page 1\nThe code is K7-QX2"], "no copy of the PDF"
+
+
+def test_a_user_pdf_read_that_runs_out_of_memory_is_read_again_next_time(monkeypatch):
+    message_attachments._PDF_TEXTS.clear()
+    real_open, calls = pdf_text.pdfplumber.open, []
+
+    def out_of_memory_once(*args, **kwargs):
+        calls.append(args)
+        if len(calls) == 1:
+            raise MemoryError
+        return real_open(*args, **kwargs)
+
+    monkeypatch.setattr(pdf_text.pdfplumber, "open", out_of_memory_once)
+    report = {"type": "file", "file": {"filename": "q3.pdf", "file_data": _PDF_URL}}
+    note = "[File q3.pdf (application/pdf) not attached: this model can't take files here, and it has no text to show.]"
+
+    first, second = (_input("default", [UserMessage(content=[report])])[0]["content"] for _ in range(2))
+
+    assert first == [{"type": "input_text", "text": note}]
+    assert second == [{"type": "input_text", "text": _PDF_TEXT}], "the failed read wasn't cached"
 
 
 def test_a_damaged_user_pdf_becomes_a_note_on_every_request():
