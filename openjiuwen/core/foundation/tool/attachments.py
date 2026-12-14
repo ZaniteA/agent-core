@@ -313,7 +313,9 @@ def _is_attachment_item(item: Any) -> bool:
     )
 
 
-def _sniffed_attachment_type(data: bytes) -> str:
+def sniffed_attachment_type(data: bytes) -> Optional[str]:
+    """The MIME type an attachment's first bytes (12 are enough) show, as :func:`make_tool_attachment`
+    reads them; None when they show none."""
     for signature, mime in _IMAGE_SIGNATURES + _ATTACHMENT_SIGNATURES:
         if data.startswith(signature):
             return mime
@@ -321,7 +323,11 @@ def _sniffed_attachment_type(data: bytes) -> str:
         return "image/webp" if data[8:12] == b"WEBP" else "audio/wav"
     if data[4:8] == b"ftyp" and data[8:12] in _MP4_VIDEO_BRANDS:
         return _MP4_VIDEO_BRANDS[data[8:12]]
-    return raise_error(
+    return None
+
+
+def _sniffed_attachment_type(data: bytes) -> str:
+    return sniffed_attachment_type(data) or raise_error(
         StatusCode.TOOL_ATTACHMENT_INVALID,
         reason="the attachment type is not recognised; pass mime_type",
     )

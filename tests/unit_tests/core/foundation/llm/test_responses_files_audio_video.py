@@ -277,6 +277,62 @@ def test_a_glm_file_given_by_url_goes_without_its_name():
     ]
 
 
+_BARE_PDF = base64.b64encode(_PDF).decode()
+
+
+def test_glm_files_in_bare_base64_get_the_type_their_first_bytes_show():
+    # GLM's Chat page asks for a data URL; a PDF's bytes start "%PDF-". Unknown bytes stay untyped.
+    pdf = {"type": "input_file", "filename": "q3.pdf", "file_data": _BARE_PDF}
+    chat_pdf = {"type": "file", "file": {"filename": "q3.pdf", "file_data": _BARE_PDF}}
+    other = {"type": "input_file", "filename": "notes.bin", "file_data": "AAECAwQFBgcICQoLDA0ODw=="}
+
+    assert _input("zhipu", [UserMessage(content=[pdf, chat_pdf, other])])[0]["content"] == [
+        {"type": "input_file", "file_data": _PDF_URL},
+        {"type": "input_file", "file_data": _PDF_URL},
+        {"type": "input_file", "file_data": "data:application/octet-stream;base64,AAECAwQFBgcICQoLDA0ODw=="},
+    ]
+
+
+def test_a_responses_file_part_in_bare_base64_goes_as_a_data_url():
+    part = {"type": "input_file", "filename": "q3.pdf", "file_data": _BARE_PDF}
+
+    assert _input("openai", [UserMessage(content=[part])])[0]["content"] == [
+        {"type": "input_file", "filename": "q3.pdf", "file_data": _PDF_URL},
+    ]
+
+
+_OCTET = "data:application/octet-stream;base64,"
+_UNTYPED = [pytest.param(lambda b64: b64, id="bare"), pytest.param(lambda b64: _OCTET + b64, id="octet_stream")]
+
+
+@pytest.mark.parametrize("row", ["openai", "chatgpt", "openrouter", "zhipu", "default"])
+@pytest.mark.parametrize("untyped", _UNTYPED)
+def test_an_untyped_user_pdf_that_cant_be_read_goes_as_a_note(row, untyped):
+    # Its first bytes say it's a PDF, so it's opened as a typed one is.
+    message_attachments._PDF_TEXTS.clear()
+    cut_data = untyped(base64.b64encode(cut_pdf("The code is K7")).decode())
+    cut = {"type": "file", "file": {"filename": "q3.pdf", "file_data": cut_data}}
+
+    assert _input(row, [UserMessage(content=[cut])])[0]["content"] == [
+        {"type": "input_text", "text": _UNREADABLE_NOTE},
+    ]
+
+
+@pytest.mark.parametrize("untyped", _UNTYPED)
+def test_an_untyped_user_pdf_goes_as_its_text_where_files_arent_taken(untyped):
+    part = {"type": "file", "file": {"filename": "q3.pdf", "file_data": untyped(_BARE_PDF)}}
+
+    assert _input("default", [UserMessage(content=[part])])[0]["content"] == [{"type": "input_text", "text": _PDF_TEXT}]
+
+
+def test_a_file_data_url_is_sent_with_the_type_it_gives():
+    part = {"type": "file", "file": {"filename": "q3.pdf", "file_data": _OCTET + _BARE_PDF}}
+
+    assert _input("openai", [UserMessage(content=[part])])[0]["content"] == [
+        {"type": "input_file", "filename": "q3.pdf", "file_data": _OCTET + _BARE_PDF},
+    ]
+
+
 def test_a_user_pdf_is_read_once_and_only_its_text_is_kept(monkeypatch):
     message_attachments._PDF_TEXTS.clear()
     reads = []
