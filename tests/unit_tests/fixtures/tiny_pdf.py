@@ -30,3 +30,18 @@ def tiny_pdf(text: str) -> bytes:
         out.write(b"%010d 00000 n \n" % offset)
     out.write(b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, xref))
     return out.getvalue()
+
+
+# Damage that makes pdfplumber raise while it reads the page, each with another error type:
+# IndexError, pdfplumber's MalformedPDFException and TypeError.
+PDF_DAMAGE = {
+    "short_media_box": (b"/MediaBox [0 0 300 144]", b"/MediaBox [0 0 300]"),
+    "text_media_box": (b"/MediaBox [0 0 300 144]", b"/MediaBox [(a) (b) (c) (d)]"),
+    "text_rotate": (b"/Type /Page /Parent", b"/Type /Page /Rotate (x) /Parent"),
+}
+
+
+def damaged_pdf(text: str, damage: str = "text_rotate") -> bytes:
+    """``tiny_pdf(text)`` with one damage from ``PDF_DAMAGE``."""
+    old, new = PDF_DAMAGE[damage]
+    return tiny_pdf(text).replace(old, new)

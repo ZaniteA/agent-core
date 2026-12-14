@@ -22,7 +22,7 @@ from openjiuwen.core.runner import Runner
 from openjiuwen.core.runner.resources_manager.resource_manager import ResourceMgr
 from openjiuwen.core.runner.resources_manager.tool_manager import ToolMgr
 from tests.unit_tests.fixtures.slow_pdf_text import SlowPdfText
-from tests.unit_tests.fixtures.tiny_pdf import tiny_pdf
+from tests.unit_tests.fixtures.tiny_pdf import damaged_pdf, tiny_pdf
 
 
 class TestStreamableHttpClient(unittest.IsolatedAsyncioTestCase):
@@ -453,6 +453,20 @@ class TestMcpToolResultExtraction(unittest.TestCase):
         self.assertEqual(result.data["multimodal"][1]["data_url"], f"data:application/pdf;base64,{pdf}")
         self.assertFalse(failed.success)
         self.assertEqual(failed.data, result.data)
+
+    def test_a_damaged_pdf_resource_becomes_an_attachment_without_text(self):
+        from mcp.types import BlobResourceContents, CallToolResult, EmbeddedResource, TextContent
+
+        pdf = base64.b64encode(damaged_pdf("The code is K7")).decode()
+        resource = BlobResourceContents(uri="file:///data/q3.pdf", mimeType="application/pdf", blob=pdf)
+        content = [TextContent(type="text", text="Fetched."), EmbeddedResource(type="resource", resource=resource)]
+
+        result = extract_mcp_tool_result_content(CallToolResult(content=content), tool_name="fetch_files")
+
+        self.assertTrue(result.success)
+        self.assertEqual(result.data["content"], "Fetched.")
+        [report] = result.data["multimodal"]
+        self.assertEqual((report["filename"], report.get("text")), ("q3.pdf", None))
 
     def test_no_content_returns_none(self):
         tool_result = SimpleNamespace(content=[])

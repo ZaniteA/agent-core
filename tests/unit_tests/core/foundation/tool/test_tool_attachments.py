@@ -12,7 +12,7 @@ from openjiuwen.core.common.exception.errors import BaseError
 from openjiuwen.core.foundation.tool import make_tool_attachment, make_tool_image, tool_output_with_attachments
 from openjiuwen.core.foundation.tool.attachments import attachment_fallback, tool_result_attachments
 from openjiuwen.core.single_agent.agents.react_agent import ReActAgent
-from tests.unit_tests.fixtures.tiny_pdf import tiny_pdf
+from tests.unit_tests.fixtures.tiny_pdf import PDF_DAMAGE, damaged_pdf, tiny_pdf
 
 # A 1x1 PNG.
 _PNG = base64.b64decode(
@@ -119,6 +119,16 @@ def test_make_tool_attachment_builds_file_audio_and_video_items():
 )
 def test_attachments_the_model_cant_take_become_their_text_or_a_note(item, fallback):
     assert attachment_fallback(item) == fallback
+
+
+@pytest.mark.parametrize("damage", sorted(PDF_DAMAGE))
+def test_a_damaged_pdf_has_no_text_and_gets_the_note(damage):
+    report = make_tool_attachment(damaged_pdf("The code is K7", damage), source_path="/data/q3.pdf")
+
+    assert "text" not in report
+    assert attachment_fallback(report) == (
+        "[File q3.pdf (application/pdf) not attached: this model can't take files here, and it has no text to show.]"
+    )
 
 
 @pytest.mark.parametrize(

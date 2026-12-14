@@ -52,7 +52,7 @@ from tests.unit_tests.fixtures.deep_agent_interrupts import (
 )
 from tests.unit_tests.fixtures.mock_llm import MockLLMModel, create_text_response, create_tool_call_response
 from tests.unit_tests.fixtures.slow_pdf_text import SlowPdfText
-from tests.unit_tests.fixtures.tiny_pdf import tiny_pdf
+from tests.unit_tests.fixtures.tiny_pdf import damaged_pdf, tiny_pdf
 
 PNG_DATA_URL = (
     "data:image/png;base64,"
@@ -213,6 +213,18 @@ def test_client_files_and_audio_become_attachments_not_base64_text():
     ]
     assert output.data["multimodal"][0]["data_url"] == pdf_url
     assert output.data["multimodal"][0]["text"] == "## Page 1\nThe code is K7-QX2"
+
+
+def test_a_damaged_client_pdf_becomes_an_attachment_without_text():
+    pdf_url = "data:application/pdf;base64," + base64.b64encode(damaged_pdf("The code is K7")).decode()
+
+    output = default_client_output(ClientToolResult(content=[
+        {"type": "text", "text": "Exported."},
+        {"type": "file", "file": {"filename": "q3.pdf", "file_data": pdf_url}},
+    ]), tool_name="export")
+
+    assert output.success and output.data["content"] == "Exported."
+    assert [(item["filename"], item.get("text")) for item in output.data["multimodal"]] == [("q3.pdf", None)]
 
 
 @pytest.mark.asyncio
