@@ -12,7 +12,7 @@ from openjiuwen.core.foundation.llm.model_clients import create_model_client
 from openjiuwen.core.foundation.llm.schema.message import BaseMessage, AssistantMessage, UserMessage
 from openjiuwen.core.foundation.llm.schema.message_chunk import AssistantMessageChunk
 from openjiuwen.core.foundation.tool import ToolInfo
-from openjiuwen.core.foundation.llm.schema.config import ModelRequestConfig, ModelClientConfig
+from openjiuwen.core.foundation.llm.schema.config import LLMApiMode, ModelRequestConfig, ModelClientConfig
 from openjiuwen.core.foundation.llm.output_parsers.output_parser import BaseOutputParser
 from openjiuwen.core.foundation.llm.schema.generation_response import (
     ImageGenerationResponse,
@@ -688,6 +688,7 @@ def init_model(
         custom_headers: Optional[dict[str, str]] = None,
         extra_body: Optional[dict] = None,
         reasoning_effort: Optional[str] = None,
+        api_mode: Optional[Union[LLMApiMode, str]] = None,
         **request_extras,
 ) -> Model:
     """Convenience factory to create a Model instance.
@@ -707,6 +708,9 @@ def init_model(
         extra_body: Extra JSON body fields (e.g. DeepSeek ``thinking``,
             OpenLux ``enable_thinking``). Prefer this over top-level kwargs.
         reasoning_effort: Top-level reasoning effort (e.g. ``low``/``high``/``max``).
+        api_mode: The API the model is called through: ``"chat_completions"``,
+            ``"responses"`` or ``"anthropic_messages"``. Unset means Chat Completions.
+            It chooses the client and is never sent to the provider.
         **request_extras: Additional ``ModelRequestConfig`` fields. Known
             body-extension keys (``enable_thinking``, ``thinking``,
             ``chat_template_kwargs``) are folded into ``extra_body`` so they
@@ -723,6 +727,7 @@ def init_model(
         max_retries=max_retries,
         verify_ssl=verify_ssl,
         custom_headers=custom_headers,
+        api_mode=api_mode,
     )
     request_kwargs: dict = {}
     if reasoning_effort is not None:

@@ -64,6 +64,7 @@ from openjiuwen.core.foundation.llm import (
     UserMessage,
 )
 from openjiuwen.core.foundation.llm.schema.config import (
+    LLMApiMode,
     ModelClientConfig,
     ModelRequestConfig,
 )
@@ -499,6 +500,8 @@ class ReActAgentConfig(BaseModel):
         api_base: str,
         model_name: str,
         verify_ssl: bool = False,
+        *,
+        api_mode: Optional[Union[LLMApiMode, str]] = None,
     ) -> "ReActAgentConfig":
         """Configure model client for LLM initialization
 
@@ -511,6 +514,8 @@ class ReActAgentConfig(BaseModel):
             api_base: API base URL
             model_name: Model name
             verify_ssl: Whether to verify SSL (default False)
+            api_mode: The API the model is called through: "chat_completions",
+                "responses" or "anthropic_messages". Unset means Chat Completions.
 
         Returns:
             self (supports chaining)
@@ -526,6 +531,7 @@ class ReActAgentConfig(BaseModel):
             api_base=api_base,
             verify_ssl=verify_ssl,
             custom_headers=self.custom_headers,
+            api_mode=api_mode,
         )
         if self.model_config_obj is None:
             self.model_config_obj = ModelRequestConfig(model_name=model_name)
