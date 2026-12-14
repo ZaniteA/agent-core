@@ -100,7 +100,8 @@ def extract_mcp_tool_result_content(
             mime_type = getattr(resource, "mimeType", None) or mime_type
             data = resource.blob
         if data is not None:
-            if mime_type and str(mime_type).startswith("image/"):
+            mime_type = str(mime_type).lower() if mime_type else None  # types are case-insensitive
+            if mime_type and mime_type.startswith("image/"):
                 if include_image_content:
                     images.append((str(mime_type), data))
                 else:
