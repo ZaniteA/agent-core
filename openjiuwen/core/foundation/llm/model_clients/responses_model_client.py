@@ -60,6 +60,7 @@ from openjiuwen.core.foundation.llm.utils.responses_utils import (
     OpenAIAccountResponsesError,
     body_with_readable_reasoning,
     build_request_body,
+    client_tool_search_name,
     expand_nested_extra_body,
 )
 from openjiuwen.core.foundation.tool import ToolInfo
@@ -510,6 +511,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
             timeout: Optional[float],
             session_id: Optional[str],
             extra_headers: dict[str, str],
+            tool_search_name: Optional[str] = None,
     ) -> AssistantMessage:
         """Send the request body and read the whole reply."""
         transport = self._make_responses_transport(timeout=timeout)
@@ -521,6 +523,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
                 session_id=session_id,
                 extra_headers=extra_headers,
                 reply_origin=self._reply_origin(body),
+                **self._tool_search_kwargs(tool_search_name),
             )
         finally:
             # Closes only a client the transport owns (fallback path); a
@@ -535,6 +538,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
             session_id: Optional[str],
             extra_headers: dict[str, str],
             stream_events: bool = False,
+            tool_search_name: Optional[str] = None,
     ) -> AsyncIterator[AssistantMessageChunk]:
         """Send the request body and yield the reply's chunks as they arrive."""
         transport = self._make_responses_transport(timeout=timeout)
@@ -547,6 +551,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
                 extra_headers=extra_headers,
                 reply_origin=self._reply_origin(body),
                 **self._stream_event_kwargs(stream_events),
+                **self._tool_search_kwargs(tool_search_name),
             )) as chunks:
                 async for chunk in chunks:
                     yield chunk
@@ -563,6 +568,15 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         existed doesn't take the keyword, so it is passed on only when asked for.
         """
         return {"stream_events": True} if stream_events else {}
+
+    @staticmethod
+    def _tool_search_kwargs(tool_search_name: Optional[str]) -> dict[str, str]:
+        """``{"tool_search_name": name}`` when the request declares the client-run tool search, else nothing.
+
+        Passed on only then, for the same reason as ``stream_events``: an override or a custom
+        transport written before the client-run tool search existed doesn't take the keyword.
+        """
+        return {"tool_search_name": tool_search_name} if tool_search_name else {}
 
     async def _parse_responses_content(self, content: str, output_parser: BaseOutputParser) -> Any:
         try:
@@ -641,6 +655,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
                 timeout=timeout,
                 session_id=session_id if self._forward_session_headers() else None,
                 extra_headers=request_headers,
+                **self._tool_search_kwargs(client_tool_search_name(body, tools)),
             )
         except Exception as exc:
             await self._emit_responses_error(body, messages, tools, exc, is_stream=False)
@@ -747,6 +762,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
                 session_id=session_id if self._forward_session_headers() else None,
                 extra_headers=request_headers,
                 **self._stream_event_kwargs(stream_events),
+                **self._tool_search_kwargs(client_tool_search_name(body, tools)),
             )) as chunks:
                 async for chunk in chunks:
                     add_tool_layout_note(chunk, tool_layout)

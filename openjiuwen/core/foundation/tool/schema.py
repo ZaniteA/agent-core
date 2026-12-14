@@ -12,6 +12,21 @@ class ToolInfo(BaseModel):
     parameters: Union[Dict[str, Any], Type[BaseModel]] = Field(default_factory=dict)
 
 
+# ToolMessage.metadata key: the tools a ToolSearchInfo tool's result loads, each a dict with
+# "name", "description" and "parameters".
+LOADED_TOOLS_KEY = "loaded_tools"
+
+
+class ToolSearchInfo(ToolInfo):
+    """A function tool that searches for other tools and loads the ones it finds.
+
+    It goes as an ordinary function tool, except where the provider has a tool search that the
+    client runs (DeepSeek's deepseek-flash in Responses mode). There it is declared as that tool
+    search, and the tools listed under ``LOADED_TOOLS_KEY`` in its result's ``ToolMessage.metadata``
+    load in place, so the model calls them by their own name.
+    """
+
+
 class ToolOutput(BaseModel):
     """Standard structured result returned by tool ``invoke``.
 

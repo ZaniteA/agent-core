@@ -165,11 +165,13 @@ class OpenAIAccountResponsesTransport:
         session_id: Optional[str] = None,
         extra_headers: Optional[dict[str, str]] = None,
         reply_origin: Optional[Mapping[str, str]] = None,
+        tool_search_name: Optional[str] = None,
     ) -> AssistantMessage:
         """Send a request and accumulate the streamed chunks into a single message.
 
         ``access_token=None`` sends no ``Authorization`` header (see :func:`build_headers`).
-        ``reply_origin`` is saved with the reply's items (see :class:`ResponsesStreamParser`).
+        ``reply_origin`` is saved with the reply's items, and a ``tool_search_call`` is read as a
+        call of the tool named ``tool_search_name`` (see :class:`ResponsesStreamParser`).
         """
         final_chunk: Optional[AssistantMessageChunk] = None
         async for chunk in self.stream_response(
@@ -179,6 +181,7 @@ class OpenAIAccountResponsesTransport:
             session_id=session_id,
             extra_headers=extra_headers,
             reply_origin=reply_origin,
+            **({"tool_search_name": tool_search_name} if tool_search_name else {}),
         ):
             final_chunk = final_chunk + chunk if final_chunk else chunk
         return message_from_stream_chunk(final_chunk)
@@ -193,12 +196,14 @@ class OpenAIAccountResponsesTransport:
         extra_headers: Optional[dict[str, str]] = None,
         reply_origin: Optional[Mapping[str, str]] = None,
         stream_events: bool = False,
+        tool_search_name: Optional[str] = None,
     ) -> AsyncIterator[AssistantMessageChunk]:
         """Stream response chunks from the Responses API.
 
         ``access_token=None`` sends no ``Authorization`` header (see :func:`build_headers`).
         ``reply_origin`` is saved with the reply's items (see :class:`ResponsesStreamParser`).
-        ``stream_events=True`` adds typed updates to the chunks (see :class:`ResponsesStreamParser`).
+        ``stream_events=True`` adds typed updates to the chunks, and a ``tool_search_call`` is read as
+        a call of the tool named ``tool_search_name`` (see :class:`ResponsesStreamParser`).
         The error of a failure after the first event then carries its update in ``stream_update``.
 
         Raises:
@@ -241,7 +246,12 @@ class OpenAIAccountResponsesTransport:
                 model_name=effective_model,
                 retry_count=None,
             )
-            parser = ResponsesStreamParser(model_name=effective_model, origin=reply_origin, stream_events=stream_events)
+            parser = ResponsesStreamParser(
+                model_name=effective_model,
+                origin=reply_origin,
+                stream_events=stream_events,
+                tool_search_name=tool_search_name,
+            )
             try:
                 reader = _SSEBlockReader()
                 read_error: Optional[httpx.HTTPError] = None
