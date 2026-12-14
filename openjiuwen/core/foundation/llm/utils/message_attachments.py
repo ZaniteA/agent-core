@@ -44,7 +44,9 @@ _AUDIO_TYPE_FORMATS = {
     "audio/wav": "wav", "audio/x-wav": "wav", "audio/wave": "wav", "audio/mpeg": "mp3", "audio/mp3": "mp3",
 }
 # A user message is sent again with every request, so each PDF's text is kept, keyed by the PDF's
-# digest, for every client in the process. A text is at most about 100,000 characters (pdf_text).
+# digest, for every client in the process. A text keeps to pdf_text's budget (about 100,000
+# characters) but for its first page, which is kept whole; a text over the cache's size is read
+# again each time.
 _PDF_TEXTS: BoundedCache[str] = BoundedCache(max_entries=32, max_size=4 * 1_048_576, size=len)
 
 
