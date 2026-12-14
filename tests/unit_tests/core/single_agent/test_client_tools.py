@@ -215,6 +215,36 @@ def test_client_files_and_audio_become_attachments_not_base64_text():
     assert output.data["multimodal"][0]["text"] == "## Page 1\nThe code is K7-QX2"
 
 
+def test_blocks_without_data_reach_the_model_as_json():
+    listing = [{"type": "file", "name": "a.txt", "size": 10}, {"type": "file", "name": "b.txt", "size": 3}]
+
+    output = default_client_output(ClientToolResult.coerce(listing), tool_name="list_files")
+
+    assert output.data["content"] == "\n".join(json.dumps(item) for item in listing)
+    assert "multimodal" not in output.data
+
+
+_WAV = base64.b64encode(b"RIFF\x24\x00\x00\x00WAVEfmt " + bytes(20)).decode()
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        pytest.param({"type": "file", "file": {"filename": "q3.pdf", "file_data": "data:application/pdf;base64,"
+                                                + base64.b64encode(tiny_pdf("K7")).decode()}}, id="file"),
+        pytest.param({"type": "audio", "data_url": f"data:audio/wav;base64,{_WAV}"}, id="audio"),
+        pytest.param({"type": "video", "data_url": "data:video/mp4;base64,"
+                      + base64.b64encode(b"\x00\x00\x00\x18ftypmp42" + bytes(20)).decode()}, id="video"),
+        pytest.param({"type": "input_audio", "input_audio": {"data": _WAV, "format": "wav"}}, id="input_audio"),
+    ],
+)
+def test_a_single_attachment_block_as_the_content_is_an_attachment(block):
+    output = default_client_output(ClientToolResult.coerce({"content": block}), tool_name="export")
+
+    assert output.data["content"] == ""
+    assert [item["type"] for item in output.data["multimodal"]] == [block["type"].removeprefix("input_")]
+
+
 def test_a_damaged_client_pdf_becomes_an_attachment_without_text():
     pdf_url = "data:application/pdf;base64," + base64.b64encode(damaged_pdf("The code is K7")).decode()
 
