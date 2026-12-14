@@ -133,7 +133,7 @@ def render_for_llm(output: Any) -> str
 
 ## 工具结果中的图片
 
-工具通过 `ToolOutput` 的 `data["multimodal"]` 把图片交给模型。智能体把每张图片与产生它的调用一起展示给模型。Responses 模式下，图片在发送前按服务商的限制调整（见 LLM API 文档中的 `ResponsesModelClient`）。MCP 工具（开启 `McpServerConfig.include_image_content` 时）与客户端执行的工具使用以下函数构建图片。
+工具通过 `ToolOutput` 的 `data["multimodal"]` 把图片交给模型。智能体把每张图片与产生它的调用一起展示给模型。Responses 模式下，图片在发送前按服务商的限制调整（见 LLM API 文档中的 `ResponsesModelClient`）。
 
 ### make_tool_image
 
@@ -173,7 +173,7 @@ def tool_output_with_attachments(content: str, attachments: Iterable[dict], *, s
 * **attachments**(Iterable[dict])：由 `make_tool_image` 构建的图片项。
 * **success**(bool)：调用是否成功。默认值：`True`。
 * **error**(str，可选)：调用失败时的错误文本。默认值：`None`。
-* **\*\*data**：放入 `data` 的其他字段，供 rail 与宿主使用，模型不读取。图片放在 `attachments` 中，不放在 `multimodal` 字段中。
+* **\*\*data**：放入 `data` 的其他字段，供 rail 与宿主使用，模型不读取。
 
 **返回**：
 

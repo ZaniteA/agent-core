@@ -132,7 +132,7 @@ If a custom implementation raises, the agent logs it and falls back to the defau
 
 ## Images in tool results
 
-A tool hands pictures to the model in `data["multimodal"]` of its `ToolOutput`. The agent shows each picture to the model with the call that made it. In Responses mode the picture is fitted to the provider's limits before it is sent (see `ResponsesModelClient` in the LLM API docs). MCP tools (with `McpServerConfig.include_image_content`) and client tools build their pictures with these helpers.
+A tool hands pictures to the model in `data["multimodal"]` of its `ToolOutput`. The agent shows each picture to the model with the call that made it. In Responses mode the picture is fitted to the provider's limits before it is sent (see `ResponsesModelClient` in the LLM API docs).
 
 ### make_tool_image
 
@@ -172,7 +172,7 @@ Build a tool result that carries attachments for the model.
 * **attachments** (Iterable[dict]): Items from `make_tool_image`.
 * **success** (bool): Whether the call succeeded. Default value: `True`.
 * **error** (str, optional): The error text of a failed call. Default value: `None`.
-* **\*\*data**: More fields for `data`, for rails and hosts; the model doesn't read them. Images go in `attachments`, not in a `multimodal` field.
+* **\*\*data**: More fields for `data`, for rails and hosts; the model doesn't read them.
 
 **Returns**:
 
