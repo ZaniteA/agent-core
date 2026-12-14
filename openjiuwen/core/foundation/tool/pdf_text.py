@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import io
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 import pdfplumber
 
@@ -53,14 +53,20 @@ def pdf_pages_text(
     return "\n\n".join(parts).strip()
 
 
-def extract_pdf_text(content: bytes, *, max_tokens: int = PDF_TEXT_MAX_TOKENS) -> str:
-    """The text of a whole PDF (see :func:`pdf_pages_text`); empty when it can't be read or has no text."""
+def extract_pdf_text(content: bytes, *, max_tokens: int = PDF_TEXT_MAX_TOKENS) -> Optional[str]:
+    """The text of a whole PDF (see :func:`pdf_pages_text`).
+
+    "" when the PDF has no text, as a scanned one; None when it can't be read: reading it raises, as for a
+    damaged or cut-off file, or it has no pages.
+    """
     try:
         with pdfplumber.open(io.BytesIO(content)) as pdf:
+            if not pdf.pages:
+                return None
             text = pdf_pages_text(pdf, 1, len(pdf.pages), max_tokens=max_tokens)
     except Exception as exc:  # pdfplumber and pdfminer raise many types for a damaged PDF
         logger.debug("PDF text is not readable: %s", exc)
-        return ""
+        return None
     # A scanned PDF has page headings and nothing else.
     has_text = any(line and not line.startswith("## Page ") for line in text.splitlines())
     return text if has_text else ""

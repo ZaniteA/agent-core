@@ -12,7 +12,7 @@ from openjiuwen.core.common.exception.errors import BaseError
 from openjiuwen.core.foundation.tool import make_tool_attachment, make_tool_image, tool_output_with_attachments
 from openjiuwen.core.foundation.tool.attachments import attachment_fallback, tool_result_attachments
 from openjiuwen.core.single_agent.agents.react_agent import ReActAgent
-from tests.unit_tests.fixtures.tiny_pdf import PDF_DAMAGE, damaged_pdf, tiny_pdf
+from tests.unit_tests.fixtures.tiny_pdf import PDF_DAMAGE, cut_pdf, damaged_pdf, fuzzed_pdf, tiny_pdf
 
 # A 1x1 PNG.
 _PNG = base64.b64decode(
@@ -124,19 +124,27 @@ def test_attachments_the_model_cant_take_become_their_text_or_a_note(item, fallb
 def test_a_pdf_without_text_such_as_a_scan_gets_the_note():
     report = make_tool_attachment(tiny_pdf(""), source_path="/data/scan.pdf")
 
-    assert "text" not in report
+    assert "text" not in report and "unreadable" not in report, "it opens, so it can go natively"
     assert attachment_fallback(report) == (
         "[File scan.pdf (application/pdf) not attached: this model can't take files here, and it has no text to show.]"
     )
 
 
-@pytest.mark.parametrize("damage", sorted(PDF_DAMAGE))
-def test_a_damaged_pdf_has_no_text_and_gets_the_note(damage):
-    report = make_tool_attachment(damaged_pdf("The code is K7", damage), source_path="/data/q3.pdf")
+_UNREADABLE_PDFS = {
+    **{damage: damaged_pdf("The code is K7", damage) for damage in PDF_DAMAGE},
+    "cut_off": cut_pdf("The code is K7"),
+    "fuzzed": fuzzed_pdf("The code is K7"),
+    "no_pages": fuzzed_pdf("The code is K7", seed=1),
+}
 
-    assert "text" not in report
+
+@pytest.mark.parametrize("damage", sorted(_UNREADABLE_PDFS))
+def test_a_pdf_that_cant_be_read_is_marked_and_gets_its_own_note(damage):
+    report = make_tool_attachment(_UNREADABLE_PDFS[damage], source_path="/data/q3.pdf")
+
+    assert report["unreadable"] is True and "text" not in report
     assert attachment_fallback(report) == (
-        "[File q3.pdf (application/pdf) not attached: this model can't take files here, and it has no text to show.]"
+        "[File q3.pdf (application/pdf) not attached: it can't be read and may be damaged.]"
     )
 
 

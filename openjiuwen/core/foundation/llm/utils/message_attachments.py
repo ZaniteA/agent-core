@@ -113,7 +113,8 @@ def add_tool_attachments(tool_message: Any, tool_result: Any, *, keep_files: boo
 
     The message's text gets what the model reads in place of each one (see ``attachment_fallback``).
     With ``keep_files``, files are also kept in its metadata, each with that text, for
-    :func:`tool_output_with_files`; only a PDF, the type sent natively, keeps its data. Without it,
+    :func:`tool_output_with_files`; only a PDF, the type sent natively, keeps its data, and one that
+    can't be read (``unreadable``) isn't kept, since a provider would refuse it. Without it,
     as where the model can't send them (see :func:`sends_tool_files`), the data is kept nowhere, so
     a model that takes files later gets the text. A message that already has them is left as it is.
     """
@@ -133,7 +134,7 @@ def add_tool_attachments(tool_message: Any, tool_result: Any, *, keep_files: boo
         tool_message.content = f"{content}\n\n{text}" if content else text
     files = []
     for item, fallback in zip(items, fallbacks):
-        if keep_files and item.get("type") == "file":
+        if keep_files and item.get("type") == "file" and not item.get("unreadable"):
             stored = {key: item[key] for key in _STORED_FILE_KEYS if key in item}
             if stored.get("mime_type") != "application/pdf":
                 stored.pop("data_url", None)  # its note is all that is sent
@@ -411,7 +412,7 @@ def _pdf_text(data_url: str) -> str:
     text = _PDF_TEXTS.get(key)
     if text is None:
         try:
-            text = extract_pdf_text(base64.b64decode(payload, validate=True))
+            text = extract_pdf_text(base64.b64decode(payload, validate=True)) or ""
         except (binascii.Error, ValueError):
             text = ""
         _PDF_TEXTS.put(key, text)

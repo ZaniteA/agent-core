@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import io
+import random
 
 
 def tiny_pdf(text: str) -> bytes:
@@ -45,3 +46,23 @@ def damaged_pdf(text: str, damage: str = "text_rotate") -> bytes:
     """``tiny_pdf(text)`` with one damage from ``PDF_DAMAGE``."""
     old, new = PDF_DAMAGE[damage]
     return tiny_pdf(text).replace(old, new)
+
+
+def cut_pdf(text: str, fraction: float = 0.6) -> bytes:
+    """``tiny_pdf(text)`` cut to its first ``fraction``, as a cut-off download is; pdfplumber can't read it."""
+    pdf = tiny_pdf(text)
+    return pdf[: int(len(pdf) * fraction)]
+
+
+def fuzzed_pdf(text: str, seed: int = 0) -> bytes:
+    """``tiny_pdf(text)`` with 8 bytes of its catalog, page tree and page set at random.
+
+    Those objects come before the text, so ``text`` doesn't change the damage: seed 0 makes pdfplumber
+    raise, seed 1 leaves it no pages.
+    """
+    pdf = bytearray(tiny_pdf(text))
+    end = pdf.index(b"4 0 obj")
+    rng = random.Random(seed)
+    for _ in range(8):
+        pdf[rng.randrange(len(b"%PDF-1.4\n"), end)] = rng.randrange(256)
+    return bytes(pdf)

@@ -37,7 +37,7 @@ from openjiuwen.core.foundation.llm.utils.responses_utils import build_request_b
 from openjiuwen.core.foundation.tool import make_tool_attachment, tool_output_with_attachments
 from openjiuwen.core.foundation.tool.pdf_text import extract_pdf_text
 from tests.unit_tests.fixtures.fake_llm_servers import fake_model_server  # noqa: F401  (a fixture)
-from tests.unit_tests.fixtures.tiny_pdf import damaged_pdf, tiny_pdf
+from tests.unit_tests.fixtures.tiny_pdf import cut_pdf, damaged_pdf, fuzzed_pdf, tiny_pdf
 
 _PDF = tiny_pdf("The code is K7-QX2")
 _PDF_URL = "data:application/pdf;base64," + base64.b64encode(_PDF).decode()
@@ -119,6 +119,34 @@ def test_tool_pdfs_go_as_their_text_elsewhere_and_audio_as_a_note(row):
     output = _input(row, _tool_turn())[-1]["output"]
 
     assert output == f"Report fetched.\n\n{_PDF_TEXT}\n\n{_AUDIO_NOTE}"
+
+
+@pytest.mark.parametrize("row", ["openai", "openrouter", "default"])
+@pytest.mark.parametrize(
+    "pdf",
+    [
+        pytest.param(cut_pdf("The code is K7"), id="cut_off"),
+        pytest.param(fuzzed_pdf("The code is K7"), id="fuzzed"),
+        pytest.param(fuzzed_pdf("The code is K7", seed=1), id="no_pages"),
+    ],
+)
+def test_a_tool_pdf_that_cant_be_read_goes_as_a_note_on_every_row(row, pdf):
+    # Providers refuse such a file ("badly formatted or corrupted"), and the history would resend it.
+    messages = [UserMessage(content="Fetch the report."), *_pdf_turn("call_1", pdf)]
+
+    assert _input(row, messages)[-1]["output"] == (
+        "Report fetched.\n\n[File q3.pdf (application/pdf) not attached: it can't be read and may be damaged.]"
+    )
+    assert OPENJIUWEN_TOOL_ATTACHMENTS_METADATA not in messages[-1].metadata
+
+
+def test_a_scanned_tool_pdf_still_goes_natively():
+    scan = tiny_pdf("")
+    scan_url = "data:application/pdf;base64," + base64.b64encode(scan).decode()
+    messages = [UserMessage(content="Fetch the scan."), *_pdf_turn("call_1", scan)]
+
+    native = {"type": "input_file", "filename": "q3.pdf", "file_data": scan_url}
+    assert _input("openai", messages)[-1]["output"][-1] == native
 
 
 @pytest.mark.parametrize(
