@@ -745,6 +745,75 @@ async def test_a_tool_audio_refused_goes_back_to_its_note_when_its_name_held_a_l
     )
 
 
+class _FakeOpenAIAccountAuthManager:
+    """Stands in for the ChatGPT-login token store."""
+
+    def resolve_access_token(self, *, force_refresh: bool = False) -> str:
+        return "fake-access-token"
+
+
+def _astra(row: str) -> Model:
+    login = {"openai_account_auth_manager": _FakeOpenAIAccountAuthManager()} if row == "chatgpt" else {}
+    config = ModelClientConfig(api_key="sk-test", api_mode="responses", verify_ssl=False, **_ROWS[row], **login)
+    return Model(config, ModelRequestConfig(model="gpt-6.3-astra"))
+
+
+def _read_aloud(index: int, row: str) -> list:
+    """Model step ``index``: a call to read_aloud, and the recording it returned, stored for ``row``."""
+    clip = make_tool_attachment(_WAV, source="mcp", source_path=f"read_aloud_{index}", mime_type="audio/wav")
+    message = ToolMessage(content="Read aloud.", tool_call_id=f"call_{index}")
+    add_tool_attachments(message, tool_output_with_attachments("Read aloud.", [clip]),
+                         keep=_plan(row, "gpt-6.3-astra").rules)
+    call = ToolCall(id=f"call_{index}", type="function", name="read_aloud", arguments="{}")
+    return [AssistantMessage(content="", tool_calls=[call]), message]
+
+
+def _kinds(items: list[dict]) -> list[str]:
+    return [item.get("type") or item["role"] for item in items]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("row", ["openai", "chatgpt"])
+async def test_audio_refused_as_too_large_is_retried_with_the_tools_audio_as_notes_and_newer_audio_goes(
+    fake_model_server, row
+):
+    # OpenAI: "Each request can include up to 64 MiB of decoded audio across all recordings, including audio from
+    # earlier turns and tool results." Its guide names the error code audio_too_large.
+    fake_model_server.add_error(400, "The audio in this request is too large.", code="audio_too_large")
+    fake_model_server.add_reply(text="Done.")
+    fake_model_server.add_reply(text="Done.")
+    model = _astra(row)
+    messages = [UserMessage(content=[_USER_AUDIO]), *_read_aloud(1, row), *_read_aloud(2, row)]
+
+    await model.invoke(messages)
+    await model.invoke([*messages, *_read_aloud(3, row)])
+
+    first, retried, later = [request.body["input"] for request in fake_model_server.requests]
+    note = "Read aloud.\n\n[Audio read_aloud_{}.wav (audio/wav) not attached: this model can't take audio here.]"
+    pointer = "Read aloud.\n\n[Audio read_aloud_3.wav (audio/wav) attached in the message after the tool results.]"
+    # The retry sends every tool audio as its note; the user's own audio stays.
+    assert _kinds(first) == [
+        "user", "function_call", "function_call_output", "user", "function_call", "function_call_output", "user",
+    ]
+    assert retried[0] == first[0]
+    assert _kinds(retried) == ["user", "function_call", "function_call_output", "function_call", "function_call_output"]
+    assert [retried[2]["output"], retried[4]["output"]] == [note.format(1), note.format(2)]
+    # Later requests send those as notes straight away, and newer audio goes.
+    assert [later[2]["output"], later[4]["output"], later[6]["output"]] == [note.format(1), note.format(2), pointer]
+    assert _kinds(later)[-1] == "user"
+
+
+@pytest.mark.asyncio
+async def test_audio_still_too_large_with_the_tools_audio_as_notes_raises_the_refusal(fake_model_server):
+    fake_model_server.add_error(400, "The audio in this request is too large.", code="audio_too_large")
+    fake_model_server.add_error(400, "The audio in this request is too large.", code="audio_too_large")
+
+    with pytest.raises(BaseError, match="The audio in this request is too large."):
+        await _astra("openai").invoke([UserMessage(content=[_USER_AUDIO]), *_read_aloud(1, "openai")])
+
+    assert len(fake_model_server.requests) == 2
+
+
 @pytest.mark.asyncio
 async def test_a_tool_audio_refused_with_a_pdf_inside_the_tool_result_goes_back_to_its_note(fake_model_server):
     fake_model_server.add_error(404, _NO_AUDIO_ENDPOINTS)
