@@ -153,7 +153,7 @@ def make_tool_attachment(
             or a Word or Excel file (.docx, .xlsx), within the PDF text budget; other files without it get
             a note. A file read here that can't be read (a damaged or cut-off PDF, Word or Excel file, or
             text in another encoding) is marked ``unreadable`` and goes as a note on every row.
-            An attachment with no bytes is marked ``empty`` and goes as a note saying so on every row.
+            A file, audio or video with no bytes is marked ``empty`` and goes as a note saying so on every row.
 
     Returns:
         The item, to put in the result's ``multimodal`` list (see :func:`tool_output_with_attachments`).
