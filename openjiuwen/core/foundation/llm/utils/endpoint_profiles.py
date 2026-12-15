@@ -93,8 +93,8 @@ class ResponsesEndpointRules(BaseModel):
         attachment_limits: The sizes files, audio and video are checked against; None sends them as they are.
         images_need_data_url: Only base64 images are taken: a user-message image given by its URL
             becomes a note.
-        tool_result_files: A tool's PDFs go natively, as ``input_file`` parts inside its
-            ``function_call_output``, rather than as their text.
+        tool_result_files: The file types a tool's files go natively as, ``input_file`` parts inside its
+            ``function_call_output``; other types, and every row without them, go as their text or a note.
         tool_result_video: The video types a tool's videos go natively as, ``input_video`` parts inside
             its ``function_call_output``; other types, and every row without them, get a note.
         user_files: ``input_file`` parts are taken in user messages; elsewhere a file goes as its text.
@@ -121,7 +121,7 @@ class ResponsesEndpointRules(BaseModel):
     image_limits: ImageLimits | None = None
     attachment_limits: AttachmentLimits | None = None
     images_need_data_url: bool = False
-    tool_result_files: bool = False
+    tool_result_files: tuple[str, ...] = ()
     tool_result_video: tuple[str, ...] = ()
     user_files: bool = False
     file_names: bool = True
@@ -166,6 +166,37 @@ _QWEN_OMNI_MODELS = ("qwen3.8-omni-flash",)
 # `type` is `input_video`). Supported formats: MP4, AVI, MOV, MKV" (read 15 Dec 2026):
 # https://platform.minimax.io/docs/api-reference/responses-create
 _MINIMAX_VIDEO_TYPES = ("video/mp4", "video/x-msvideo", "video/avi", "video/quicktime", "video/x-matroska")
+# OpenAI's file types for input_file, from its full list ("This list applies to the Responses API", read 15 Dec
+# 2026): https://developers.openai.com/api/docs/guides/file-inputs. For files that aren't PDFs "the API extracts
+# text only". Also used for the ChatGPT login.
+_OPENAI_FILE_TYPES = (
+    "application/pdf", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.ms-excel",
+    "text/csv", "application/csv", "text/tsv", "text/x-iif", "application/x-iif",
+    "application/vnd.google-apps.spreadsheet",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/msword", "application/rtf",
+    "text/rtf", "application/vnd.oasis.opendocument.text", "application/vnd.apple.pages",
+    "application/vnd.google-apps.document", "application/vnd.apple.iwork",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation", "application/vnd.ms-powerpoint",
+    "application/vnd.apple.keynote", "application/vnd.google-apps.presentation", "application/javascript",
+    "application/typescript", "text/xml", "text/x-shellscript", "text/x-rst", "text/x-makefile", "text/x-lisp",
+    "text/x-asm", "text/vbscript", "text/css", "message/rfc822", "application/x-sql", "application/x-scala",
+    "application/x-rust", "application/x-powershell", "text/x-diff", "text/x-patch", "application/x-patch",
+    "text/plain", "text/markdown", "text/x-java", "text/x-script.python", "text/x-python", "text/x-c", "text/x-c++",
+    "text/x-golang", "text/html", "text/x-php", "application/x-php", "application/x-httpd-php",
+    "application/x-httpd-php-source", "text/x-ruby", "text/x-sh", "text/x-bash", "application/x-bash", "text/x-zsh",
+    "text/x-tex", "text/x-csharp", "application/json", "text/x-typescript", "text/javascript", "text/x-go",
+    "text/x-rust", "text/x-scala", "text/x-kotlin", "text/x-swift", "text/x-lua", "text/x-r", "text/x-R",
+    "text/x-julia", "text/x-perl", "text/x-objectivec", "text/x-objectivec++", "text/x-erlang", "text/x-elixir",
+    "text/x-haskell", "text/x-clojure", "text/x-groovy", "text/x-dart", "text/x-awk", "application/x-awk", "text/jsx",
+    "text/tsx", "text/x-handlebars", "text/x-mustache", "text/x-ejs", "text/x-jinja2", "text/x-liquid", "text/x-erb",
+    "text/x-twig", "text/x-pug", "text/x-jade", "text/x-tmpl", "text/x-cmake", "text/x-dockerfile", "text/x-gradle",
+    "text/x-ini", "text/x-properties", "text/x-protobuf", "application/x-protobuf", "text/x-sql", "text/x-sass",
+    "text/x-scss", "text/x-less", "text/x-hcl", "text/x-terraform", "application/x-terraform", "text/x-toml",
+    "application/x-toml", "application/graphql", "application/x-graphql", "text/x-graphql", "application/x-ndjson",
+    "application/json5", "application/x-json5", "text/x-yaml", "application/toml", "application/x-yaml",
+    "application/yaml", "text/x-astro", "text/srt", "application/x-subrip", "text/x-subrip", "text/vtt", "text/x-vcard",
+    "text/calendar",
+)
 # "Only GPT-6.3 Astra currently supports audio understanding in the Responses API" (same OpenAI page).
 _OPENAI_AUDIO_MODELS = ("gpt-6.3-astra",)
 
@@ -180,7 +211,7 @@ CHATGPT_RESPONSES_RULES = ResponsesEndpointRules(
     tool_result_images=True,
     image_limits=_OPENAI_IMAGE_LIMITS,
     attachment_limits=_OPENAI_ATTACHMENT_LIMITS,
-    tool_result_files=True,
+    tool_result_files=_OPENAI_FILE_TYPES,
     user_files=True,
     audio=_OPENAI_AUDIO_MODELS,
     audio_part="url",
@@ -230,7 +261,7 @@ ENDPOINT_PROFILES: dict[str, EndpointProfile] = {
             tool_result_images=True,
             image_limits=_OPENAI_IMAGE_LIMITS,
             attachment_limits=_OPENAI_ATTACHMENT_LIMITS,
-            tool_result_files=True,
+            tool_result_files=_OPENAI_FILE_TYPES,
             user_files=True,
             audio=_OPENAI_AUDIO_MODELS,
             audio_part="url",
@@ -253,7 +284,7 @@ ENDPOINT_PROFILES: dict[str, EndpointProfile] = {
             model_variants=True,
             tool_result_images=True,
             image_limits=_OPENROUTER_IMAGE_LIMITS,
-            tool_result_files=True,
+            tool_result_files=("application/pdf",),  # the only type its guide lists for input_file
             user_files=True,
             audio=True,
             video=True,

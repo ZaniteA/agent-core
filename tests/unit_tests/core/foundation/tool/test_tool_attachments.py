@@ -10,9 +10,11 @@ import pytest
 
 from openjiuwen.core.common.exception.errors import BaseError
 from openjiuwen.core.foundation.tool import make_tool_attachment, make_tool_image, tool_output_with_attachments
-from openjiuwen.core.foundation.tool import pdf_text
+from openjiuwen.core.foundation.tool import file_text, pdf_text
 from openjiuwen.core.foundation.tool.attachments import attachment_fallback, tool_result_attachments
+from openjiuwen.core.foundation.tool.file_text import DOCX_TYPE, XLSX_TYPE, extract_file_text, is_text_type
 from openjiuwen.core.single_agent.agents.react_agent import ReActAgent
+from tests.unit_tests.fixtures.tiny_office import tiny_docx, tiny_xlsx
 from tests.unit_tests.fixtures.tiny_pdf import PDF_DAMAGE, cut_pdf, damaged_pdf, fuzzed_pdf, tiny_pdf
 
 # A 1x1 PNG.
@@ -184,6 +186,96 @@ def test_a_pdf_read_that_runs_out_of_memory_gets_the_note(monkeypatch):
 
     assert report["unreadable"] is True
     assert log.warnings == [f"A PDF of {len(pdf)} bytes can't be read (MemoryError); a note goes in its place"]
+
+
+@pytest.mark.parametrize(
+    ("data", "mime_type", "text"),
+    [
+        pytest.param("\ufeffThe code is 7589".encode(), "text/plain", "The code is 7589", id="text_with_a_bom"),
+        pytest.param(b"name,code\nmain,7589", "text/csv", "name,code\nmain,7589", id="csv"),
+        pytest.param(b'{"code": 7589}', "application/json", '{"code": 7589}', id="json"),
+        pytest.param(b"code: 7589", "application/x-yaml", "code: 7589", id="yaml"),
+        pytest.param(
+            tiny_docx("7589"),
+            DOCX_TYPE,
+            "## Codes\n\nThe code is 7589\n\n| name | code |\n| --- | --- |\n| main | 7589 |",
+            id="docx",
+        ),
+        pytest.param(
+            tiny_xlsx("7589"), XLSX_TYPE, "## Codes\n| name | code |\n| --- | --- |\n| main | 7589 |", id="xlsx"
+        ),
+    ],
+)
+def test_text_word_and_excel_files_carry_their_text(data, mime_type, text):
+    item = make_tool_attachment(data, mime_type=mime_type, source_path="/data/codes")
+
+    assert item["text"] == text
+    assert attachment_fallback(item).endswith(f"shown as its text: this model can't take files here.]\n{text}")
+
+
+@pytest.mark.parametrize(
+    ("data", "mime_type"),
+    [
+        pytest.param(b"PK\x03\x04", "application/zip", id="no_reader_for_the_type"),
+        pytest.param(b"PK\x03\x04", "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                     id="pptx"),
+        pytest.param(b"caf\xe9", "text/plain", id="text_that_isnt_utf8"),
+    ],
+)
+def test_other_files_have_no_text_and_get_the_note(data, mime_type):
+    item = make_tool_attachment(data, mime_type=mime_type, source_path="/data/codes")
+
+    assert "text" not in item and "unreadable" not in item, "it still goes natively where its type is taken"
+    assert attachment_fallback(item).endswith("this model can't take files here, and it has no text to show.]")
+
+
+def test_text_given_by_the_tool_is_kept_over_the_files_own():
+    item = make_tool_attachment(b"name,code\nmain,7589", mime_type="text/csv", text="One row: main, 7589.")
+
+    assert item["text"] == "One row: main, 7589."
+
+
+@pytest.mark.parametrize("mime_type", [DOCX_TYPE, XLSX_TYPE])
+def test_a_word_or_excel_file_that_cant_be_read_is_logged_once_without_its_content(monkeypatch, mime_type):
+    log = _Log()
+    monkeypatch.setattr(file_text, "logger", log)
+
+    cut_off = b"PK\x03\x04 cut off"
+    item = make_tool_attachment(cut_off, mime_type=mime_type, source_path="/data/codes")
+
+    assert "text" not in item and "unreadable" not in item
+    assert log.warnings == [
+        f"A file of {len(cut_off)} bytes ({mime_type}) can't be read (BadZipFile); a note goes in its place"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("size", "text"),
+    [
+        pytest.param(43, "a" * 43, id="within_the_budget"),
+        pytest.param(44, "a" * 40 + "\n… (truncated — 10-token budget reached)", id="over_the_budget"),
+    ],
+)
+def test_a_files_text_is_cut_to_the_budget_with_a_line_saying_so(size, text):
+    assert extract_file_text(b"a" * size, "text/plain", max_tokens=10) == text
+
+
+@pytest.mark.parametrize(
+    ("mime_type", "is_text"),
+    [
+        ("text/markdown", True),
+        ("application/json", True),
+        ("application/TOML", True),
+        ("application/vnd.api+json", True),
+        ("application/atom+xml", True),
+        ("application/zip", False),
+        ("application/pdf", False),
+        ("audio/wav", False),
+        (DOCX_TYPE, False),
+    ],
+)
+def test_text_types_are_text_data_markup_and_code(mime_type, is_text):
+    assert is_text_type(mime_type) is is_text
 
 
 @pytest.mark.parametrize(

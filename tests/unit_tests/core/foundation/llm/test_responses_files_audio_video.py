@@ -37,6 +37,7 @@ from openjiuwen.core.foundation.llm.utils.responses_utils import build_request_b
 from openjiuwen.core.foundation.tool import make_tool_attachment, pdf_text, tool_output_with_attachments
 from openjiuwen.core.foundation.tool.pdf_text import extract_pdf_text
 from tests.unit_tests.fixtures.fake_llm_servers import fake_model_server  # noqa: F401  (a fixture)
+from tests.unit_tests.fixtures.tiny_office import tiny_docx
 from tests.unit_tests.fixtures.tiny_pdf import cut_pdf, damaged_pdf, fuzzed_pdf, tiny_pdf
 
 _PDF = tiny_pdf("The code is K7-QX2")
@@ -97,21 +98,87 @@ def test_tool_pdfs_go_inside_their_call_output_where_the_rules_allow_it(row):
     ]
 
 
+_CSV = b"name,code\nmain,7589"
+_DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+
+def _file_turn(*files: dict, row: str = "openai") -> list:
+    """A tool that returned ``files``, stored as ReActAgent stores it for a model on ``row``."""
+    message = ToolMessage(content="Exported.", tool_call_id="call_1")
+    add_tool_attachments(message, tool_output_with_attachments("Exported.", list(files)), keep=_plan(row).rules)
+    return [UserMessage(content="Export it."), AssistantMessage(content="", tool_calls=[_CALL]), message]
+
+
+@pytest.mark.parametrize("row", ["openai", "chatgpt"])
+def test_other_tool_files_go_inside_their_call_output_on_openai(row):
+    # OpenAI's input_file takes over 100 types besides PDFs, of which "the API extracts text only".
+    table = make_tool_attachment(_CSV, mime_type="text/csv", source="export", source_path="/data/sales.csv")
+    letter = make_tool_attachment(tiny_docx("7589"), mime_type=_DOCX_TYPE, source="export", source_path="letter.docx")
+    notes = make_tool_attachment(b"The code is 7589", mime_type="text/plain", source="export", source_path="notes.txt")
+
+    assert _input(row, _file_turn(table, letter, notes, row=row))[-1]["output"] == [
+        {"type": "input_text", "text": "Exported."},
+        {"type": "input_text", "text": "File loaded from export: /data/sales.csv"},
+        {"type": "input_file", "filename": "sales.csv", "file_data": table["data_url"]},
+        {"type": "input_text", "text": "File loaded from export: letter.docx"},
+        {"type": "input_file", "filename": "letter.docx", "file_data": letter["data_url"]},
+        {"type": "input_text", "text": "File loaded from export: notes.txt"},
+        {"type": "input_file", "filename": "notes.txt", "file_data": notes["data_url"]},
+    ]
+
+
 @pytest.mark.parametrize(
     ("row", "reason"),
     [
-        pytest.param("openai", "only PDFs are sent to this model here", id="openai"),
+        pytest.param("openrouter", "this model can't take this type of file here", id="openrouter"),
         pytest.param("deepseek", "this model can't take files here", id="deepseek"),
+        pytest.param("minimax", "this model can't take files here", id="minimax"),
+        pytest.param("default", "this model can't take files here", id="default"),
     ],
 )
-def test_other_tool_files_say_only_pdfs_are_sent_where_files_are_taken(row, reason):
-    table = make_tool_attachment(b"a,b\n1,2\n", mime_type="text/csv", source_path="/data/sales.csv")
-    message = ToolMessage(content="Exported.", tool_call_id="call_1")
-    add_tool_attachments(message, tool_output_with_attachments("Exported.", [table]))
-    turn = [UserMessage(content="Export it."), AssistantMessage(content="", tool_calls=[_CALL]), message]
+def test_other_tool_files_go_as_their_text_where_their_type_isnt_taken(row, reason):
+    # OpenRouter documents only PDFs for input_file.
+    table = make_tool_attachment(_CSV, mime_type="text/csv", source_path="/data/sales.csv")
 
-    assert _input(row, turn)[-1]["output"] == (
-        f"Exported.\n\n[File sales.csv (text/csv) not attached: {reason}, and it has no text to show.]"
+    assert _input(row, _file_turn(table, row=row))[-1]["output"] == (
+        f"Exported.\n\n[File sales.csv (text/csv) shown as its text: {reason}.]\nname,code\nmain,7589"
+    )
+
+
+def test_a_tool_file_of_a_type_openai_doesnt_list_gets_a_note_saying_so():
+    archive = make_tool_attachment(b"PK\x03\x04", mime_type="application/zip", source_path="codes.zip")
+
+    assert _input("openai", _file_turn(archive))[-1]["output"] == (
+        "Exported.\n\n[File codes.zip (application/zip) not attached: this model can't take this type of file here, "
+        "and it has no text to show.]"
+    )
+
+
+@pytest.mark.parametrize(
+    ("size", "native"),
+    [pytest.param(len(_CSV), True, id="at_the_limit"), pytest.param(len(_CSV) - 1, False, id="over_the_limit")],
+)
+def test_a_tool_file_over_the_size_limit_goes_as_its_text_saying_so(size, native):
+    table = make_tool_attachment(_CSV, mime_type="text/csv", source_path="sales.csv")
+
+    output = _input("openai", _file_turn(table), limits=AttachmentLimits(max_file_bytes=size))[-1]["output"]
+
+    if native:
+        assert output[-1] == {"type": "input_file", "filename": "sales.csv", "file_data": table["data_url"]}
+    else:
+        assert output == (
+            "Exported.\n\n[File sales.csv (text/csv) shown as its text: it's over this model's size limit for files.]\n"
+            "name,code\nmain,7589"
+        )
+
+
+def test_a_tool_file_kept_without_its_data_stays_text_on_a_model_that_takes_its_type():
+    # Stored for OpenRouter, which takes only PDFs, so a later OpenAI model gets the text it was stored with.
+    table = make_tool_attachment(_CSV, mime_type="text/csv", source_path="sales.csv")
+
+    assert _input("openai", _file_turn(table, row="openrouter"))[-1]["output"] == (
+        "Exported.\n\n[File sales.csv (text/csv) shown as its text: this model can't take files here.]\n"
+        "name,code\nmain,7589"
     )
 
 
@@ -167,7 +234,7 @@ def test_tool_attachments_follow_the_rules_row_only_in_responses_mode(row, api_m
     assert tool_attachment_rules(None) is None
 
 
-def test_a_tool_file_keeps_its_data_only_where_it_can_be_sent():
+def test_a_tool_file_keeps_its_data_with_keep_true_and_nothing_with_keep_false():
     report = make_tool_attachment(_PDF, source="reports", source_path="/data/q3.pdf")
     table = make_tool_attachment(b"a,b\n1,2\n", mime_type="text/csv", source_path="/data/sales.csv")
     result = tool_output_with_attachments("Exported.", [report, table])
@@ -178,7 +245,7 @@ def test_a_tool_file_keeps_its_data_only_where_it_can_be_sent():
 
     pdf, csv = kept.metadata[OPENJIUWEN_TOOL_ATTACHMENTS_METADATA]
     assert pdf["data_url"] == _PDF_URL
-    assert "data_url" not in csv, "only PDFs are sent natively, so a CSV keeps only its note"
+    assert csv["data_url"] == "data:text/csv;base64," + base64.b64encode(b"a,b\n1,2\n").decode()
     assert OPENJIUWEN_TOOL_ATTACHMENTS_METADATA not in not_kept.metadata
     assert "## Page 1\nThe code is K7-QX2" in not_kept.content, "the model still reads the PDF's text"
 
@@ -186,19 +253,25 @@ def test_a_tool_file_keeps_its_data_only_where_it_can_be_sent():
 @pytest.mark.parametrize(
     ("row", "kept"),
     [
-        pytest.param("openai", {"application/pdf": True}, id="openai"),
+        pytest.param("openai", {"application/pdf": True, "text/csv": True, "application/zip": False}, id="openai"),
+        pytest.param(
+            "openrouter", {"application/pdf": True, "text/csv": False, "application/zip": False}, id="openrouter"
+        ),
         pytest.param("minimax", {"video/mp4": True, "video/webm": False}, id="minimax"),
         pytest.param("deepseek", {}, id="deepseek"),
     ],
 )
 def test_a_tool_attachment_keeps_its_data_only_where_the_row_sends_it(row, kept):
     report = make_tool_attachment(_PDF, source="reports", source_path="/data/q3.pdf")
+    table = make_tool_attachment(_CSV, mime_type="text/csv", source_path="sales.csv")
+    archive = make_tool_attachment(b"PK\x03\x04", mime_type="application/zip", source_path="codes.zip")
     clip = make_tool_attachment(_VIDEO_URL, source="camera", source_path="clip.mp4")
     webm = make_tool_attachment(_WEBM, source="camera", source_path="clip.webm")
     message = ToolMessage(content="Recorded.", tool_call_id="call_1")
     rules = tool_attachment_rules(ModelClientConfig(api_key="sk-test", api_mode="responses", **_ROWS[row]))
+    result = tool_output_with_attachments("Recorded.", [report, table, archive, clip, webm])
 
-    add_tool_attachments(message, tool_output_with_attachments("Recorded.", [report, clip, webm]), keep=rules)
+    add_tool_attachments(message, result, keep=rules)
 
     entries = message.metadata.get(OPENJIUWEN_TOOL_ATTACHMENTS_METADATA, [])
     assert {entry["mime_type"]: "data_url" in entry for entry in entries} == kept
