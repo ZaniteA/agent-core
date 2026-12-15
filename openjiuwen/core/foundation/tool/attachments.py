@@ -153,6 +153,7 @@ def make_tool_attachment(
             or a Word or Excel file (.docx, .xlsx), within the PDF text budget; other files without it get
             a note. A file read here that can't be read (a damaged or cut-off PDF, Word or Excel file, or
             text in another encoding) is marked ``unreadable`` and goes as a note on every row.
+            An attachment with no bytes is marked ``empty`` and goes as a note saying so on every row.
 
     Returns:
         The item, to put in the result's ``multimodal`` list (see :func:`tool_output_with_attachments`).
@@ -194,7 +195,9 @@ def make_tool_attachment(
         "filename": filename or _default_filename(source_path, mime),
         "data_url": f"data:{mime};base64,{encoded}",
     }
-    if text is None and mime == "application/pdf":
+    if not raw:
+        item["empty"] = True  # providers refuse an empty file, audio or video, so it is never sent natively
+    elif text is None and mime == "application/pdf":
         try:
             text = extract_pdf_text(raw)
         except MemoryError:
@@ -243,13 +246,15 @@ def attachment_fallback(item: Mapping[str, Any], *, too_large: bool = False, rea
         reason = f"it's over this model's size limit for {kinds}"
     elif reason is None:
         reason = f"this model can't take {kinds} here"
+    noun = {"file": "File", "audio": "Audio"}.get(kind, "Video")
+    if item.get("empty"):
+        return f"[{noun} {label} not attached: it's empty.]"
     if kind == "file" and item.get("unreadable"):
         return f"[File {label} not attached: it can't be read and may be damaged.]"
     if kind == "file" and item.get("text"):
         return f"[File {label} shown as its text: {reason}.]\n{item['text']}"
     if kind == "file":
         return f"[File {label} not attached: {reason}, and it has no text to show.]"
-    noun = "Audio" if kind == "audio" else "Video"
     return f"[{noun} {label} not attached: {reason}.]"
 
 

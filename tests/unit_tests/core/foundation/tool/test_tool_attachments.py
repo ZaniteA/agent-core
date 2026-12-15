@@ -266,6 +266,30 @@ def test_a_file_that_cant_be_read_is_marked_and_logged_once_without_its_content(
     ]
 
 
+@pytest.mark.parametrize(
+    ("data", "mime_type", "note"),
+    [
+        pytest.param(b"", "text/plain", "[File codes (text/plain) not attached: it's empty.]", id="text"),
+        pytest.param("", "application/pdf", "[File codes (application/pdf) not attached: it's empty.]", id="pdf"),
+        pytest.param(
+            b"", "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "[File codes (application/vnd.openxmlformats-officedocument.presentationml.presentation) not attached: "
+            "it's empty.]",
+            id="pptx_with_no_reader",
+        ),
+        pytest.param("data:audio/wav;base64,", None, "[Audio codes (audio/wav) not attached: it's empty.]", id="audio"),
+        pytest.param(b"", "video/mp4", "[Video codes (video/mp4) not attached: it's empty.]", id="video"),
+    ],
+)
+def test_an_attachment_with_no_bytes_is_marked_empty_and_its_note_names_it(data, mime_type, note):
+    # Live, the ChatGPT login refused an empty text file ("got empty base64-encoded bytes"), and OpenRouter's
+    # Gemini an empty MP4 ("missing mime type or base64 content"); the history would resend them.
+    item = make_tool_attachment(data, mime_type=mime_type, filename="codes", source_path="/data/codes")
+
+    assert item["empty"] is True and "text" not in item and "unreadable" not in item
+    assert attachment_fallback(item) == note
+
+
 def test_a_word_file_whose_library_isnt_installed_has_no_text_but_isnt_marked(monkeypatch):
     log = _Log()
     monkeypatch.setattr(file_text, "logger", log)

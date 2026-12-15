@@ -244,6 +244,39 @@ def test_a_tool_file_that_cant_be_read_goes_as_a_note_on_every_row(row, data, mi
     assert OPENJIUWEN_TOOL_ATTACHMENTS_METADATA not in messages[-1].metadata
 
 
+@pytest.mark.parametrize(
+    ("row", "model", "mime_type", "note"),
+    [
+        pytest.param("chatgpt", "gpt-test", "text/plain", "[File empty (text/plain) not attached: it's empty.]",
+                     id="text_on_chatgpt"),
+        pytest.param(
+            "openai", "gpt-test", "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "[File empty (application/vnd.openxmlformats-officedocument.presentationml.presentation) not attached: "
+            "it's empty.]",
+            id="pptx_on_openai",
+        ),
+        pytest.param("openrouter", "gpt-test", "video/mp4", "[Video empty (video/mp4) not attached: it's empty.]",
+                     id="video_after_the_results_on_openrouter"),
+        pytest.param("minimax", "MiniMax-M4", "video/mp4", "[Video empty (video/mp4) not attached: it's empty.]",
+                     id="video_inside_on_minimax"),
+        pytest.param("openai", "gpt-6.3-astra", "audio/wav", "[Audio empty (audio/wav) not attached: it's empty.]",
+                     id="audio_after_the_results_on_openai"),
+        pytest.param("openrouter", "gpt-test", "audio/wav", "[Audio empty (audio/wav) not attached: it's empty.]",
+                     id="audio_after_the_results_on_openrouter"),
+    ],
+)
+def test_a_tool_attachment_with_no_bytes_goes_as_a_note_saying_its_empty(row, model, mime_type, note):
+    empty = make_tool_attachment(b"", mime_type=mime_type, filename="empty", source_path="/data/empty")
+    message = ToolMessage(content="Exported.", tool_call_id="call_1")
+    add_tool_attachments(message, tool_output_with_attachments("Exported.", [empty]), keep=_plan(row, model).rules)
+    messages = [UserMessage(content="Export it."), AssistantMessage(content="", tool_calls=[_CALL]), message]
+
+    assert _input(row, messages, model)[1:] == [
+        {"type": "function_call_output", "call_id": "call_1", "output": f"Exported.\n\n{note}"},
+    ]
+    assert OPENJIUWEN_TOOL_ATTACHMENTS_METADATA not in messages[-1].metadata
+
+
 def test_a_scanned_tool_pdf_still_goes_natively():
     scan = tiny_pdf("")
     scan_url = "data:application/pdf;base64," + base64.b64encode(scan).decode()
