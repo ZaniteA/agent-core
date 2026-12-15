@@ -196,7 +196,11 @@ def _with_followup_record(item: Any, cleaned_item: Any) -> Any:
     """``cleaned_item``, the cleaned copy of ``item``, with the clip records of ``item`` if it has them."""
     if not isinstance(item, ToolMediaFollowup):
         return cleaned_item
-    clips = [clip._replace(pointer=clean_unicode(clip.pointer), note=clean_unicode(clip.note)) for clip in item.clips]
+    clips = [
+        clip._replace(pointer=clean_unicode(clip.pointer), note=clean_unicode(clip.note),
+                      over_limit_note=clean_unicode(clip.over_limit_note))
+        for clip in item.clips
+    ]
     return ToolMediaFollowup(cleaned_item, clips)
 
 
