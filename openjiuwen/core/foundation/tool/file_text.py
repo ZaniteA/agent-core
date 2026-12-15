@@ -43,7 +43,8 @@ def extract_file_text(content: bytes, mime_type: str, *, max_tokens: int = PDF_T
     try:
         if is_text_type(mime_type):
             bom = content.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
-            text = content.decode("utf-16" if bom else "utf-8-sig")
+            # Without its final line break, which would leave a blank line before what follows it.
+            text = content.decode("utf-16" if bom else "utf-8-sig").rstrip("\r\n")
         elif mime_type == DOCX_TYPE:
             text = docx_text(io.BytesIO(content))
         elif mime_type == XLSX_TYPE:
