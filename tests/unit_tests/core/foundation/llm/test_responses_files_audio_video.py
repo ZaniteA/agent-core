@@ -765,16 +765,28 @@ async def test_a_tool_audio_refused_again_as_its_note_raises_the_refusal(fake_mo
 
 
 @pytest.mark.asyncio
-async def test_a_tool_audio_refused_goes_back_to_its_note_when_its_name_held_a_lone_surrogate(fake_model_server):
-    fake_model_server.add_error(404, _NO_AUDIO_ENDPOINTS)
+@pytest.mark.parametrize(
+    ("row", "model", "status", "refusal", "reason"),
+    [
+        pytest.param("openrouter", "deepseek/deepseek-v4.1-flash", 404, _NO_AUDIO_ENDPOINTS,
+                     "this model can't take audio here", id="refused_by_openrouter"),
+        pytest.param("openai", "gpt-6.3-astra", 400, "audio_too_large",
+                     "the request's audio is over this model's limit", id="audio_too_large"),
+    ],
+)
+async def test_a_tool_audio_refused_goes_back_to_a_note_when_its_name_held_a_lone_surrogate(
+    fake_model_server, row, model, status, refusal, reason
+):
+    fake_model_server.add_error(status, refusal, code=refusal if status == 400 else "")
     fake_model_server.add_reply(text="NONE")
+    config = ModelClientConfig(api_key="sk-test", api_mode="responses", verify_ssl=False, **_ROWS[row])
 
     clip = make_tool_attachment(_WAV, source="mcp", source_path="read\ud800aloud", mime_type="audio/wav")
-    await _openrouter().invoke(_audio_turn(clip))
+    await Model(config, ModelRequestConfig(model=model)).invoke(_audio_turn(clip, row=row, model=model))
 
-    # The request's text is cleaned of lone surrogates, and so is what the retry looks for in it.
+    # The request's text is cleaned of lone surrogates, and so is what the retry looks for in it and puts back.
     assert fake_model_server.requests[1].body["input"][-1]["output"] == (
-        "Read aloud.\n\n[Audio read\ufffdaloud.wav (audio/wav) not attached: this model can't take audio here.]"
+        f"Read aloud.\n\n[Audio read\ufffdaloud.wav (audio/wav) not attached: {reason}.]"
     )
 
 
@@ -822,9 +834,12 @@ async def test_audio_refused_as_too_large_is_retried_with_the_tools_audio_as_not
     await model.invoke([*messages, *_read_aloud(3, row)])
 
     first, retried, later = [request.body["input"] for request in fake_model_server.requests]
-    note = "Read aloud.\n\n[Audio read_aloud_{}.wav (audio/wav) not attached: this model can't take audio here.]"
+    note = (
+        "Read aloud.\n\n[Audio read_aloud_{}.wav (audio/wav) not attached: the request's audio is over this model's "
+        "limit.]"
+    )
     pointer = "Read aloud.\n\n[Audio read_aloud_3.wav (audio/wav) attached in the message after the tool results.]"
-    # The retry sends every tool audio as its note; the user's own audio stays.
+    # The retry sends every tool audio with a note saying why; the user's own audio stays.
     assert _kinds(first) == [
         "user", "function_call", "function_call_output", "user", "function_call", "function_call_output", "user",
     ]

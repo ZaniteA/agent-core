@@ -77,6 +77,8 @@ _PDF_TEXTS: BoundedCache[str] = BoundedCache(max_entries=32, max_size=4 * 1_048_
 # Never a PDF's text, which is "" or starts with a page heading.
 _UNREADABLE = "\0"
 _NEWER_VIDEOS = "newer videos use up this model's limit for one request"
+# A tool audio's note after OpenAI refused the request as audio_too_large (see ToolMediaClip).
+_AUDIO_OVER_LIMIT = "the request's audio is over this model's limit"
 _Built = TypeVar("_Built")
 
 
@@ -301,7 +303,9 @@ def tool_output_with_followup(
         pointer = f"[{noun} {name} ({stored.get('mime_type')}) attached in the message after the tool results.]"
         text = text.replace(stored["fallback"], pointer, 1)
         label = {"type": "input_text", "text": f"{_loaded_label(noun, stored)}, returned by call {item.get('call_id')}"}
-        clips.append(ToolMediaClip(str(item.get("call_id")), kind, pointer, stored["fallback"], (label, part)))
+        over_limit = attachment_fallback(stored, reason=_AUDIO_OVER_LIMIT) if kind == "audio" else ""
+        call_id = str(item.get("call_id"))
+        clips.append(ToolMediaClip(call_id, kind, pointer, stored["fallback"], (label, part), over_limit))
     return {**item, "output": text}, clips
 
 

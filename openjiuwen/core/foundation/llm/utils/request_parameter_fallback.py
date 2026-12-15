@@ -125,7 +125,8 @@ class ToolMediaClip(NamedTuple):
     """One tool audio or video sent in the user message after the tool results (see :class:`ToolMediaFollowup`).
 
     ``pointer`` is what the call's output says in place of ``note``, the clip's stored note, and ``parts``
-    are its label and part in the message.
+    are its label and part in the message. An audio clip's ``over_limit_note`` says the request's audio is
+    over the model's limit, for a request refused as ``audio_too_large``.
     """
 
     call_id: str
@@ -133,6 +134,7 @@ class ToolMediaClip(NamedTuple):
     pointer: str
     note: str
     parts: tuple[dict[str, Any], ...]
+    over_limit_note: str = ""
 
     @property
     def key(self) -> str:
@@ -149,6 +151,16 @@ class _ModelKeys:
 
     def __contains__(self, key: object) -> bool:
         return (self._model_key, key) in self._memory
+
+
+def _stored_note(kinds: Container[str]) -> Callable[[ToolMediaClip], Optional[str]]:
+    """The stored note of each tool clip of ``kinds``, for :meth:`RequestParameterFallback._with_tool_media_notes`."""
+    return lambda clip: clip.note if clip.kind in kinds else None
+
+
+def _over_limit_note(keys: Optional[Container[str]] = None) -> Callable[[ToolMediaClip], Optional[str]]:
+    """The over-limit note of each tool audio, or of those keyed in ``keys``."""
+    return lambda clip: clip.over_limit_note if clip.kind == "audio" and (keys is None or clip.key in keys) else None
 
 
 class ToolMediaFollowup(dict):
@@ -205,8 +217,9 @@ class RequestParameterFallback:
     ``retry_tool_media_as_notes``, a request that the endpoint refuses for a tool's audio or video sent after
     the tool results (see :class:`ToolMediaFollowup`) is sent once more with those clips back to their
     notes; the model and the kind refused are remembered. A request refused as ``audio_too_large`` (OpenAI's
-    64 MiB of decoded audio per request) is sent once more with every tool audio sent that way as its note,
-    and those clips are remembered for the model, so later requests send them as notes and newer audio goes.
+    64 MiB of decoded audio per request) is sent once more with every tool audio sent that way as a note
+    saying the request's audio is over the limit, and those clips are remembered for the model, so later
+    requests send them with that note and newer audio goes.
     """
 
     def __init__(
@@ -283,7 +296,9 @@ class RequestParameterFallback:
             params = self._with_tool_images_separate(params)
         if self._retry_tool_media_as_notes and model_key:
             kinds = {kind for kind in ("audio", "video") if (model_key, kind) in self._models_refusing_tool_media}
-            notes = self._with_tool_media_notes(params, kinds, _ModelKeys(self._too_large_tool_audio, model_key))
+            stored = _stored_note(kinds)
+            over_limit = _over_limit_note(_ModelKeys(self._too_large_tool_audio, model_key))
+            notes = self._with_tool_media_notes(params, lambda clip: stored(clip) or over_limit(clip))
             if notes is not None:
                 params, _ = notes
         for name in self._retry_fields:
@@ -365,7 +380,7 @@ class RequestParameterFallback:
                 if (
                     self._retry_tool_media_as_notes
                     and (kind := self._refused_tool_media_kind(exc)) is not None
-                    and (notes := self._with_tool_media_notes(request_params, {kind})) is not None
+                    and (notes := self._with_tool_media_notes(request_params, _stored_note({kind}))) is not None
                 ):
                     request_params, _ = notes
                     rejected_tool_media.append(kind)
@@ -374,7 +389,7 @@ class RequestParameterFallback:
                 elif (
                     self._retry_tool_media_as_notes
                     and _AUDIO_TOO_LARGE.search(self._exception_text(exc).lower())
-                    and (notes := self._with_tool_media_notes(request_params, {"audio"})) is not None
+                    and (notes := self._with_tool_media_notes(request_params, _over_limit_note())) is not None
                 ):
                     request_params, too_large_tool_audio = notes
                     rejected_option = "the request's audio as too large"
@@ -631,30 +646,27 @@ class RequestParameterFallback:
 
     @staticmethod
     def _with_tool_media_notes(
-        params: Mapping[str, Any], kinds: Container[str], keys: Container[str] = ()
+        params: Mapping[str, Any], note_for: Callable[[ToolMediaClip], Optional[str]]
     ) -> Optional[tuple[dict[str, Any], list[ToolMediaClip]]]:
-        """``params`` with each tool clip of ``kinds``, or keyed in ``keys``, back to its note in its call's output,
-        and those clips; None when there is none.
+        """``params`` with each tool clip that ``note_for`` gives a note for back to that note in its call's
+        output, and those clips; None when there is none.
 
         The clip leaves its user message (see :class:`ToolMediaFollowup`), and a message left empty goes too.
         """
         items = params.get("input")
         if not isinstance(items, list):
             return None
-
-        def refused(clip: ToolMediaClip) -> bool:
-            return clip.kind in kinds or clip.key in keys
-
-        notes: dict[str, list[ToolMediaClip]] = {}
+        notes: dict[str, list[tuple[ToolMediaClip, str]]] = {}
         converted: list[Any] = []
         for item in items:
-            if isinstance(item, ToolMediaFollowup) and any(refused(clip) for clip in item.clips):
+            chosen = [note_for(clip) for clip in item.clips] if isinstance(item, ToolMediaFollowup) else []
+            if any(note is not None for note in chosen):
                 content, start = list(item.get("content") or []), 0
                 kept_clips, kept_parts = [], []
-                for clip in item.clips:
+                for clip, note in zip(item.clips, chosen):
                     end = start + len(clip.parts)
-                    if refused(clip):
-                        notes.setdefault(clip.call_id, []).append(clip)
+                    if note is not None:
+                        notes.setdefault(clip.call_id, []).append((clip, note))
                     else:
                         kept_clips.append(clip)
                         kept_parts.extend(content[start:end])
@@ -666,9 +678,9 @@ class RequestParameterFallback:
         if not notes:
             return None
 
-        def with_notes(text: Any, clips: list[ToolMediaClip]) -> Any:
-            for clip in clips:
-                text = text.replace(clip.pointer, clip.note, 1) if isinstance(text, str) else text
+        def with_notes(text: Any, clips: list[tuple[ToolMediaClip, str]]) -> Any:
+            for clip, note in clips:
+                text = text.replace(clip.pointer, note, 1) if isinstance(text, str) else text
             return text
 
         for index, item in enumerate(converted):
@@ -685,7 +697,7 @@ class RequestParameterFallback:
             converted[index] = {**item, "output": with_notes(output, clips)}
         cleaned = dict(params)
         cleaned["input"] = converted
-        return cleaned, [clip for clips in notes.values() for clip in clips]
+        return cleaned, [clip for clips in notes.values() for clip, _ in clips]
 
     @classmethod
     def _refused_tool_media_kind(cls, exc: BaseException) -> Optional[str]:
