@@ -40,6 +40,7 @@ from openjiuwen.core.foundation.llm.schema.config import LLMApiMode
 from openjiuwen.core.foundation.llm.schema.message import OPENJIUWEN_TOOL_ATTACHMENTS_METADATA
 from openjiuwen.core.foundation.llm.utils.bounded_cache import BoundedCache
 from openjiuwen.core.foundation.llm.utils.endpoint_profiles import resolve_responses_rules
+from openjiuwen.core.foundation.llm.utils.request_parameter_fallback import ToolMediaClip
 from openjiuwen.core.foundation.tool.attachments import (
     attachment_fallback,
     sniffed_attachment_type,
@@ -258,15 +259,16 @@ def tool_output_with_followup(
     item: dict[str, Any],
     message: dict[str, Any],
     plan: ResponsesRequestPlan,
-) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """``item``, the ``function_call_output`` of tool message ``message``, and the parts of its audio and video
-    that go in a user message after the run of tool outputs.
+) -> tuple[dict[str, Any], list[ToolMediaClip]]:
+    """``item``, the ``function_call_output`` of tool message ``message``, and its audio and video that go in a
+    user message after the run of tool outputs.
 
     No provider in scope documents audio in a tool result, and video goes there only on MiniMax (see
     :func:`tool_output_with_files`), but rows that take them in user messages take them after the tool
     results. There each one's note in the output says it is in the message after the tool results, and
     the parts are its label and its part in the row's user-message shape. One the row or model can't take
-    there (its format or size, say) keeps a note saying why; elsewhere the note stays as it is.
+    there (its format or size, say) keeps a note saying why; elsewhere the note stays as it is. Each clip
+    keeps its stored note, for a provider that refuses it after all (see :class:`ToolMediaFollowup`).
     """
     metadata = message.get("metadata")
     kept = metadata.get(OPENJIUWEN_TOOL_ATTACHMENTS_METADATA) if isinstance(metadata, dict) else None
@@ -274,7 +276,7 @@ def tool_output_with_followup(
     if not isinstance(kept, list) or not isinstance(text, str):
         return item, []
     rules = plan.rules
-    parts: list[dict[str, Any]] = []
+    clips: list[ToolMediaClip] = []
     for stored in kept:
         if not isinstance(stored, dict) or not _fallback_in(stored, text):
             continue
@@ -298,9 +300,9 @@ def tool_output_with_followup(
         noun = "Audio" if kind == "audio" else "Video"
         pointer = f"[{noun} {name} ({stored.get('mime_type')}) attached in the message after the tool results.]"
         text = text.replace(stored["fallback"], pointer, 1)
-        label = f"{_loaded_label(noun, stored)}, returned by call {item.get('call_id')}"
-        parts += [{"type": "input_text", "text": label}, part]
-    return {**item, "output": text}, parts
+        label = {"type": "input_text", "text": f"{_loaded_label(noun, stored)}, returned by call {item.get('call_id')}"}
+        clips.append(ToolMediaClip(str(item.get("call_id")), kind, pointer, stored["fallback"], (label, part)))
+    return {**item, "output": text}, clips
 
 
 def user_attachment_part(part: Any, plan: ResponsesRequestPlan) -> Optional[dict[str, Any]]:

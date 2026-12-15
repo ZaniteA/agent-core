@@ -9,7 +9,7 @@ import threading
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Container, Iterable, Mapping
 from copy import deepcopy
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 from openjiuwen.core.common.logging import LogEventType, llm_logger
 from openjiuwen.core.foundation.llm.reasoning import reasoning_request_controls
@@ -110,6 +110,37 @@ _NOT_THE_LAYOUT = re.compile(
     r"|dimension|pixels?\b"
 )
 _TOOL_OUTPUT_MEDIA_TYPES = frozenset({"input_image", "input_file", "input_video"})
+# OpenRouter, for a model that takes no audio or video: HTTP 404 "No endpoints found that support input audio"
+# (or "input video").
+_TOOL_MEDIA_REFUSAL = re.compile(r"no endpoints found that support input (audio|video)")
+_MAX_TOOL_MEDIA_CACHE_ENTRIES = 128
+
+
+class ToolMediaClip(NamedTuple):
+    """One tool audio or video sent in the user message after the tool results (see :class:`ToolMediaFollowup`).
+
+    ``pointer`` is what the call's output says in place of ``note``, the clip's stored note, and ``parts``
+    are its label and part in the message.
+    """
+
+    call_id: str
+    kind: str
+    pointer: str
+    note: str
+    parts: tuple[dict[str, Any], ...]
+
+
+class ToolMediaFollowup(dict):
+    """The user message after a run of tool outputs that holds their audio and video, with a record of each clip.
+
+    ``message`` holds each clip's parts in turn. The records travel with the request body, as
+    :class:`ReasoningWithCallerSummary` does, so a refused clip can be put back to its note in its call's
+    output (see :class:`RequestParameterFallback`).
+    """
+
+    def __init__(self, message: Mapping[str, Any], clips: Iterable[ToolMediaClip]) -> None:
+        super().__init__(message)
+        self.clips = tuple(clips)
 
 
 class ReasoningWithCallerSummary(dict):
@@ -149,7 +180,10 @@ class RequestParameterFallback:
     named one still go whole: if the server names an older copy first, each newer copy it can't read
     costs one more refused request. With ``retry_tool_images_separately``, a Responses request whose
     tool outputs carry images, and that the endpoint refuses for that shape, is sent once more with
-    the images in a user message after the outputs; the model is remembered.
+    the images in a user message after the outputs; the model is remembered. With
+    ``retry_tool_media_as_notes``, a request that the endpoint refuses for a tool's audio or video sent after
+    the tool results (see :class:`ToolMediaFollowup`) is sent once more with those clips back to their
+    notes; the model and the kind refused are remembered.
     """
 
     def __init__(
@@ -165,6 +199,7 @@ class RequestParameterFallback:
         retry_without_reasoning_summary: bool = False,
         readable_reasoning: Optional[ReadableReasoning] = None,
         retry_tool_images_separately: bool = False,
+        retry_tool_media_as_notes: bool = False,
     ) -> None:
         self._provider = provider
         self._api_label = api_label
@@ -176,6 +211,7 @@ class RequestParameterFallback:
         self._retry_without_reasoning_summary = retry_without_reasoning_summary
         self._readable_reasoning = readable_reasoning
         self._retry_tool_images_separately = retry_tool_images_separately
+        self._retry_tool_media_as_notes = retry_tool_media_as_notes
         self._models_rejecting_reasoning_summary: OrderedDict[str, None] = OrderedDict()
         self._models_rejecting_disabled_thinking: OrderedDict[str, None] = OrderedDict()
         self._models_rejecting_stop: OrderedDict[str, None] = OrderedDict()
@@ -183,6 +219,8 @@ class RequestParameterFallback:
         self._rejected_top_p: OrderedDict[tuple[str, str], None] = OrderedDict()
         self._rejected_fields: OrderedDict[tuple[str, str], None] = OrderedDict()
         self._models_refusing_tool_output_lists: OrderedDict[str, None] = OrderedDict()
+        # (model, "audio" or "video") of a tool's clips refused after the tool results.
+        self._models_refusing_tool_media: OrderedDict[tuple[str, str], None] = OrderedDict()
         # (model, sealed copy key) of the sealed copies sent as text since a refusal. Unlike the other
         # memories it is read whole, so it has a lock: threads may share a client.
         self._refused_sealed_copies: OrderedDict[tuple[str, str], None] = OrderedDict()
@@ -218,6 +256,11 @@ class RequestParameterFallback:
             and self._has_tool_output_lists(params)
         ):
             params = self._with_tool_images_separate(params)
+        if self._retry_tool_media_as_notes and model_key:
+            kinds = {kind for kind in ("audio", "video") if (model_key, kind) in self._models_refusing_tool_media}
+            notes = self._with_tool_media_notes(params, kinds) if kinds else None
+            if notes is not None:
+                params = notes
         for name in self._retry_fields:
             if (model_key, name) in self._rejected_fields and self._has_field(params, name):
                 params = self._without_field(params, name)
@@ -271,6 +314,7 @@ class RequestParameterFallback:
             and not self._retry_without_reasoning_summary
             and self._readable_reasoning is None
             and not self._retry_tool_images_separately
+            and not self._retry_tool_media_as_notes
         ):
             return await create(**params)
 
@@ -283,6 +327,7 @@ class RequestParameterFallback:
         rejected_fields: list[str] = []
         rejected_disabled_thinking = False
         rejected_tool_output_lists = False
+        rejected_tool_media: list[str] = []
         # Keys of the refused sealed copies, sent as text by the retry; remembered once that request works.
         refused_sealed_copies: list[str] = []
         # Each recovery removes the fields it matches, so it can run only once.
@@ -292,6 +337,15 @@ class RequestParameterFallback:
                 result = await create(**request_params)
             except Exception as exc:
                 if (
+                    self._retry_tool_media_as_notes
+                    and (kind := self._refused_tool_media_kind(exc)) is not None
+                    and (notes := self._with_tool_media_notes(request_params, {kind})) is not None
+                ):
+                    request_params = notes
+                    rejected_tool_media.append(kind)
+                    rejected_option = f"a tool's {kind} after the tool results"
+                    retrying = "with its note"
+                elif (
                     self._retry_tool_images_separately
                     and self._has_tool_output_lists(request_params)
                     and self._rejects_tool_output_list(exc)
@@ -386,6 +440,10 @@ class RequestParameterFallback:
                     if rejected_tool_output_lists:
                         self._remember(
                             self._models_refusing_tool_output_lists, model_key, _MAX_TOOL_IMAGE_LAYOUT_CACHE_ENTRIES
+                        )
+                    for kind in rejected_tool_media:
+                        self._remember(
+                            self._models_refusing_tool_media, (model_key, kind), _MAX_TOOL_MEDIA_CACHE_ENTRIES
                         )
                 return result
 
@@ -532,6 +590,67 @@ class RequestParameterFallback:
         cleaned = dict(params)
         cleaned["input"] = converted
         return cleaned
+
+    @staticmethod
+    def _with_tool_media_notes(params: Mapping[str, Any], kinds: Container[str]) -> Optional[dict[str, Any]]:
+        """``params`` with each tool clip of ``kinds`` back to its note in its call's output; None when there is none.
+
+        The clip leaves its user message (see :class:`ToolMediaFollowup`), and a message left empty goes too.
+        """
+        items = params.get("input")
+        if not isinstance(items, list):
+            return None
+
+        def refused(clip: ToolMediaClip) -> bool:
+            return clip.kind in kinds
+
+        notes: dict[str, list[ToolMediaClip]] = {}
+        converted: list[Any] = []
+        for item in items:
+            if isinstance(item, ToolMediaFollowup) and any(refused(clip) for clip in item.clips):
+                content, start = list(item.get("content") or []), 0
+                kept_clips, kept_parts = [], []
+                for clip in item.clips:
+                    end = start + len(clip.parts)
+                    if refused(clip):
+                        notes.setdefault(clip.call_id, []).append(clip)
+                    else:
+                        kept_clips.append(clip)
+                        kept_parts.extend(content[start:end])
+                    start = end
+                if kept_clips:
+                    converted.append(ToolMediaFollowup({**item, "content": kept_parts}, kept_clips))
+                continue
+            converted.append(item)
+        if not notes:
+            return None
+
+        def with_notes(text: Any, clips: list[ToolMediaClip]) -> Any:
+            for clip in clips:
+                text = text.replace(clip.pointer, clip.note, 1) if isinstance(text, str) else text
+            return text
+
+        for index, item in enumerate(converted):
+            clips = notes.get(item.get("call_id")) if isinstance(item, Mapping) else None
+            if not clips or item.get("type") != "function_call_output":
+                continue
+            output = item.get("output")
+            if isinstance(output, list):  # a file inside it, after the tool's text
+                output = [
+                    {**part, "text": with_notes(part.get("text"), clips)}
+                    if isinstance(part, Mapping) and part.get("type") == "input_text" else part
+                    for part in output
+                ]
+            converted[index] = {**item, "output": with_notes(output, clips)}
+        cleaned = dict(params)
+        cleaned["input"] = converted
+        return cleaned
+
+    @classmethod
+    def _refused_tool_media_kind(cls, exc: BaseException) -> Optional[str]:
+        """``"audio"`` or ``"video"`` when ``exc`` says the model takes no input of that kind, else None."""
+        match = _TOOL_MEDIA_REFUSAL.search(cls._exception_text(exc).lower())
+        return match[1] if match else None
 
     @classmethod
     def _rejects_tool_output_list(cls, exc: BaseException) -> bool:
