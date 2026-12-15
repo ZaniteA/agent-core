@@ -158,8 +158,8 @@ def add_tool_attachments(
     - True: all of them with their data; the rules row decides what is sent when a request is built;
     - False, as in Chat mode: none. The data is kept nowhere, so a model that takes them later gets the text.
 
-    A file that can't be read (``unreadable``) isn't kept, since a provider would refuse it. A message
-    that already has them is left as it is.
+    A file that can't be read (``unreadable``), or an attachment with no bytes (``empty``), isn't kept,
+    since a provider would refuse it. A message that already has them is left as it is.
     """
     items = tool_result_attachments(tool_result)
     if tool_message is None or not items:
@@ -355,7 +355,7 @@ def reads_user_files(messages: Any) -> bool:
 def _kept_entry(item: dict[str, Any], keep: Union[bool, ResponsesEndpointRules]) -> Optional[dict[str, Any]]:
     """What a tool message keeps of attachment ``item`` with ``keep`` (see :func:`add_tool_attachments`), or None."""
     kind = item.get("type")
-    if keep is False or item.get("unreadable") or kind not in ("file", "audio", "video"):
+    if keep is False or item.get("unreadable") or item.get("empty") or kind not in ("file", "audio", "video"):
         return None
     entry = {key: item[key] for key in _STORED_FILE_KEYS if key in item}
     if keep is True:
