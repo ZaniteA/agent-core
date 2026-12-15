@@ -818,12 +818,15 @@ def _kinds(items: list[dict]) -> list[str]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("row", ["openai", "chatgpt"])
+@pytest.mark.parametrize(
+    "row", [pytest.param("openai", id="openai"), pytest.param("chatgpt", id="chatgpt_refusing_as_it_opens")]
+)
 async def test_audio_refused_as_too_large_is_retried_with_the_tools_audio_as_notes_and_newer_audio_goes(
     fake_model_server, row
 ):
     # OpenAI: "Each request can include up to 64 MiB of decoded audio across all recordings, including audio from
-    # earlier turns and tool results." Its guide names the error code audio_too_large.
+    # earlier turns and tool results." Its guide names the error code audio_too_large. The ChatGPT login reports
+    # size errors in the response stream, where nothing is retried; its case pins only a refusal as it opens.
     fake_model_server.add_error(400, "The audio in this request is too large.", code="audio_too_large")
     fake_model_server.add_reply(text="Done.")
     fake_model_server.add_reply(text="Done.")

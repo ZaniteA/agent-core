@@ -220,6 +220,9 @@ class RequestParameterFallback:
     64 MiB of decoded audio per request) is sent once more with every tool audio sent that way as a note
     saying the request's audio is over the limit, and those clips are remembered for the model, so later
     requests send them with that note and newer audio goes.
+    Every retry runs only when the request is refused as it opens: an error a server reports in the
+    response stream after accepting the request, as the ChatGPT login does for input-size errors, is
+    raised as it is.
     """
 
     def __init__(
