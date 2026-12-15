@@ -48,6 +48,8 @@ _PDF_TEXT = (
 )
 _WAV = base64.b64encode(b"RIFF\x24\x00\x00\x00WAVEfmt " + bytes(20)).decode()
 _AUDIO_NOTE = "[Audio read_aloud.wav (audio/wav) not attached: this model can't take audio here.]"
+_AUDIO_POINTER = "[Audio read_aloud.wav (audio/wav) attached in the message after the tool results.]"
+_AUDIO_LABEL = {"type": "input_text", "text": "Audio loaded from mcp: read_aloud, returned by call call_1"}
 _VIDEO_URL = "data:video/mp4;base64," + base64.b64encode(b"\x00\x00\x00\x18ftypmp42" + bytes(20)).decode()
 _WEBM = b"\x1aE\xdf\xa3" + bytes(20)
 _CALL = ToolCall(id="call_1", type="function", name="fetch_report", arguments="{}")
@@ -78,6 +80,12 @@ def _input(row: str, messages: list, model: str = "gpt-test", limits: Attachment
     return [item for item in body["input"] if item.get("type") != "function_call"]
 
 
+def _call_output(items: list[dict]) -> Any:
+    """The output of the only ``function_call_output`` in ``items``."""
+    (output,) = [item["output"] for item in items if item.get("type") == "function_call_output"]
+    return output
+
+
 def _tool_turn() -> list:
     """A tool that returned a PDF and an audio clip, stored as ReActAgent stores it."""
     report = make_tool_attachment(_PDF, source="reports", source_path="/data/q3.pdf")
@@ -87,12 +95,19 @@ def _tool_turn() -> list:
     return [UserMessage(content="Fetch the report."), AssistantMessage(content="", tool_calls=[_CALL]), message]
 
 
-@pytest.mark.parametrize("row", ["openai", "chatgpt", "openrouter"])
-def test_tool_pdfs_go_inside_their_call_output_where_the_rules_allow_it(row):
-    output = _input(row, _tool_turn())[-1]["output"]
+@pytest.mark.parametrize(
+    ("row", "audio"),
+    [
+        pytest.param("openai", _AUDIO_NOTE, id="openai"),
+        pytest.param("chatgpt", _AUDIO_NOTE, id="chatgpt"),
+        pytest.param("openrouter", _AUDIO_POINTER, id="openrouter"),  # it takes audio in a user message
+    ],
+)
+def test_tool_pdfs_go_inside_their_call_output_where_the_rules_allow_it(row, audio):
+    output = _call_output(_input(row, _tool_turn()))
 
     assert output == [
-        {"type": "input_text", "text": f"Report fetched.\n\n{_AUDIO_NOTE}"},
+        {"type": "input_text", "text": f"Report fetched.\n\n{audio}"},
         {"type": "input_text", "text": "File loaded from reports: /data/q3.pdf"},
         {"type": "input_file", "filename": "q3.pdf", "file_data": _PDF_URL},
     ]
@@ -253,11 +268,21 @@ def test_a_tool_file_keeps_its_data_with_keep_true_and_nothing_with_keep_false()
 @pytest.mark.parametrize(
     ("row", "kept"),
     [
-        pytest.param("openai", {"application/pdf": True, "text/csv": True, "application/zip": False}, id="openai"),
         pytest.param(
-            "openrouter", {"application/pdf": True, "text/csv": False, "application/zip": False}, id="openrouter"
+            "openai",
+            {"application/pdf": True, "text/csv": True, "application/zip": False, "audio/wav": True},
+            id="openai",
+        ),
+        pytest.param(
+            "openrouter",
+            {
+                "application/pdf": True, "text/csv": False, "application/zip": False, "audio/wav": True,
+                "video/mp4": True, "video/webm": True,
+            },
+            id="openrouter",
         ),
         pytest.param("minimax", {"video/mp4": True, "video/webm": False}, id="minimax"),
+        pytest.param("dashscope", {"audio/wav": True}, id="dashscope_takes_only_video_links"),
         pytest.param("deepseek", {}, id="deepseek"),
     ],
 )
@@ -267,9 +292,10 @@ def test_a_tool_attachment_keeps_its_data_only_where_the_row_sends_it(row, kept)
     archive = make_tool_attachment(b"PK\x03\x04", mime_type="application/zip", source_path="codes.zip")
     clip = make_tool_attachment(_VIDEO_URL, source="camera", source_path="clip.mp4")
     webm = make_tool_attachment(_WEBM, source="camera", source_path="clip.webm")
+    voice = make_tool_attachment(_WAV, source="mcp", source_path="read_aloud", mime_type="audio/wav")
     message = ToolMessage(content="Recorded.", tool_call_id="call_1")
     rules = tool_attachment_rules(ModelClientConfig(api_key="sk-test", api_mode="responses", **_ROWS[row]))
-    result = tool_output_with_attachments("Recorded.", [report, table, archive, clip, webm])
+    result = tool_output_with_attachments("Recorded.", [report, table, archive, clip, webm, voice])
 
     add_tool_attachments(message, result, keep=rules)
 
@@ -331,8 +357,8 @@ def test_a_tool_video_of_a_type_minimax_doesnt_take_gets_a_note_saying_so(keep):
     )
 
 
-@pytest.mark.parametrize("row", ["openai", "chatgpt", "openrouter", "dashscope", "default"])
-def test_a_tool_video_stays_a_note_on_rows_that_dont_take_it_in_tool_results(row):
+@pytest.mark.parametrize("row", ["openai", "chatgpt", "dashscope", "default"])
+def test_a_tool_video_stays_a_note_on_rows_that_dont_take_it_in_tool_results_or_user_messages(row):
     clip = make_tool_attachment(_VIDEO_URL, source="camera", source_path="clip.mp4")
     message = ToolMessage(content="Recorded.", tool_call_id="call_1")
     add_tool_attachments(message, tool_output_with_attachments("Recorded.", [clip]))  # kept with its data
@@ -342,6 +368,211 @@ def test_a_tool_video_stays_a_note_on_rows_that_dont_take_it_in_tool_results(row
         "Recorded.\n\n[Video clip.mp4 (video/mp4) not attached: this model can't take video here.]"
     )
 
+
+
+def _audio_turn(*clips: dict, row: str = "openrouter", model: str = "gpt-test") -> list:
+    """A tool that returned ``clips``, stored as ReActAgent stores it for ``model`` on ``row``."""
+    message = ToolMessage(content="Read aloud.", tool_call_id="call_1")
+    result = tool_output_with_attachments("Read aloud.", list(clips))
+    add_tool_attachments(message, result, keep=_plan(row, model).rules)
+    return [UserMessage(content="Read it."), AssistantMessage(content="", tool_calls=[_CALL]), message]
+
+
+def _voice(data: Any = _WAV, **kwargs: Any) -> dict:
+    return make_tool_attachment(data, source="mcp", source_path="read_aloud", **kwargs)
+
+
+@pytest.mark.parametrize(
+    ("row", "model", "part"),
+    [
+        pytest.param(
+            "openai", "gpt-6.3-astra", {"type": "input_audio", "audio_url": f"data:audio/wav;base64,{_WAV}"},
+            id="openai",
+        ),
+        pytest.param(
+            "chatgpt", "gpt-6.3-astra", {"type": "input_audio", "audio_url": f"data:audio/wav;base64,{_WAV}"},
+            id="chatgpt",
+        ),
+        pytest.param(
+            "openrouter", "gpt-test", {"type": "input_audio", "input_audio": {"data": _WAV, "format": "wav"}},
+            id="openrouter",
+        ),
+        pytest.param(
+            "dashscope", "qwen3.8-omni-flash",
+            {"type": "input_audio", "format": "wav", "data": f"data:audio/wav;base64,{_WAV}"},
+            id="qwen_omni",
+        ),
+    ],
+)
+def test_a_tool_audio_goes_in_a_user_message_after_the_tool_results(row, model, part):
+    # No provider documents audio in a tool result; these take it in a user message (OpenAI: "only in a user
+    # message's content array"). Live, OpenRouter dropped audio inside a tool result without an error.
+    assert _input(row, _audio_turn(_voice(), row=row, model=model), model=model)[1:] == [
+        {"type": "function_call_output", "call_id": "call_1", "output": f"Read aloud.\n\n{_AUDIO_POINTER}"},
+        {"role": "user", "content": [_AUDIO_LABEL, part]},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("row", "model"),
+    [("openai", "gpt-test"), ("chatgpt", "gpt-5.6-luna"), ("dashscope", "qwen3.8-flash"), ("minimax", "MiniMax-M4"),
+     ("deepseek", "gpt-test"), ("default", "gpt-test")],
+)
+def test_a_tool_audio_stays_a_note_where_the_model_takes_no_audio(row, model):
+    assert _input(row, _audio_turn(_voice(), row=row, model=model), model=model)[1:] == [
+        {"type": "function_call_output", "call_id": "call_1", "output": f"Read aloud.\n\n{_AUDIO_NOTE}"},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("row", "model", "data", "note"),
+    [
+        pytest.param(
+            "openrouter", "gpt-test", b"OggS" + bytes(20),
+            "[Audio read_aloud.ogg (audio/ogg) not attached: only WAV and MP3 audio can be sent here.]",
+            id="ogg_on_openrouter",
+        ),
+        pytest.param(
+            "openai", "gpt-6.3-astra", b"fLaC" + bytes(20),
+            "[Audio read_aloud.flac (audio/flac) not attached: only WAV, MP3, M4A, WebM, OGG and PCM audio can be "
+            "sent here.]",
+            id="flac_on_openai",
+        ),
+        pytest.param(
+            "openai", "gpt-6.3-astra", bytes(24),
+            "[Audio read_aloud.pcm (audio/pcm) not attached: PCM audio needs its sample rate, from 8,000 to 48,000 "
+            "Hz.]",
+            id="pcm_without_its_rate_on_openai",
+        ),
+    ],
+)
+def test_a_tool_audio_of_a_format_the_row_doesnt_take_gets_a_note_saying_so(row, model, data, note):
+    # The name mimetypes gives a type differs by platform, and PCM has no first bytes to recognise.
+    mime_type = note.split("(")[1].split(")")[0]
+    voice = _voice(data, filename=note.split()[1], mime_type=mime_type)
+    output = _input(row, _audio_turn(voice, row=row, model=model), model=model)[-1]["output"]
+
+    assert output == f"Read aloud.\n\n{note}"
+
+
+def test_an_ogg_tool_audio_goes_after_the_tool_results_on_openai():
+    ogg = base64.b64encode(b"OggS" + bytes(20)).decode()
+
+    items = _input("openai", _audio_turn(_voice(ogg), row="openai", model="gpt-6.3-astra"), model="gpt-6.3-astra")
+
+    assert items[-1]["content"][-1] == {"type": "input_audio", "audio_url": f"data:audio/ogg;base64,{ogg}"}
+
+
+@pytest.mark.parametrize(
+    ("size", "goes"),
+    [
+        pytest.param(len(f"data:audio/wav;base64,{_WAV}"), True, id="at_the_limit"),
+        pytest.param(len(f"data:audio/wav;base64,{_WAV}") - 1, False, id="over_the_limit"),
+    ],
+)
+def test_a_tool_audio_over_the_size_limit_gets_a_note(size, goes):
+    limits = AttachmentLimits(max_media_data_url_chars=size)
+
+    items = _input("openrouter", _audio_turn(_voice()), limits=limits)
+
+    if goes:
+        assert items[-1]["role"] == "user"
+    else:
+        assert items[-1]["output"] == (
+            "Read aloud.\n\n[Audio read_aloud.wav (audio/wav) not attached: it's over this model's size limit for "
+            "audio.]"
+        )
+
+
+def test_a_tool_audio_keeps_its_own_note_on_a_row_without_audio():
+    voice = _voice(_WAV, mime_type="audio/x-wav", filename="read_aloud.wav")
+
+    assert _input("deepseek", _audio_turn(voice, row="openrouter"))[-1]["output"] == (
+        "Read aloud.\n\n[Audio read_aloud.wav (audio/x-wav) not attached: this model can't take audio here.]"
+    )
+
+
+def test_a_tool_video_kept_without_its_data_keeps_its_note():
+    # Stored for MiniMax, which takes no WebM, so OpenRouter later gets the note it was stored with.
+    webm = make_tool_attachment(_WEBM, source="camera", source_path="clip.webm")
+
+    assert _input("openrouter", _video_turn(webm))[-1]["output"] == (
+        "Recorded.\n\n[Video clip.webm (video/webm) not attached: this model can't take video here.]"
+    )
+
+
+def test_a_tool_video_over_the_size_limit_gets_a_note_on_openrouter():
+    clip = make_tool_attachment(_VIDEO_URL, source="camera", source_path="clip.mp4")
+    limits = AttachmentLimits(max_media_data_url_chars=len(_VIDEO_URL) - 1)
+
+    output = _input("openrouter", _video_turn(clip, keep=True), limits=limits)[-1]["output"]
+
+    assert output == (
+        "Recorded.\n\n[Video clip.mp4 (video/mp4) not attached: it's over this model's size limit for video.]"
+    )
+
+
+def test_a_tool_video_goes_in_a_user_message_after_the_tool_results_on_openrouter():
+    clip = make_tool_attachment(_VIDEO_URL, source="camera", source_path="clip.mp4")
+
+    assert _input("openrouter", _video_turn(clip, keep=_plan("openrouter").rules))[1:] == [
+        {
+            "type": "function_call_output",
+            "call_id": "call_1",
+            "output": "Recorded.\n\n[Video clip.mp4 (video/mp4) attached in the message after the tool results.]",
+        },
+        {"role": "user", "content": [
+            {"type": "input_text", "text": "Video loaded from camera: clip.mp4, returned by call call_1"},
+            {"type": "input_video", "video_url": _VIDEO_URL},
+        ]},
+    ]
+
+
+def test_the_audio_of_a_run_of_tool_outputs_goes_in_one_user_message_after_the_run():
+    second_call = ToolCall(id="call_2", type="function", name="read_again", arguments="{}")
+    messages = [UserMessage(content="Read both."), AssistantMessage(content="", tool_calls=[_CALL, second_call])]
+    for call_id, path in (("call_1", "first"), ("call_2", "second")):
+        message = ToolMessage(content="Read aloud.", tool_call_id=call_id)
+        add_tool_attachments(message, tool_output_with_attachments("Read aloud.", [
+            make_tool_attachment(_WAV, source="mcp", source_path=path, mime_type="audio/wav"),
+        ]))
+        messages.append(message)
+    messages.append(UserMessage(content="Which is louder?"))
+
+    items = _input("openrouter", messages)
+
+    part = {"type": "input_audio", "input_audio": {"data": _WAV, "format": "wav"}}
+    assert [item.get("type") or item["role"] for item in items] == [
+        "user", "function_call_output", "function_call_output", "user", "user",
+    ]
+    assert items[3]["content"] == [
+        {"type": "input_text", "text": "Audio loaded from mcp: first, returned by call call_1"}, part,
+        {"type": "input_text", "text": "Audio loaded from mcp: second, returned by call call_2"}, part,
+    ]
+    assert items[4]["content"] == [{"type": "input_text", "text": "Which is louder?"}]
+
+
+def test_a_tool_audio_goes_after_the_tool_results_with_a_pdf_inside_them():
+    output, followup = _input("openrouter", _tool_turn())[1:]
+
+    assert output["output"][0] == {"type": "input_text", "text": f"Report fetched.\n\n{_AUDIO_POINTER}"}
+    assert output["output"][-1]["type"] == "input_file"
+    assert followup == {"role": "user", "content": [
+        _AUDIO_LABEL, {"type": "input_audio", "input_audio": {"data": _WAV, "format": "wav"}},
+    ]}
+
+
+def test_a_tool_audio_whose_note_was_changed_since_isnt_sent():
+    messages = _audio_turn(_voice())
+    messages[-1].content = "Read aloud (shortened by a context processor)."
+
+    assert _input("openrouter", messages)[1:] == [
+        {
+            "type": "function_call_output",
+            "call_id": "call_1",
+            "output": "Read aloud (shortened by a context processor).",
+        },
+    ]
 
 @pytest.mark.asyncio
 async def test_a_refused_file_layout_is_retried_with_the_pdf_in_a_user_message(fake_model_server):
@@ -381,6 +612,20 @@ async def test_a_refused_video_layout_is_retried_with_the_video_in_a_user_messag
             {"type": "input_video", "video_url": _VIDEO_URL},
         ]},
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_file_layout_is_retried_with_the_audio_message_still_after_the_tool_results(fake_model_server):
+    fake_model_server.add_error(400, "Invalid type for 'input[2].output': expected a string, but got an array instead.")
+    fake_model_server.add_reply(text="K7-QX2")
+    config = ModelClientConfig(api_key="sk-test", api_mode="responses", verify_ssl=False, **_ROWS["openrouter"])
+
+    await Model(config, ModelRequestConfig(model="gpt-test")).invoke(_tool_turn())
+
+    retried = fake_model_server.requests[1].body["input"]
+    assert [item.get("type") or item["role"] for item in retried[-3:]] == ["function_call_output", "user", "user"]
+    assert retried[-2]["content"][-1]["type"] == "input_file"
+    assert retried[-1]["content"][0] == _AUDIO_LABEL
 
 def test_a_pdf_whose_text_was_changed_since_stays_text():
     messages = _tool_turn()

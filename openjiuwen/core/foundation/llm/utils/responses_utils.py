@@ -27,6 +27,7 @@ from openjiuwen.core.foundation.llm.schema.message_chunk import AssistantMessage
 from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
 from openjiuwen.core.foundation.llm.utils.message_attachments import (
     tool_output_with_files,
+    tool_output_with_followup,
     user_attachment_part,
     user_image_part,
     within_request_file_limit,
@@ -289,6 +290,8 @@ def _convert_message_list(
 ) -> tuple[str, list[dict[str, Any]]]:
     instructions: list[str] = []
     inputs: list[dict[str, Any]] = []
+    # The audio and video parts of each tool output that go after its run of outputs, by the output's id.
+    followups: dict[int, list[dict[str, Any]]] = {}
     fallback_tool_call_index = 0
     replay = _ReasoningReplay.for_plan(plan)
 
@@ -310,8 +313,12 @@ def _convert_message_list(
         if role == "tool":
             tool_result = _tool_result_item(message, content_text)
             if tool_result is not None and plan is not None:
-                # A tool's PDFs go as files where the provider takes them (see message_attachments).
+                # A tool's files and video go inside where the provider takes them, and its audio and other
+                # video in a user message after the tool results (see message_attachments).
+                tool_result, parts = tool_output_with_followup(tool_result, message, plan)
                 tool_result = tool_output_with_files(tool_result, message, plan)
+                if parts:
+                    followups[id(tool_result)] = parts
             if tool_result is not None:
                 inputs.append(tool_result)
             continue
@@ -353,7 +360,31 @@ def _convert_message_list(
             }
         )
 
-    return "\n\n".join(instructions), inputs
+    return "\n\n".join(instructions), _with_tool_followups(inputs, followups)
+
+
+def _with_tool_followups(
+    inputs: list[dict[str, Any]], followups: dict[int, list[dict[str, Any]]]
+) -> list[dict[str, Any]]:
+    """``inputs`` with one user message after each run of tool outputs, holding their audio and video parts.
+
+    ``followups`` holds each output's parts by the output's id (see ``tool_output_with_followup``).
+    """
+    if not followups:
+        return inputs
+    placed: list[dict[str, Any]] = []
+    pending: list[dict[str, Any]] = []
+    for item in inputs:
+        is_output = item.get("type") == "function_call_output"
+        if pending and not is_output:
+            placed.append({"role": "user", "content": pending})
+            pending = []
+        placed.append(item)
+        if is_output:
+            pending.extend(followups.get(id(item), []))
+    if pending:
+        placed.append({"role": "user", "content": pending})
+    return placed
 
 
 def convert_tools(tools: Union[list[ToolInfo], list[dict], None]) -> list[dict[str, Any]]:

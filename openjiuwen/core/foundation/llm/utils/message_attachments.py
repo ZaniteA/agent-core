@@ -12,8 +12,9 @@ Nothing is dropped silently.
   (:func:`tool_attachment_rules`), keeps the files and videos in the message's metadata, with the data
   of those the row sends. :func:`tool_output_with_files` swaps the text for the file or video where the
   rules row takes its type in tool results: OpenAI's file types on OpenAI and the ChatGPT login, PDFs on
-  OpenRouter, video on MiniMax.
-  Audio stays a note there: no provider in scope documents audio in tool results.
+  OpenRouter, video on MiniMax. No provider in scope documents audio in tool results, so a tool's audio,
+  and its video where the row takes none there, goes in a user message after the run of tool outputs
+  where the row and model take it in user messages (:func:`tool_output_with_followup`).
 - A user's attachments in Responses mode: :func:`user_attachment_part` sends a file, audio or video
   part natively where the rules row takes it, and as text or a note elsewhere; a file given by URL
   or ID goes as it is. A PDF is opened on every row, as a tool's is, and one that can't be read goes
@@ -50,7 +51,7 @@ if TYPE_CHECKING:
     from openjiuwen.core.foundation.llm.utils.endpoint_profiles import ResponsesEndpointRules
     from openjiuwen.core.foundation.llm.utils.responses_plan import ResponsesRequestPlan
 
-# What a tool message keeps of each file or video item; its text is in the message already.
+# What a tool message keeps of each attachment item; its text or note is in the message already.
 _STORED_FILE_KEYS = ("type", "mime_type", "filename", "data_url", "source", "source_path")
 # Audio formats every provider in scope takes as input_audio.
 _AUDIO_FORMATS = {"wav": "audio/wav", "mp3": "audio/mpeg"}
@@ -132,11 +133,13 @@ def add_tool_attachments(
     """Give ``tool_message`` the file, audio and video attachments of ``tool_result``.
 
     The message's text gets what the model reads in place of each one (see ``attachment_fallback``).
-    Files and videos are also kept in its metadata, each with that text, for :func:`tool_output_with_files`.
+    They are also kept in its metadata, each with that text, for :func:`tool_output_with_files` and
+    :func:`tool_output_with_followup`.
     ``keep`` says which, and which keep their data, the part a provider is sent:
 
-    - a rules row (see :func:`tool_attachment_rules`): files where it takes files in tool results and
-      videos where it takes video there, each with its data if the row takes its type;
+    - a rules row (see :func:`tool_attachment_rules`): files where it takes files in tool results, each
+      with its data if the row takes its type there; videos where it takes video there, the same way, or
+      base64 video in user messages; audio where it takes audio in user messages, for any of its models;
     - True: all of them with their data; the rules row decides what is sent when a request is built;
     - False, as in Chat mode: none. The data is kept nowhere, so a model that takes them later gets the text.
 
@@ -229,12 +232,61 @@ def tool_output_with_files(
         if file.get("type") == "video":
             if rules.tool_result_video:
                 text = _with_native_video(file, text, rules, native)
-        elif rules.tool_result_files:
+        elif file.get("type") == "file" and rules.tool_result_files:
             text = _with_native_file(file, text, plan, native)
     if not native:
         return {**item, "output": text}
     output = [{"type": "input_text", "text": text}] if text else []
     return {**item, "output": output + native}
+
+
+def tool_output_with_followup(
+    item: dict[str, Any],
+    message: dict[str, Any],
+    plan: ResponsesRequestPlan,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """``item``, the ``function_call_output`` of tool message ``message``, and the parts of its audio and video
+    that go in a user message after the run of tool outputs.
+
+    No provider in scope documents audio in a tool result, and video goes there only on MiniMax (see
+    :func:`tool_output_with_files`), but rows that take them in user messages take them after the tool
+    results. There each one's note in the output says it is in the message after the tool results, and
+    the parts are its label and its part in the row's user-message shape. One the row or model can't take
+    there (its format or size, say) keeps a note saying why; elsewhere the note stays as it is.
+    """
+    metadata = message.get("metadata")
+    kept = metadata.get(OPENJIUWEN_TOOL_ATTACHMENTS_METADATA) if isinstance(metadata, dict) else None
+    text = item.get("output")
+    if not isinstance(kept, list) or not isinstance(text, str):
+        return item, []
+    rules = plan.rules
+    parts: list[dict[str, Any]] = []
+    for stored in kept:
+        if not isinstance(stored, dict) or not _fallback_in(stored, text):
+            continue
+        kind = stored.get("type")
+        name = stored.get("filename") or stored.get("source_path")
+        data_url = str(stored.get("data_url") or "")
+        if not data_url:
+            continue  # kept for another model without its data: its note stays
+        if kind == "audio" and _takes(rules.audio, plan.model):
+            mime_type = str(stored.get("mime_type") or "")
+            audio_format = _AUDIO_TYPE_FORMATS.get(mime_type) or mime_type.partition("/")[2]
+            part = _user_audio_part({"type": "input_audio", "input_audio": {"data": data_url, "format": audio_format}},
+                                    plan, name=name)
+        elif kind == "video" and not rules.tool_result_video and _takes(rules.video, plan.model):
+            part = _user_video_part({"type": "input_video", "video_url": data_url}, plan, name=name)
+        else:
+            continue
+        if part.get("type") == "input_text":  # a note saying why it can't go
+            text = text.replace(stored["fallback"], part["text"], 1)
+            continue
+        noun = "Audio" if kind == "audio" else "Video"
+        pointer = f"[{noun} {name} ({stored.get('mime_type')}) attached in the message after the tool results.]"
+        text = text.replace(stored["fallback"], pointer, 1)
+        label = f"{_loaded_label(noun, stored)}, returned by call {item.get('call_id')}"
+        parts += [{"type": "input_text", "text": label}, part]
+    return {**item, "output": text}, parts
 
 
 def user_attachment_part(part: Any, plan: ResponsesRequestPlan) -> Optional[dict[str, Any]]:
@@ -287,11 +339,17 @@ def reads_user_files(messages: Any) -> bool:
 def _kept_entry(item: dict[str, Any], keep: Union[bool, ResponsesEndpointRules]) -> Optional[dict[str, Any]]:
     """What a tool message keeps of attachment ``item`` with ``keep`` (see :func:`add_tool_attachments`), or None."""
     kind = item.get("type")
-    if keep is False or item.get("unreadable") or kind not in ("file", "video"):
+    if keep is False or item.get("unreadable") or kind not in ("file", "audio", "video"):
         return None
     entry = {key: item[key] for key in _STORED_FILE_KEYS if key in item}
     if keep is True:
         return entry
+    if kind == "audio":
+        # Its format is checked when the request is built, for the model then.
+        return entry if keep.audio else None
+    if kind == "video" and not keep.tool_result_video:
+        # Only base64 video comes from a tool, so a row that takes only video links keeps none.
+        return entry if keep.video and not keep.video_needs_link else None
     types = keep.tool_result_files if kind == "file" else keep.tool_result_video
     if not types:
         return None
@@ -397,7 +455,8 @@ def _user_file_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[st
     return _note(attachment_fallback(item, too_large=too_large))
 
 
-def _user_audio_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[str, Any]:
+def _user_audio_part(part: dict[str, Any], plan: ResponsesRequestPlan, *, name: Optional[str] = None) -> dict[str, Any]:
+    """The row's ``input_audio`` part for audio ``part``, or a note; one about its format or size names it ``name``."""
     nested = part.get("input_audio") if isinstance(part.get("input_audio"), dict) else part
     # Chat names the format ("wav"); OpenAI's Responses API gives an object with its MIME type.
     format_object = nested.get("format") if isinstance(nested.get("format"), dict) else None
@@ -418,19 +477,18 @@ def _user_audio_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[s
     data = data.partition(",")[2] if data.startswith("data:") else data
     mime_type = _URL_AUDIO_FORMATS.get(audio_format, f"audio/{audio_format or 'unknown'}")
     url_row = plan.rules.audio_part == "url"
+    label = f"Audio {name or 'attachment'} ({mime_type})"
     if not _takes(plan.rules.audio, plan.model):
         return _note(attachment_fallback({"type": "audio", "mime_type": mime_type}))
     if file_id and not data and not audio_url and not url_row:
         return _note(f"[Audio attachment ({mime_type}) not attached: audio given by a file ID can't be sent here.]")
     if (audio_format or not file_id) and audio_format not in (_URL_AUDIO_FORMATS if url_row else _AUDIO_FORMATS):
         names = _URL_AUDIO_NAMES if url_row else "WAV and MP3"
-        return _note(f"[Audio attachment ({mime_type}) not attached: only {names} audio can be sent here.]")
+        return _note(f"[{label} not attached: only {names} audio can be sent here.]")
     rate = format_object.get("sample_rate") if format_object else None
     good_rate = isinstance(rate, int) and 8000 <= rate <= 48000  # True is 1, so a bool is out of range too
     if audio_format == "pcm" and not good_rate:
-        return _note(
-            "[Audio attachment (audio/pcm) not attached: PCM audio needs its sample rate, from 8,000 to 48,000 Hz.]"
-        )
+        return _note(f"[{label} not attached: PCM audio needs its sample rate, from 8,000 to 48,000 Hz.]")
     # Rebuilt from the type settled on: OpenAI takes only its own type names, and refuses a sample rate
     # on an encoded format ("Encoded audio must not specify a sample rate").
     rebuilt = {"type": mime_type, **({"sample_rate": rate} if audio_format == "pcm" else {})}
@@ -443,7 +501,7 @@ def _user_audio_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[s
     if not data and isinstance(audio_url, str) and audio_url.startswith("data:"):
         too_large = _media_too_large(plan.rules, audio_url)
     if too_large:
-        return _note(attachment_fallback({"type": "audio", "mime_type": mime_type}, too_large=True))
+        return _note(attachment_fallback({"type": "audio", "mime_type": mime_type, "filename": name}, too_large=True))
     if not data and not audio_url:
         return _note(f"[Audio attachment ({mime_type}) not attached: it holds no audio data or link.]")
     if plan.rules.audio_part == "flat":
@@ -462,7 +520,8 @@ def _user_audio_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[s
     return {"type": "input_audio", "input_audio": {"data": data, "format": audio_format}}
 
 
-def _user_video_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[str, Any]:
+def _user_video_part(part: dict[str, Any], plan: ResponsesRequestPlan, *, name: Optional[str] = None) -> dict[str, Any]:
+    """The row's ``input_video`` part for video ``part``, or a note; one about its size names it ``name``."""
     video_url = part.get("video_url")
     url = video_url.get("url") if isinstance(video_url, dict) else video_url
     if isinstance(url, str) and url.startswith("data:"):
@@ -473,7 +532,7 @@ def _user_video_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[s
     if mime_type and plan.rules.video_needs_link:
         return _note(f"[Video attachment ({mime_type}) not attached: only video links can be sent here, not base64.]")
     if mime_type and _media_too_large(plan.rules, url):
-        return _note(attachment_fallback({"type": "video", "mime_type": mime_type}, too_large=True))
+        return _note(attachment_fallback({"type": "video", "mime_type": mime_type, "filename": name}, too_large=True))
     return {"type": "input_video", "video_url": url}
 
 
