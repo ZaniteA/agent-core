@@ -406,6 +406,8 @@ def _user_audio_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[s
 def _user_video_part(part: dict[str, Any], plan: ResponsesRequestPlan) -> dict[str, Any]:
     video_url = part.get("video_url")
     url = video_url.get("url") if isinstance(video_url, dict) else video_url
+    if isinstance(url, str) and url.startswith("data:"):
+        url = _without_whitespace(url)  # a link goes as it is
     mime_type = _data_url_type(url) if isinstance(url, str) else ""
     if not _takes(plan.rules.video, plan.model) or not isinstance(url, str) or not url:
         return _note(attachment_fallback({"type": "video", "mime_type": mime_type or None}))
@@ -500,7 +502,7 @@ def _is_bare(file_data: str) -> bool:
 
 def _without_whitespace(base64_data: str) -> str:
     """Base64 ``base64_data``, bare or a data URL, as it is sent: without whitespace. Base64 often comes in lines
-    (``base64.encodebytes`` writes LF, MIME CRLF), which OpenAI refuses, in audio and files alike."""
+    (``base64.encodebytes`` writes LF, MIME CRLF), which OpenAI refuses in audio and files; video goes the same way."""
     return "".join(base64_data.split())
 
 

@@ -1069,6 +1069,19 @@ def test_an_audio_data_url_in_lines_goes_without_its_line_breaks(row, model, sen
     assert _input(row, [UserMessage(content=[part])], model=model)[0]["content"] == [sent]
 
 
+@_LINE_BREAKS
+@pytest.mark.parametrize(("row", "model"), [("openrouter", "google/gemini-3-flash"), ("minimax", "MiniMax-M4")])
+def test_a_video_data_url_in_lines_goes_without_its_line_breaks(row, model, line_break):
+    # Sent as audio and files are, which OpenAI refuses in lines; its size is measured without them too.
+    in_lines = "data:video/mp4;base64," + _in_lines(_VIDEO_URL.partition(",")[2], line_break)
+    parts = [{"type": "video_url", "video_url": {"url": in_lines}}, {"type": "input_video", "video_url": in_lines}]
+    limits = AttachmentLimits(max_media_data_url_chars=len(_VIDEO_URL))
+
+    sent = _input(row, [UserMessage(content=parts)], model, limits)[0]["content"]
+
+    assert sent == [{"type": "input_video", "video_url": _VIDEO_URL}] * 2
+
+
 def test_a_request_is_built_off_the_loop_only_when_a_user_message_has_a_file():
     assert reads_user_files([UserMessage(content=[_USER_FILE])]), "its PDF is opened on every row"
     assert reads_user_files([{"role": "user", "content": [{"type": "input_file", "file_id": "file-q3"}]}])
