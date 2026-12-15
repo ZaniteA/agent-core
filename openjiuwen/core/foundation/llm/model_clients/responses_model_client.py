@@ -143,6 +143,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
             retry_without_reasoning_summary=True,
             readable_reasoning=self._with_readable_reasoning,
             retry_tool_images_separately=True,
+            retry_tool_media_as_notes=True,
         )
         # Set once this client has warned that KV-cache affinity is off.
         self._affinity_warning_logged = False

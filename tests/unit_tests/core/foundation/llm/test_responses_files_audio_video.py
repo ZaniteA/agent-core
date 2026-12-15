@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from openjiuwen.core.common.exception.errors import BaseError
 from openjiuwen.core.foundation.llm import (
     AssistantMessage,
     Model,
@@ -645,6 +646,115 @@ async def test_a_refused_file_layout_is_retried_with_the_audio_message_still_aft
     assert [item.get("type") or item["role"] for item in retried[-3:]] == ["function_call_output", "user", "user"]
     assert retried[-2]["content"][-1]["type"] == "input_file"
     assert retried[-1]["content"][0] == _AUDIO_LABEL
+
+
+# OpenRouter, live on 15 Dec, for text-only models such as deepseek/deepseek-v4.1-flash and z-ai/glm-5.3.
+_NO_AUDIO_ENDPOINTS = "No endpoints found that support input audio"
+_NO_VIDEO_ENDPOINTS = "No endpoints found that support input video"
+_VIDEO_NOTE = "[Video clip.mp4 (video/mp4) not attached: this model can't take video here.]"
+
+
+def _openrouter(model: str = "deepseek/deepseek-v4.1-flash") -> Model:
+    config = ModelClientConfig(api_key="sk-test", api_mode="responses", verify_ssl=False, **_ROWS["openrouter"])
+    return Model(config, ModelRequestConfig(model=model))
+
+
+def _openrouter_video_turn() -> list:
+    clip = make_tool_attachment(_VIDEO_URL, source="camera", source_path="clip.mp4")
+    return _video_turn(clip, keep=_plan("openrouter").rules)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("refusal", "turn", "note"),
+    [
+        pytest.param(_NO_AUDIO_ENDPOINTS, lambda: _audio_turn(_voice()), f"Read aloud.\n\n{_AUDIO_NOTE}", id="audio"),
+        pytest.param(_NO_VIDEO_ENDPOINTS, _openrouter_video_turn, f"Recorded.\n\n{_VIDEO_NOTE}", id="video"),
+    ],
+)
+async def test_a_tool_clip_refused_after_the_tool_results_is_retried_as_its_note_and_remembered(
+    fake_model_server, refusal, turn, note
+):
+    fake_model_server.add_error(404, refusal)
+    fake_model_server.add_reply(text="NONE")
+    fake_model_server.add_reply(text="NONE")
+    fake_model_server.add_reply(text="NONE")
+    model = _openrouter()
+
+    await model.invoke(turn())
+    await model.invoke(turn())
+    await model.invoke(turn(), model="openai/gpt-6.3-astra")
+
+    first, retried, later, other_model = [request.body["input"] for request in fake_model_server.requests]
+    assert first[-1]["role"] == "user"
+    # The retry, and later requests to that model, send the stored note; another model still gets the clip.
+    assert retried[-1] == later[-1] == {"type": "function_call_output", "call_id": "call_1", "output": note}
+    assert other_model[-2:] == first[-2:]
+
+
+@pytest.mark.asyncio
+async def test_only_the_kind_refused_goes_back_to_its_note(fake_model_server):
+    fake_model_server.add_error(404, _NO_VIDEO_ENDPOINTS)
+    fake_model_server.add_reply(text="NONE")
+    clip = make_tool_attachment(_VIDEO_URL, source="camera", source_path="clip.mp4")
+    message = ToolMessage(content="Read aloud.", tool_call_id="call_1")
+    add_tool_attachments(message, tool_output_with_attachments("Read aloud.", [_voice(), clip]),
+                         keep=_plan("openrouter").rules)
+
+    await _openrouter().invoke([UserMessage(content="Read it."), AssistantMessage(content="", tool_calls=[_CALL]),
+                                message])
+
+    retried = fake_model_server.requests[1].body["input"]
+    part = {"type": "input_audio", "input_audio": {"data": _WAV, "format": "wav"}}
+    assert retried[-2:] == [
+        {
+            "type": "function_call_output",
+            "call_id": "call_1",
+            "output": f"Read aloud.\n\n{_AUDIO_POINTER}\n\n{_VIDEO_NOTE}",
+        },
+        {"role": "user", "content": [_AUDIO_LABEL, part]},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_tool_audio_refused_again_as_its_note_raises_the_refusal(fake_model_server):
+    fake_model_server.add_error(404, _NO_AUDIO_ENDPOINTS)
+    fake_model_server.add_error(404, _NO_AUDIO_ENDPOINTS)
+
+    with pytest.raises(BaseError, match=_NO_AUDIO_ENDPOINTS):
+        await _openrouter().invoke([UserMessage(content=[_USER_AUDIO]), *_audio_turn(_voice())[1:]])
+
+    # One retry, with the tool's audio as its note; a user's own audio is left as it is.
+    first, retried = [request.body["input"] for request in fake_model_server.requests]
+    assert retried[0] == first[0]
+    assert retried[0]["content"][-1]["type"] == "input_audio"
+    assert retried[-1]["output"] == f"Read aloud.\n\n{_AUDIO_NOTE}"
+
+
+@pytest.mark.asyncio
+async def test_a_tool_audio_refused_goes_back_to_its_note_when_its_name_held_a_lone_surrogate(fake_model_server):
+    fake_model_server.add_error(404, _NO_AUDIO_ENDPOINTS)
+    fake_model_server.add_reply(text="NONE")
+
+    clip = make_tool_attachment(_WAV, source="mcp", source_path="read\ud800aloud", mime_type="audio/wav")
+    await _openrouter().invoke(_audio_turn(clip))
+
+    # The request's text is cleaned of lone surrogates, and so is what the retry looks for in it.
+    assert fake_model_server.requests[1].body["input"][-1]["output"] == (
+        "Read aloud.\n\n[Audio read\ufffdaloud.wav (audio/wav) not attached: this model can't take audio here.]"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_tool_audio_refused_with_a_pdf_inside_the_tool_result_goes_back_to_its_note(fake_model_server):
+    fake_model_server.add_error(404, _NO_AUDIO_ENDPOINTS)
+    fake_model_server.add_reply(text="K7-QX2")
+
+    await _openrouter().invoke(_tool_turn())
+
+    retried = fake_model_server.requests[1].body["input"]
+    assert retried[-1]["output"][0] == {"type": "input_text", "text": f"Report fetched.\n\n{_AUDIO_NOTE}"}
+    assert retried[-1]["output"][-1]["type"] == "input_file"
 
 
 def test_a_pdf_whose_text_was_changed_since_stays_text():
