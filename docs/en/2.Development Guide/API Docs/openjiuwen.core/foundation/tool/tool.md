@@ -212,7 +212,7 @@ Build one attachment item for a tool result: an image, a file (such as a PDF), a
 * **filename** (str, optional): The file name the provider is given. Default value: the last part of `source_path`, given the type's extension if it has none.
 * **source** (str): Who made the attachment. Default value: `"tool"`.
 * **source_path** (str): What the attachment is, such as a file path. Default value: `""`.
-* **text** (str, optional): What the model reads where the file can't go natively. By default, the text of a PDF, of a text or code file (read as UTF-8, or UTF-16 with a byte order mark, such as CSV, JSON or YAML) or of a Word or Excel file (`.docx`, `.xlsx`), within the PDF text budget; other files get a note. Default value: `None`.
+* **text** (str, optional): What the model reads where the file can't go natively. By default, the text of a PDF, of a text or code file (read as UTF-8, or UTF-16 with a byte order mark, such as CSV, JSON or YAML) or of a Word or Excel file (`.docx`, `.xlsx`), within the PDF text budget; other files get a note. Ignored when there are no bytes: the note says it's empty. Default value: `None`.
 
 **Returns**:
 
