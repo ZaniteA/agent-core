@@ -8,10 +8,10 @@ a file goes as its text (PDFs) or a note, audio and video as a note. Nothing is 
 
 - A tool's attachments: :func:`add_tool_attachments` writes the fallback into the tool message's
   text, which is what Chat mode and most Responses providers get, and, where the model sends them
-  (:func:`sends_tool_files`), keeps the files in the message's metadata, a PDF with its data.
-  :func:`tool_output_with_files` swaps the text for the file where the rules
-  row takes files in tool results. Audio and video stay a note there: no provider in scope documents
-  audio there, and MiniMax's video there isn't sent yet.
+  (:func:`tool_attachment_rules`), keeps the files and videos in the message's metadata, with the data
+  of those the row sends. :func:`tool_output_with_files` swaps the text for the file or video where the
+  rules row takes it in tool results: PDFs on OpenAI, the ChatGPT login and OpenRouter, video on MiniMax.
+  Audio stays a note there: no provider in scope documents audio in tool results.
 - A user's attachments in Responses mode: :func:`user_attachment_part` sends a file, audio or video
   part natively where the rules row takes it, and as text or a note elsewhere; a file given by URL
   or ID goes as it is. A PDF is opened on every row, as a tool's is, and one that can't be read goes
@@ -30,10 +30,10 @@ import base64
 import binascii
 import dataclasses
 import hashlib
-from typing import TYPE_CHECKING, Any, Callable, Optional, TypeVar
+from typing import TYPE_CHECKING, Any, Callable, Optional, TypeVar, Union
 
 from openjiuwen.core.foundation.llm.reasoning import resolve_reasoning_protocol
-from openjiuwen.core.foundation.llm.schema.config import LLMApiMode, ModelClientConfig
+from openjiuwen.core.foundation.llm.schema.config import LLMApiMode
 from openjiuwen.core.foundation.llm.schema.message import OPENJIUWEN_TOOL_ATTACHMENTS_METADATA
 from openjiuwen.core.foundation.llm.utils.bounded_cache import BoundedCache
 from openjiuwen.core.foundation.llm.utils.endpoint_profiles import resolve_responses_rules
@@ -48,7 +48,7 @@ if TYPE_CHECKING:
     from openjiuwen.core.foundation.llm.utils.endpoint_profiles import ResponsesEndpointRules
     from openjiuwen.core.foundation.llm.utils.responses_plan import ResponsesRequestPlan
 
-# What a tool message keeps of each file item; its text is in the message already.
+# What a tool message keeps of each file or video item; its text is in the message already.
 _STORED_FILE_KEYS = ("type", "mime_type", "filename", "data_url", "source", "source_path")
 # Audio formats every provider in scope takes as input_audio.
 _AUDIO_FORMATS = {"wav": "audio/wav", "mp3": "audio/mpeg"}
@@ -124,15 +124,22 @@ def within_request_file_limit(
     return build(dataclasses.replace(plan, file_budget=RequestFileBudget(limit, over=over)))
 
 
-def add_tool_attachments(tool_message: Any, tool_result: Any, *, keep_files: bool = True) -> None:
+def add_tool_attachments(
+    tool_message: Any, tool_result: Any, *, keep: Union[bool, ResponsesEndpointRules] = True
+) -> None:
     """Give ``tool_message`` the file, audio and video attachments of ``tool_result``.
 
     The message's text gets what the model reads in place of each one (see ``attachment_fallback``).
-    With ``keep_files``, files are also kept in its metadata, each with that text, for
-    :func:`tool_output_with_files`; only a PDF, the type sent natively, keeps its data, and one that
-    can't be read (``unreadable``) isn't kept, since a provider would refuse it. Without it,
-    as where the model can't send them (see :func:`sends_tool_files`), the data is kept nowhere, so
-    a model that takes files later gets the text. A message that already has them is left as it is.
+    Files and videos are also kept in its metadata, each with that text, for :func:`tool_output_with_files`.
+    ``keep`` says which, and which keep their data, the part a provider is sent:
+
+    - a rules row (see :func:`tool_attachment_rules`): files where it takes files in tool results, only
+      a PDF with its data, and videos where it takes video there, with their data if it takes their type;
+    - True: those any row takes, a PDF and a video with their data;
+    - False, as in Chat mode: none. The data is kept nowhere, so a model that takes them later gets the text.
+
+    A file that can't be read (``unreadable``) isn't kept, since a provider would refuse it. A message
+    that already has them is left as it is.
     """
     items = tool_result_attachments(tool_result)
     if tool_message is None or not items:
@@ -148,27 +155,24 @@ def add_tool_attachments(tool_message: Any, tool_result: Any, *, keep_files: boo
         if text in str(content or ""):
             return
         tool_message.content = f"{content}\n\n{text}" if content else text
-    files = []
+    kept = []
     for item, fallback in zip(items, fallbacks):
-        if keep_files and item.get("type") == "file" and not item.get("unreadable"):
-            stored = {key: item[key] for key in _STORED_FILE_KEYS if key in item}
-            if stored.get("mime_type") != "application/pdf":
-                stored.pop("data_url", None)  # its note is all that is sent
-            files.append({**stored, "fallback": fallback})
-    if files:
-        tool_message.metadata = {**tool_message.metadata, OPENJIUWEN_TOOL_ATTACHMENTS_METADATA: files}
+        entry = _kept_entry(item, keep)
+        if entry is not None:
+            kept.append({**entry, "fallback": fallback})
+    if kept:
+        tool_message.metadata = {**tool_message.metadata, OPENJIUWEN_TOOL_ATTACHMENTS_METADATA: kept}
 
 
-def sends_tool_files(config: Any) -> bool:
-    """Whether a model of client config ``config`` sends a tool's PDFs natively, so they're worth keeping.
+def tool_attachment_rules(config: Any) -> Optional[ResponsesEndpointRules]:
+    """The rules row of a model of client config ``config``, which says which tool attachments it sends natively.
 
-    True in Responses mode (``api_mode="responses"`` or the ChatGPT login) on a rules row that takes
-    files in tool results; False in Chat mode, on other rows, and without a config.
+    The row in Responses mode (``api_mode="responses"`` or the ChatGPT login), for
+    :func:`add_tool_attachments`; None in Chat mode and without a config.
     """
-    if not isinstance(config, ModelClientConfig):
-        return False
-    responses = resolve_reasoning_protocol(config) == LLMApiMode.Responses.value
-    return responses and resolve_responses_rules(config).tool_result_files
+    if resolve_reasoning_protocol(config) != LLMApiMode.Responses.value:
+        return None
+    return resolve_responses_rules(config)
 
 
 def observation_dump(tool_message: Any) -> dict[str, Any]:
@@ -201,40 +205,48 @@ def tool_output_with_files(
     message: dict[str, Any],
     plan: ResponsesRequestPlan,
 ) -> dict[str, Any]:
-    """``item``, the ``function_call_output`` of tool message ``message``, with its PDFs sent as files.
+    """``item``, the ``function_call_output`` of tool message ``message``, with its PDFs and videos sent natively.
 
-    Only where the rules row takes files in tool results. Each PDF's text in the output is swapped
-    for a label and an ``input_file`` part; a PDF whose text isn't in the output (changed since,
-    by a context processor say) is left as text, and so is one over the row's size limits, with a
-    note saying so. Other files stay as their text or note, which says only PDFs are sent.
+    Only where the rules row takes them in tool results (``tool_result_files``, ``tool_result_video``).
+    Each one's text or note in the output is swapped for a label and an ``input_file`` or ``input_video``
+    part. One whose text isn't in the output (changed since, by a context processor say) is left as text,
+    and so is one over the row's size limits, with a note saying so. Other files stay as their text or
+    note, which says only PDFs are sent, and a video of a type the row doesn't take keeps a note saying so.
     """
     metadata = message.get("metadata")
-    files = metadata.get(OPENJIUWEN_TOOL_ATTACHMENTS_METADATA) if isinstance(metadata, dict) else None
+    kept = metadata.get(OPENJIUWEN_TOOL_ATTACHMENTS_METADATA) if isinstance(metadata, dict) else None
     text = item.get("output")
-    if not plan.rules.tool_result_files or not isinstance(files, list) or not isinstance(text, str):
+    rules = plan.rules
+    takes = rules.tool_result_files or rules.tool_result_video
+    if not takes or not isinstance(kept, list) or not isinstance(text, str):
         return item
     native: list[dict[str, Any]] = []
-    for file in files:
-        if isinstance(file, dict) and _is_other_file_in(file, text):
+    for file in kept:
+        if not isinstance(file, dict):
+            continue
+        if _is_video_in(file, text):
+            if rules.tool_result_video:
+                text = _with_native_video(file, text, rules, native)
+            continue
+        if not rules.tool_result_files:
+            continue
+        if _is_other_file_in(file, text):
             # The row may take this type too, but only PDFs are sent.
             fallback = file["fallback"]
             other_text = fallback.partition("\n")[2]
             note = attachment_fallback({**file, "text": other_text}, reason="only PDFs are sent to this model here")
             text = text.replace(fallback, note, 1)
             continue
-        if not isinstance(file, dict) or not _is_pdf_in(file, text):
+        if not _is_pdf_in(file, text):
             continue
         fallback = file["fallback"]
-        if _file_too_large(file["data_url"], plan.rules) or not _fits_request(file["data_url"], plan):
+        if _file_too_large(file["data_url"], rules) or not _fits_request(file["data_url"], plan):
             pdf_text = fallback.partition("\n")[2]
             text = text.replace(fallback, attachment_fallback({**file, "text": pdf_text}, too_large=True), 1)
             continue
-        separated = f"\n\n{fallback}"
-        text = text.replace(separated, "", 1) if separated in text else text.replace(fallback, "", 1)
-        source_path = file.get("source_path") or file.get("filename") or "file"
-        label = f"File loaded from {file.get('source') or 'tool'}: {source_path}"
-        native.append({"type": "input_text", "text": label})
-        native.append(_input_file(file.get("filename"), file["data_url"], plan.rules))
+        text = _without_fallback(text, fallback)
+        native.append({"type": "input_text", "text": _loaded_label("File", file)})
+        native.append(_input_file(file.get("filename"), file["data_url"], rules))
     if not native:
         return {**item, "output": text}
     output = [{"type": "input_text", "text": text}] if text else []
@@ -286,6 +298,59 @@ def reads_user_files(messages: Any) -> bool:
             if isinstance(part, dict) and part.get("type") in ("file", "input_file"):
                 return True
     return False
+
+
+def _kept_entry(item: dict[str, Any], keep: Union[bool, ResponsesEndpointRules]) -> Optional[dict[str, Any]]:
+    """What a tool message keeps of attachment ``item`` with ``keep`` (see :func:`add_tool_attachments`), or None."""
+    if keep is False or item.get("unreadable"):
+        return None
+    entry = {key: item[key] for key in _STORED_FILE_KEYS if key in item}
+    if item.get("type") == "file" and (keep is True or keep.tool_result_files):
+        if entry.get("mime_type") != "application/pdf":
+            entry.pop("data_url", None)  # its note is all that is sent
+        return entry
+    if item.get("type") == "video" and (keep is True or keep.tool_result_video):
+        if keep is not True and entry.get("mime_type") not in keep.tool_result_video:
+            entry.pop("data_url", None)  # a type the row doesn't take: its note says so
+        return entry
+    return None
+
+
+def _with_native_video(
+    video: dict[str, Any], text: str, rules: ResponsesEndpointRules, native: list[dict[str, Any]]
+) -> str:
+    """``text`` with stored ``video``'s note swapped for its label and ``input_video`` part, added to ``native``.
+
+    A video of a type the row doesn't take in tool results, or over its size limit, keeps a note saying so.
+    """
+    fallback = video["fallback"]
+    data_url = str(video.get("data_url") or "")
+    if video.get("mime_type") not in rules.tool_result_video or not data_url.startswith("data:video/"):
+        note = attachment_fallback(video, reason="this model can't take this type of video here")
+        return text.replace(fallback, note, 1)
+    if _media_too_large(rules, data_url):
+        return text.replace(fallback, attachment_fallback(video, too_large=True), 1)
+    native.append({"type": "input_text", "text": _loaded_label("Video", video)})
+    native.append({"type": "input_video", "video_url": data_url})
+    return _without_fallback(text, fallback)
+
+
+def _without_fallback(text: str, fallback: str) -> str:
+    """The tool output ``text`` without an attachment's ``fallback``, and the blank line before it."""
+    separated = f"\n\n{fallback}"
+    return text.replace(separated, "", 1) if separated in text else text.replace(fallback, "", 1)
+
+
+def _loaded_label(noun: str, stored: dict[str, Any]) -> str:
+    """The label sent before a tool's attachment ``stored``, such as "File loaded from reports: /data/q3.pdf"."""
+    source_path = stored.get("source_path") or stored.get("filename") or noun.lower()
+    return f"{noun} loaded from {stored.get('source') or 'tool'}: {source_path}"
+
+
+def _is_video_in(file: dict[str, Any], text: str) -> bool:
+    """Whether ``file`` is a stored video whose note is in the tool output ``text``."""
+    fallback = file.get("fallback")
+    return file.get("type") == "video" and isinstance(fallback, str) and bool(fallback) and fallback in text
 
 
 def _is_other_file_in(file: dict[str, Any], text: str) -> bool:

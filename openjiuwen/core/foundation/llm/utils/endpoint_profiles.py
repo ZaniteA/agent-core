@@ -95,6 +95,8 @@ class ResponsesEndpointRules(BaseModel):
             becomes a note.
         tool_result_files: A tool's PDFs go natively, as ``input_file`` parts inside its
             ``function_call_output``, rather than as their text.
+        tool_result_video: The video types a tool's videos go natively as, ``input_video`` parts inside
+            its ``function_call_output``; other types, and every row without them, get a note.
         user_files: ``input_file`` parts are taken in user messages; elsewhere a file goes as its text.
         file_names: An ``input_file`` carries the file's name next to its data URL; False leaves the
             name out (GLM, whose ``input_file`` has no field for it).
@@ -120,6 +122,7 @@ class ResponsesEndpointRules(BaseModel):
     attachment_limits: AttachmentLimits | None = None
     images_need_data_url: bool = False
     tool_result_files: bool = False
+    tool_result_video: tuple[str, ...] = ()
     user_files: bool = False
     file_names: bool = True
     audio: bool | tuple[str, ...] = False
@@ -159,6 +162,10 @@ _MINIMAX_ATTACHMENT_LIMITS = AttachmentLimits(max_media_data_url_chars=50_000_00
 # URL or base64, video by "The URL of the video" (read 14 Dec 2026):
 # https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-responses
 _QWEN_OMNI_MODELS = ("qwen3.8-omni-flash",)
+# MiniMax's function_call_output takes the same parts as a message, input_video among them: "Video input (when
+# `type` is `input_video`). Supported formats: MP4, AVI, MOV, MKV" (read 15 Dec 2026):
+# https://platform.minimax.io/docs/api-reference/responses-create
+_MINIMAX_VIDEO_TYPES = ("video/mp4", "video/x-msvideo", "video/avi", "video/quicktime", "video/x-matroska")
 # "Only GPT-6.3 Astra currently supports audio understanding in the Responses API" (same OpenAI page).
 _OPENAI_AUDIO_MODELS = ("gpt-6.3-astra",)
 
@@ -279,10 +286,11 @@ ENDPOINT_PROFILES: dict[str, EndpointProfile] = {
     ),
     "minimax": EndpointProfile(
         name="minimax",
-        # MiniMax takes input_video in user messages, as a link or a data URL (same page).
+        # MiniMax takes input_video in user messages, as a link or a data URL, and in tool results (same page).
         responses_rules=ResponsesEndpointRules(
             name="minimax",
             tool_result_images=True,
+            tool_result_video=_MINIMAX_VIDEO_TYPES,
             image_limits=_MINIMAX_IMAGE_LIMITS,
             attachment_limits=_MINIMAX_ATTACHMENT_LIMITS,
             video=True,
