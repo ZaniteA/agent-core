@@ -142,6 +142,8 @@ def make_tool_attachment(
         mime_type: The content's type, such as ``"application/pdf"`` or ``"audio/wav"``. Without it,
             a data URL keeps its own type, and raw bytes and base64 text are recognised by their
             first bytes (images, PDF, WAV, MP3 with an ID3 tag, OGG, FLAC, MP4 and 3GP video, WebM).
+            Pass it for MKV, MOV and AVI video: MKV starts with the same bytes as WebM and would be
+            typed as WebM, and MOV and AVI aren't recognised.
         filename: The file name the provider is given; by default the last part of ``source_path``.
         source: Who made the attachment, shown to the model with it.
         source_path: What the attachment is (a file path, a tool name), shown after ``source``.
