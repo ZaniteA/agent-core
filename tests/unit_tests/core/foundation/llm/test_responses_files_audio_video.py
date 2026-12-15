@@ -369,7 +369,6 @@ def test_a_tool_video_stays_a_note_on_rows_that_dont_take_it_in_tool_results_or_
     )
 
 
-
 def _audio_turn(*clips: dict, row: str = "openrouter", model: str = "gpt-test") -> list:
     """A tool that returned ``clips``, stored as ReActAgent stores it for ``model`` on ``row``."""
     message = ToolMessage(content="Read aloud.", tool_call_id="call_1")
@@ -574,6 +573,7 @@ def test_a_tool_audio_whose_note_was_changed_since_isnt_sent():
         },
     ]
 
+
 @pytest.mark.asyncio
 async def test_a_refused_file_layout_is_retried_with_the_pdf_in_a_user_message(fake_model_server):
     """The tool-image layout retry also moves a PDF, with its label, out of the call output."""
@@ -591,7 +591,6 @@ async def test_a_refused_file_layout_is_retried_with_the_pdf_in_a_user_message(f
             {"type": "input_file", "filename": "q3.pdf", "file_data": _PDF_URL},
         ]},
     ]
-
 
 
 @pytest.mark.asyncio
@@ -626,6 +625,7 @@ async def test_a_refused_file_layout_is_retried_with_the_audio_message_still_aft
     assert [item.get("type") or item["role"] for item in retried[-3:]] == ["function_call_output", "user", "user"]
     assert retried[-2]["content"][-1]["type"] == "input_file"
     assert retried[-1]["content"][0] == _AUDIO_LABEL
+
 
 def test_a_pdf_whose_text_was_changed_since_stays_text():
     messages = _tool_turn()
