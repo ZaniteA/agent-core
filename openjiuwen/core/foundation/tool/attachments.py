@@ -146,9 +146,10 @@ def make_tool_attachment(
         source: Who made the attachment, shown to the model with it.
         source_path: What the attachment is (a file path, a tool name), shown after ``source``.
         text: What the model reads where the file can't go natively. When not given, it is read from a
-            PDF, a text or code file (UTF-8, such as CSV, JSON or YAML) or a Word or Excel file (.docx,
-            .xlsx), within the PDF text budget; other files without it get a note. A PDF read here that
-            can't be read (damaged or cut off) is marked ``unreadable`` and goes as a note on every row.
+            PDF, a text or code file (UTF-8, or UTF-16 with a byte order mark, such as CSV, JSON or YAML)
+            or a Word or Excel file (.docx, .xlsx), within the PDF text budget; other files without it get
+            a note. A file read here that can't be read (a damaged or cut-off PDF, Word or Excel file, or
+            text in another encoding) is marked ``unreadable`` and goes as a note on every row.
 
     Returns:
         The item, to put in the result's ``multimodal`` list (see :func:`tool_output_with_attachments`).
@@ -199,6 +200,8 @@ def make_tool_attachment(
             item["unreadable"] = True  # a provider refuses such a file, so it is never sent natively
     elif text is None:
         text = extract_file_text(raw, mime)
+        if text is None:
+            item["unreadable"] = True  # OpenAI refuses some such files, so none is sent natively
     if text:
         item["text"] = text
     return item

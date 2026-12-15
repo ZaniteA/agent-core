@@ -2,12 +2,13 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """The text of a file other than a PDF, for models that can't take the file itself.
 
-Text and code files are read as UTF-8, and Word (.docx) and Excel (.xlsx) files as the ``read_file``
-tool reads them. Other types have no text here.
+Text and code files are read as UTF-8, or as UTF-16 when they start with a byte order mark, and Word
+(.docx) and Excel (.xlsx) files as the ``read_file`` tool reads them. Other types have no text here.
 """
 
 from __future__ import annotations
 
+import codecs
 import io
 from typing import IO, Optional, Union
 
@@ -32,20 +33,28 @@ def is_text_type(mime_type: str) -> bool:
 
 
 def extract_file_text(content: bytes, mime_type: str, *, max_tokens: int = PDF_TEXT_MAX_TOKENS) -> Optional[str]:
-    """The text of a file of ``mime_type`` (lowercase) that isn't a PDF, cut to ``max_tokens``; None when it has none.
+    """The text of a file of ``mime_type`` (lowercase) that isn't a PDF, cut to ``max_tokens``.
 
-    None for a type with no reader here, for text that isn't UTF-8, and for a Word or Excel file that
-    can't be read. A file that can't be read is logged once as a warning, without its content.
+    Empty for a type with no reader here, and for a Word or Excel file whose library isn't installed.
+    None for a file that can't be read: text that is neither UTF-8 nor UTF-16 with a byte order mark, or
+    a damaged Word or Excel file. Providers refuse some of these, so the caller sends a note in its place
+    everywhere; it is logged once as a warning, without its content.
     """
     try:
         if is_text_type(mime_type):
-            text = content.decode("utf-8-sig")
+            bom = content.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
+            text = content.decode("utf-16" if bom else "utf-8-sig")
         elif mime_type == DOCX_TYPE:
             text = docx_text(io.BytesIO(content))
         elif mime_type == XLSX_TYPE:
             text = xlsx_text(io.BytesIO(content))
         else:
-            return None
+            return ""
+    except ImportError as exc:
+        logger.warning(
+            "A file of %d bytes (%s) has no text here: %s isn't installed", len(content), mime_type, exc.name
+        )
+        return ""
     except Exception as exc:  # python-docx and openpyxl raise many types for a damaged file
         # Only the error's type is logged: its message can quote the file.
         logger.warning(

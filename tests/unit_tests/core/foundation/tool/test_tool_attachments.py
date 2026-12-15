@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import base64
+import codecs
+import sys
 
 import pytest
 
@@ -192,6 +194,11 @@ def test_a_pdf_read_that_runs_out_of_memory_gets_the_note(monkeypatch):
     ("data", "mime_type", "text"),
     [
         pytest.param("\ufeffThe code is 7589".encode(), "text/plain", "The code is 7589", id="text_with_a_bom"),
+        pytest.param("The code is 7589".encode("utf-16"), "text/plain", "The code is 7589", id="utf16_with_a_bom"),
+        pytest.param(
+            codecs.BOM_UTF16_BE + "The code is 7589".encode("utf-16-be"), "text/plain", "The code is 7589",
+            id="utf16_big_endian_with_a_bom",
+        ),
         pytest.param(b"name,code\nmain,7589", "text/csv", "name,code\nmain,7589", id="csv"),
         pytest.param(b'{"code": 7589}', "application/json", '{"code": 7589}', id="json"),
         pytest.param(b"code: 7589", "application/x-yaml", "code: 7589", id="yaml"),
@@ -219,7 +226,6 @@ def test_text_word_and_excel_files_carry_their_text(data, mime_type, text):
         pytest.param(b"PK\x03\x04", "application/zip", id="no_reader_for_the_type"),
         pytest.param(b"PK\x03\x04", "application/vnd.openxmlformats-officedocument.presentationml.presentation",
                      id="pptx"),
-        pytest.param(b"caf\xe9", "text/plain", id="text_that_isnt_utf8"),
     ],
 )
 def test_other_files_have_no_text_and_get_the_note(data, mime_type):
@@ -235,18 +241,38 @@ def test_text_given_by_the_tool_is_kept_over_the_files_own():
     assert item["text"] == "One row: main, 7589."
 
 
-@pytest.mark.parametrize("mime_type", [DOCX_TYPE, XLSX_TYPE])
-def test_a_word_or_excel_file_that_cant_be_read_is_logged_once_without_its_content(monkeypatch, mime_type):
+@pytest.mark.parametrize(
+    ("data", "mime_type", "error"),
+    [
+        pytest.param(b"name,code\ncaf\xe9,7589", "text/csv", "UnicodeDecodeError", id="latin1_csv"),
+        pytest.param(b"PK\x03\x04 cut off", DOCX_TYPE, "BadZipFile", id="cut_off_docx"),
+        pytest.param(b"PK\x03\x04 cut off", XLSX_TYPE, "BadZipFile", id="cut_off_xlsx"),
+    ],
+)
+def test_a_file_that_cant_be_read_is_marked_and_logged_once_without_its_content(monkeypatch, data, mime_type, error):
+    # OpenAI refuses such a file ("badly formatted or corrupted"), and the history would resend it.
     log = _Log()
     monkeypatch.setattr(file_text, "logger", log)
 
-    cut_off = b"PK\x03\x04 cut off"
-    item = make_tool_attachment(cut_off, mime_type=mime_type, source_path="/data/codes")
+    item = make_tool_attachment(data, mime_type=mime_type, filename="codes", source_path="/data/codes")
 
-    assert "text" not in item and "unreadable" not in item
+    assert item["unreadable"] is True and "text" not in item
+    assert attachment_fallback(item) == f"[File codes ({mime_type}) not attached: it can't be read and may be damaged.]"
     assert log.warnings == [
-        f"A file of {len(cut_off)} bytes ({mime_type}) can't be read (BadZipFile); a note goes in its place"
+        f"A file of {len(data)} bytes ({mime_type}) can't be read ({error}); a note goes in its place"
     ]
+
+
+def test_a_word_file_whose_library_isnt_installed_has_no_text_but_isnt_marked(monkeypatch):
+    log = _Log()
+    monkeypatch.setattr(file_text, "logger", log)
+    monkeypatch.setitem(sys.modules, "docx", None)
+    docx = tiny_docx("7589")
+
+    item = make_tool_attachment(docx, mime_type=DOCX_TYPE, source_path="/data/codes.docx")
+
+    assert "text" not in item and "unreadable" not in item, "it still goes natively where its type is taken"
+    assert log.warnings == [f"A file of {len(docx)} bytes ({DOCX_TYPE}) has no text here: docx isn't installed"]
 
 
 @pytest.mark.parametrize(

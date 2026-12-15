@@ -223,6 +223,26 @@ def test_a_tool_pdf_that_cant_be_read_goes_as_a_note_on_every_row(row, pdf):
     assert OPENJIUWEN_TOOL_ATTACHMENTS_METADATA not in messages[-1].metadata
 
 
+@pytest.mark.parametrize("row", ["openai", "chatgpt", "deepseek"])
+@pytest.mark.parametrize(
+    ("data", "mime_type"),
+    [
+        pytest.param(b"name,code\ncaf\xe9,7589", "text/csv", id="latin1_csv"),
+        pytest.param(b"PK\x03\x04 cut off", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                     id="cut_off_xlsx"),
+    ],
+)
+def test_a_tool_file_that_cant_be_read_goes_as_a_note_on_every_row(row, data, mime_type):
+    # Live, the ChatGPT login refused both with HTTP 400 ("badly formatted or corrupted"), on every later turn too.
+    file = make_tool_attachment(data, mime_type=mime_type, filename="codes", source_path="/data/codes")
+    messages = _file_turn(file, row=row)
+
+    assert _input(row, messages)[-1]["output"] == (
+        f"Exported.\n\n[File codes ({mime_type}) not attached: it can't be read and may be damaged.]"
+    )
+    assert OPENJIUWEN_TOOL_ATTACHMENTS_METADATA not in messages[-1].metadata
+
+
 def test_a_scanned_tool_pdf_still_goes_natively():
     scan = tiny_pdf("")
     scan_url = "data:application/pdf;base64," + base64.b64encode(scan).decode()

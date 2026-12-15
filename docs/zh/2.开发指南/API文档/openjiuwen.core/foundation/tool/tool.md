@@ -196,7 +196,7 @@ async def invoke(self, inputs, **kwargs):
 
 ## 工具结果中的文件、音频与视频
 
-工具以同样的方式把 PDF 等文件、音频与视频交给模型，附件项由 `make_tool_attachment` 构建。服务商在工具结果中无法接收时，以及在 Chat 模式下，模型改为读取文件的文本（PDF、CSV、JSON 或 YAML 等文本与代码文件，或 Word、Excel 文件）或一条简短说明（见 LLM API 文档中的 `ResponsesModelClient`）。无法读取的 PDF（例如损坏或被截断的文件）在所有服务商上都以说明发送，因为服务商会拒绝它；没有文本的扫描 PDF 在可接收文件的地方仍以原生形式发送。没有服务商在文档中支持工具结果中的音频，因此在服务商与模型可于用户消息中接收的地方，工具返回的音频（以及服务商在工具结果中不接收视频时的视频）放入紧跟工具结果之后的一条用户消息；工具结果会说明这一点，该消息包含每一项的标签与内容。与文件一样，只要工具消息保留着它，每次请求都会再次发送。`ReActAgent` 仅在其模型的服务商发送附件时（Responses 模式：OpenAI 与 ChatGPT 登录上 OpenAI 接收的文件类型、OpenRouter 上的 PDF、MiniMax 与 OpenRouter 上的视频，以及接收音频的服务商上的音频）把其数据保留在工具消息中；因此会话之后切换到可接收它们的模型时，较早的附件以文本或说明发送。
+工具以同样的方式把 PDF 等文件、音频与视频交给模型，附件项由 `make_tool_attachment` 构建。服务商在工具结果中无法接收时，以及在 Chat 模式下，模型改为读取文件的文本（PDF、CSV、JSON 或 YAML 等文本与代码文件，或 Word、Excel 文件）或一条简短说明（见 LLM API 文档中的 `ResponsesModelClient`）。无法读取的文件（例如损坏或被截断的 PDF、Word 或 Excel 文件，或既非 UTF-8 也非带字节顺序标记的 UTF-16 的文本）在所有服务商上都以说明发送，因为服务商会拒绝其中一些；没有文本的扫描 PDF 在可接收文件的地方仍以原生形式发送。没有服务商在文档中支持工具结果中的音频，因此在服务商与模型可于用户消息中接收的地方，工具返回的音频（以及服务商在工具结果中不接收视频时的视频）放入紧跟工具结果之后的一条用户消息；工具结果会说明这一点，该消息包含每一项的标签与内容。与文件一样，只要工具消息保留着它，每次请求都会再次发送。`ReActAgent` 仅在其模型的服务商发送附件时（Responses 模式：OpenAI 与 ChatGPT 登录上 OpenAI 接收的文件类型、OpenRouter 上的 PDF、MiniMax 与 OpenRouter 上的视频，以及接收音频的服务商上的音频）把其数据保留在工具消息中；因此会话之后切换到可接收它们的模型时，较早的附件以文本或说明发送。
 
 ### make_tool_attachment
 
@@ -213,11 +213,11 @@ def make_tool_attachment(data: bytes | str, *, mime_type: str | None = None, fil
 * **filename**(str，可选)：提供给服务商的文件名。默认值：`source_path` 的最后一段，无扩展名时补上类型的扩展名。
 * **source**(str)：附件来源。默认值：`"tool"`。
 * **source_path**(str)：附件内容的说明，例如文件路径。默认值：`""`。
-* **text**(str，可选)：文件无法以原生形式发送时模型读到的内容。默认为 PDF、文本与代码文件（按 UTF-8 读取，例如 CSV、JSON 或 YAML）或 Word、Excel 文件（`.docx`、`.xlsx`）的文本，不超过 PDF 的文本预算；其他文件得到一条说明。默认值：`None`。
+* **text**(str，可选)：文件无法以原生形式发送时模型读到的内容。默认为 PDF、文本与代码文件（按 UTF-8 或带字节顺序标记的 UTF-16 读取，例如 CSV、JSON 或 YAML）或 Word、Excel 文件（`.docx`、`.xlsx`）的文本，不超过 PDF 的文本预算；其他文件得到一条说明。默认值：`None`。
 
 **返回**：
 
-**dict**，附件项，包含 `type`（`"file"`、`"audio"` 或 `"video"`）、`source`、`source_path`、`mime_type`、`filename`、`data_url`，以及有文本时的 `text`；无法读取的 PDF 不含 `text`，而是 `unreadable` 为 `True`。图片得到与 `make_tool_image` 相同的项。
+**dict**，附件项，包含 `type`（`"file"`、`"audio"` 或 `"video"`）、`source`、`source_path`、`mime_type`、`filename`、`data_url`，以及有文本时的 `text`；无法读取的文件（PDF、Word 或 Excel 文件，或文本）不含 `text`，而是 `unreadable` 为 `True`。图片得到与 `make_tool_image` 相同的项。
 
 **异常**：
 
