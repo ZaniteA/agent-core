@@ -1689,7 +1689,13 @@ def test_minimax_gets_its_newest_20_videos_and_an_older_tool_video_gets_a_note()
     assert [output[-1] for output in outputs[1:]] == [_NATIVE_VIDEO] * 20
 
 
-@pytest.mark.parametrize(("share", "notes"), [(2 * len(_VIDEO_URL), 0), (2 * len(_VIDEO_URL) - 1, 1)])
+@pytest.mark.parametrize(
+    ("share", "notes"),
+    [
+        pytest.param(2 * len(_VIDEO_URL), 0, id="at_the_share"),
+        pytest.param(2 * len(_VIDEO_URL) - 1, 1, id="one_char_over"),
+    ],
+)
 def test_minimaxs_videos_keep_to_their_share_of_the_request_body(share, notes):
     # MiniMax's request body is at most 128 MB, and its videos' data URLs get three quarters of it.
     messages = [UserMessage(content="Record it twice."), *_video_steps(2)]
@@ -1699,6 +1705,26 @@ def test_minimaxs_videos_keep_to_their_share_of_the_request_body(share, notes):
 
     assert outputs[:notes] == [f"Recorded.\n\n[Video clip1.mp4 (video/mp4) not attached: {_NEWER_VIDEOS}.]"] * notes
     assert [output[-1] for output in outputs[notes:]] == [_NATIVE_VIDEO] * (2 - notes)
+
+
+def test_a_tool_video_over_its_own_size_limit_doesnt_count_in_minimaxs_limits_for_one_request():
+    big_url = "data:video/mp4;base64," + base64.b64encode(b"\x00\x00\x00\x18ftypmp42" + bytes(40)).decode()
+    messages = [UserMessage(content="Record it twice."), *_video_steps(1)]
+    clip = make_tool_attachment(big_url, source="camera", source_path="big.mp4")
+    big = ToolMessage(content="Recorded.", tool_call_id="call_2")
+    rules = _plan("minimax", "MiniMax-M4").rules
+    add_tool_attachments(big, tool_output_with_attachments("Recorded.", [clip]), keep=rules)
+    call = ToolCall(id="call_2", type="function", name="record", arguments="{}")
+    messages += [AssistantMessage(content="", tool_calls=[call]), big]
+    limits = AttachmentLimits(max_media_data_url_chars=len(_VIDEO_URL), max_request_video_chars=len(_VIDEO_URL))
+
+    outputs = [item["output"] for item in _input("minimax", messages, "MiniMax-M4", limits)[1:]]
+
+    # The newer video gets its own note, and the older one still goes: the newer one used none of the share.
+    assert outputs[0][-1] == _NATIVE_VIDEO
+    assert outputs[1] == (
+        "Recorded.\n\n[Video big.mp4 (video/mp4) not attached: it's over this model's size limit for video.]"
+    )
 
 
 def test_a_users_videos_count_in_minimaxs_limits_for_one_request():
