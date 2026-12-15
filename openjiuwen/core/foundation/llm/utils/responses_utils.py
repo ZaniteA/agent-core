@@ -278,8 +278,8 @@ def convert_messages(
 
     ``plan`` is the request plan (see ``responses_plan``). Without one, the input is built as before.
     With one, each assistant reply's saved reasoning goes back in the shape the plan's rules row
-    names (see :class:`_ReasoningReplay`), and the files, audio and videos sent natively keep to the
-    row's limits for one request (see ``within_request_limits``).
+    names (see :class:`_ReasoningReplay`), and the files and videos sent natively keep to the row's
+    limits for one request (see ``within_request_limits``).
     """
     return within_request_limits(functools.partial(_convert_message_list, messages), plan)
 

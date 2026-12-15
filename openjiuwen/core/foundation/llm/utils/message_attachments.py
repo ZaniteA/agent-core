@@ -21,8 +21,8 @@ Nothing is dropped silently.
   as a note. Opening it takes time, so the client builds such a request off the event loop
   (:func:`reads_user_files`).
 - A file, audio or video over the row's size limits (``attachment_limits``) goes as text or a note too,
-  and so do a request's oldest files, audio or videos when all it sends are over the row's limits for
-  one request (:func:`within_request_limits`).
+  and so do a request's oldest files or videos when all it sends are over the row's limits for one
+  request (:func:`within_request_limits`).
 - Logs and an agent's observations leave the stored files out (:func:`without_tool_attachments`,
   :func:`observation_dump`); the history keeps them.
 """
@@ -75,14 +75,13 @@ _AUDIO_TYPE_FORMATS = {
 _PDF_TEXTS: BoundedCache[str] = BoundedCache(max_entries=32, max_size=4 * 1_048_576, size=len)
 # Never a PDF's text, which is "" or starts with a page heading.
 _UNREADABLE = "\0"
-_NEWER_AUDIO = "newer audio uses up this model's limit for one request"
 _NEWER_VIDEOS = "newer videos use up this model's limit for one request"
 _Built = TypeVar("_Built")
 
 
 @dataclasses.dataclass
 class RequestBudget:
-    """The files, audio or videos one request sends natively, counted against the row's limits for all of them.
+    """The files, or the videos, one request sends natively, counted against the row's limits for all of them.
 
     ``limit`` caps their total size and ``max_count`` their number; None is no cap. ``over`` is how many of
     the oldest go as their text or a note instead (see :func:`within_request_limits`); ``sizes`` holds each
@@ -115,11 +114,11 @@ def within_request_limits(
 ) -> _Built:
     """``build(plan)``, the request's input, with what it sends natively kept to the row's limits for one request.
 
-    Where the row has them, the files (``max_request_file_bytes``), the audio (``max_request_audio_bytes``)
-    and the videos (``max_request_videos``, ``max_request_video_chars``) are counted as the input is built,
-    earlier turns included. When any is over, the input is built again: the newest are kept while they
-    fit, and the older ones go as their text or a note saying why. Files and audio given by a link or an
-    ID have no bytes to count; a video link counts as one video.
+    Where the row has them, the files (``max_request_file_bytes``) and the videos (``max_request_videos``,
+    ``max_request_video_chars``) are counted as the input is built, earlier turns included. When either is
+    over, the input is built again: the newest are kept while they fit, and the older ones go as their
+    text or a note saying why. Files given by a link or an ID have no bytes to count; a video link counts
+    as one video.
     """
     limits = plan.rules.attachment_limits if plan is not None else None
     caps = _request_caps(limits) if limits is not None else {}
@@ -137,7 +136,6 @@ def _request_caps(limits: AttachmentLimits) -> dict[str, tuple[Optional[int], Op
     """The plan's budget fields the row limits, each with its size cap and count cap."""
     caps = {
         "file_budget": (limits.max_request_file_bytes, None),
-        "audio_budget": (limits.max_request_audio_bytes, None),
         "video_budget": (limits.max_request_video_chars, limits.max_request_videos),
     }
     return {name: cap for name, cap in caps.items() if cap != (None, None)}
@@ -524,11 +522,6 @@ def _user_audio_part(part: dict[str, Any], plan: ResponsesRequestPlan, *, name: 
         return _note(attachment_fallback({"type": "audio", "mime_type": mime_type, "filename": name}, too_large=True))
     if not data and not audio_url:
         return _note(f"[Audio attachment ({mime_type}) not attached: it holds no audio data or link.]")
-    # Counted as its base64-decoded size: a lower bound where the limit is on decoded audio.
-    audio_bytes = _file_bytes(data) if data else _file_bytes(audio_url) if str(audio_url).startswith("data:") else 0
-    if audio_bytes and not _fits(plan.audio_budget, audio_bytes):
-        over = {"type": "audio", "mime_type": mime_type, "filename": name}
-        return _note(attachment_fallback(over, reason=_NEWER_AUDIO))
     if plan.rules.audio_part == "flat":
         source = {"audio_url": audio_url} if audio_url and not data else {"data": f"data:{mime_type};base64,{data}"}
         return {"type": "input_audio", "format": audio_format, **source}

@@ -34,9 +34,9 @@ class ResponsesRequestPlan:
     each reply (see ``responses_items``). A sealed reasoning copy goes back only to the
     origin that wrote it; a plan without one sends none.
 
-    ``file_budget``, ``audio_budget`` and ``video_budget`` count the files, audio and videos the input
-    sends natively, where the rules row limits them for one request; they are set only while the input
-    is built (see ``message_attachments``).
+    ``file_budget`` and ``video_budget`` count the files and videos the input sends natively, where the
+    rules row limits them for one request; they are set only while the input is built (see
+    ``message_attachments``).
     """
 
     model: str
@@ -44,7 +44,6 @@ class ResponsesRequestPlan:
     options: ResponsesExtensionConfig
     origin: Optional[Mapping[str, str]] = None
     file_budget: Optional[RequestBudget] = field(default=None, compare=False)
-    audio_budget: Optional[RequestBudget] = field(default=None, compare=False)
     video_budget: Optional[RequestBudget] = field(default=None, compare=False)
 
 
