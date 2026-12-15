@@ -127,8 +127,8 @@ def make_tool_attachment(
 ) -> dict[str, Any]:
     """Build one attachment item for a tool result: an image, a file (such as a PDF), audio or video.
 
-    Where the provider takes the attachment in a tool result, it goes natively (PDFs on OpenAI and
-    OpenRouter in Responses mode). Elsewhere a file goes as its text and audio or video as a note
+    Where the provider takes the attachment in a tool result, it goes natively (in Responses mode,
+    PDFs on OpenAI and OpenRouter, video on MiniMax). Elsewhere a file goes as its text and audio or video as a note
     saying the model can't take it, so nothing is dropped silently.
 
     Args:

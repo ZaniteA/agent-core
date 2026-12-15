@@ -30,7 +30,7 @@ from openjiuwen.core.foundation.llm.schema.message import OPENJIUWEN_TOOL_ATTACH
 from openjiuwen.core.foundation.llm.utils.message_attachments import (
     add_tool_attachments,
     reads_user_files,
-    sends_tool_files,
+    tool_attachment_rules,
 )
 from openjiuwen.core.foundation.llm.utils.responses_plan import resolve_request_plan
 from openjiuwen.core.foundation.llm.utils.responses_utils import build_request_body
@@ -48,6 +48,7 @@ _PDF_TEXT = (
 _WAV = base64.b64encode(b"RIFF\x24\x00\x00\x00WAVEfmt " + bytes(20)).decode()
 _AUDIO_NOTE = "[Audio read_aloud.wav (audio/wav) not attached: this model can't take audio here.]"
 _VIDEO_URL = "data:video/mp4;base64," + base64.b64encode(b"\x00\x00\x00\x18ftypmp42" + bytes(20)).decode()
+_WEBM = b"\x1aE\xdf\xa3" + bytes(20)
 _CALL = ToolCall(id="call_1", type="function", name="fetch_report", arguments="{}")
 
 _ROWS = {
@@ -114,7 +115,7 @@ def test_other_tool_files_say_only_pdfs_are_sent_where_files_are_taken(row, reas
     )
 
 
-@pytest.mark.parametrize("row", ["zhipu", "dashscope", "moonshot", "deepseek", "default"])
+@pytest.mark.parametrize("row", ["zhipu", "dashscope", "moonshot", "deepseek", "minimax", "default"])
 def test_tool_pdfs_go_as_their_text_elsewhere_and_audio_as_a_note(row):
     output = _input(row, _tool_turn())[-1]["output"]
 
@@ -150,20 +151,20 @@ def test_a_scanned_tool_pdf_still_goes_natively():
 
 
 @pytest.mark.parametrize(
-    ("row", "api_mode", "sends"),
+    ("row", "api_mode", "name"),
     [
-        pytest.param("openai", "responses", True, id="openai"),
-        pytest.param("chatgpt", None, True, id="chatgpt_login"),
-        pytest.param("openai", None, False, id="openai_chat"),
-        pytest.param("deepseek", "responses", False, id="deepseek"),
-        pytest.param("default", "responses", False, id="default"),
+        pytest.param("openai", "responses", "openai", id="openai"),
+        pytest.param("chatgpt", None, "chatgpt", id="chatgpt_login"),
+        pytest.param("openai", None, None, id="openai_chat"),
+        pytest.param("minimax", "responses", "minimax", id="minimax"),
+        pytest.param("default", "responses", "default", id="default"),
     ],
 )
-def test_tool_files_are_sent_in_responses_mode_on_rows_that_take_them(row, api_mode, sends):
-    config = ModelClientConfig(api_key="sk-test", api_mode=api_mode, **_ROWS[row])
+def test_tool_attachments_follow_the_rules_row_only_in_responses_mode(row, api_mode, name):
+    rules = tool_attachment_rules(ModelClientConfig(api_key="sk-test", api_mode=api_mode, **_ROWS[row]))
 
-    assert sends_tool_files(config) is sends
-    assert sends_tool_files(None) is False
+    assert (rules.name if rules else None) == name
+    assert tool_attachment_rules(None) is None
 
 
 def test_a_tool_file_keeps_its_data_only_where_it_can_be_sent():
@@ -173,13 +174,100 @@ def test_a_tool_file_keeps_its_data_only_where_it_can_be_sent():
     kept, not_kept = ToolMessage(content="Exported.", tool_call_id="call_1"), ToolMessage(content="", tool_call_id="c")
 
     add_tool_attachments(kept, result)
-    add_tool_attachments(not_kept, result, keep_files=False)
+    add_tool_attachments(not_kept, result, keep=False)
 
     pdf, csv = kept.metadata[OPENJIUWEN_TOOL_ATTACHMENTS_METADATA]
     assert pdf["data_url"] == _PDF_URL
     assert "data_url" not in csv, "only PDFs are sent natively, so a CSV keeps only its note"
     assert OPENJIUWEN_TOOL_ATTACHMENTS_METADATA not in not_kept.metadata
     assert "## Page 1\nThe code is K7-QX2" in not_kept.content, "the model still reads the PDF's text"
+
+
+@pytest.mark.parametrize(
+    ("row", "kept"),
+    [
+        pytest.param("openai", {"application/pdf": True}, id="openai"),
+        pytest.param("minimax", {"video/mp4": True, "video/webm": False}, id="minimax"),
+        pytest.param("deepseek", {}, id="deepseek"),
+    ],
+)
+def test_a_tool_attachment_keeps_its_data_only_where_the_row_sends_it(row, kept):
+    report = make_tool_attachment(_PDF, source="reports", source_path="/data/q3.pdf")
+    clip = make_tool_attachment(_VIDEO_URL, source="camera", source_path="clip.mp4")
+    webm = make_tool_attachment(_WEBM, source="camera", source_path="clip.webm")
+    message = ToolMessage(content="Recorded.", tool_call_id="call_1")
+    rules = tool_attachment_rules(ModelClientConfig(api_key="sk-test", api_mode="responses", **_ROWS[row]))
+
+    add_tool_attachments(message, tool_output_with_attachments("Recorded.", [report, clip, webm]), keep=rules)
+
+    entries = message.metadata.get(OPENJIUWEN_TOOL_ATTACHMENTS_METADATA, [])
+    assert {entry["mime_type"]: "data_url" in entry for entry in entries} == kept
+
+
+def _video_turn(*videos: dict, keep: Any = None) -> list:
+    """A tool that returned ``videos``, stored as ReActAgent stores it on MiniMax unless ``keep`` says otherwise."""
+    message = ToolMessage(content="Recorded.", tool_call_id="call_1")
+    result = tool_output_with_attachments("Recorded.", list(videos))
+    add_tool_attachments(message, result, keep=_plan("minimax", "MiniMax-M4").rules if keep is None else keep)
+    return [UserMessage(content="Record it."), AssistantMessage(content="", tool_calls=[_CALL]), message]
+
+
+def test_a_tool_video_goes_inside_its_call_output_on_minimax():
+    # MiniMax's function_call_output takes the parts a message does, input_video among them (MP4, AVI, MOV, MKV).
+    mov = b"\x00\x00\x00\x14ftypqt  " + bytes(20)
+    mov_url = "data:video/quicktime;base64," + base64.b64encode(mov).decode()
+    clip = make_tool_attachment(_VIDEO_URL, source="camera", source_path="/videos/clip.mp4")
+    scene = make_tool_attachment(mov, mime_type="video/quicktime", source="camera", source_path="/videos/scene.mov")
+
+    assert _input("minimax", _video_turn(clip, scene), model="MiniMax-M4")[-1]["output"] == [
+        {"type": "input_text", "text": "Recorded."},
+        {"type": "input_text", "text": "Video loaded from camera: /videos/clip.mp4"},
+        {"type": "input_video", "video_url": _VIDEO_URL},
+        {"type": "input_text", "text": "Video loaded from camera: /videos/scene.mov"},
+        {"type": "input_video", "video_url": mov_url},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("size", "sent"),
+    [
+        pytest.param(len(_VIDEO_URL), {"type": "input_video", "video_url": _VIDEO_URL}, id="at_the_limit"),
+        pytest.param(len(_VIDEO_URL) - 1, None, id="over_the_limit"),
+    ],
+)
+def test_a_tool_video_over_minimaxs_size_limit_gets_a_note(size, sent):
+    clip = make_tool_attachment(_VIDEO_URL, source="camera", source_path="clip.mp4")
+    limits = AttachmentLimits(max_media_data_url_chars=size)
+
+    output = _input("minimax", _video_turn(clip), "MiniMax-M4", limits)[-1]["output"]
+
+    if sent:
+        assert output[-1] == sent
+    else:
+        assert output == (
+            "Recorded.\n\n[Video clip.mp4 (video/mp4) not attached: it's over this model's size limit for video.]"
+        )
+
+
+@pytest.mark.parametrize("keep", [None, True], ids=["kept_for_minimax", "kept_with_its_data"])
+def test_a_tool_video_of_a_type_minimax_doesnt_take_gets_a_note_saying_so(keep):
+    webm = make_tool_attachment(_WEBM, source="camera", source_path="clip.webm")
+
+    assert _input("minimax", _video_turn(webm, keep=keep), model="MiniMax-M4")[-1]["output"] == (
+        "Recorded.\n\n[Video clip.webm (video/webm) not attached: this model can't take this type of video here.]"
+    )
+
+
+@pytest.mark.parametrize("row", ["openai", "chatgpt", "openrouter", "dashscope", "default"])
+def test_a_tool_video_stays_a_note_on_rows_that_dont_take_it_in_tool_results(row):
+    clip = make_tool_attachment(_VIDEO_URL, source="camera", source_path="clip.mp4")
+    message = ToolMessage(content="Recorded.", tool_call_id="call_1")
+    add_tool_attachments(message, tool_output_with_attachments("Recorded.", [clip]))  # kept with its data
+    turn = [UserMessage(content="Record it."), AssistantMessage(content="", tool_calls=[_CALL]), message]
+
+    assert _input(row, turn)[-1]["output"] == (
+        "Recorded.\n\n[Video clip.mp4 (video/mp4) not attached: this model can't take video here.]"
+    )
 
 
 @pytest.mark.asyncio
@@ -200,6 +288,26 @@ async def test_a_refused_file_layout_is_retried_with_the_pdf_in_a_user_message(f
         ]},
     ]
 
+
+
+@pytest.mark.asyncio
+async def test_a_refused_video_layout_is_retried_with_the_video_in_a_user_message(fake_model_server):
+    """The same retry moves a MiniMax tool video, with its label, out of the call output."""
+    fake_model_server.add_error(400, "Invalid type for 'input[2].output': expected a string, but got an array instead.")
+    fake_model_server.add_reply(text="A cat.")
+    config = ModelClientConfig(api_key="sk-test", api_mode="responses", verify_ssl=False, **_ROWS["minimax"])
+    clip = make_tool_attachment(_VIDEO_URL, source="camera", source_path="clip.mp4")
+
+    await Model(config, ModelRequestConfig(model="MiniMax-M4")).invoke(_video_turn(clip))
+
+    retried = fake_model_server.requests[1].body["input"]
+    assert retried[-2:] == [
+        {"type": "function_call_output", "call_id": "call_1", "output": "Recorded."},
+        {"role": "user", "content": [
+            {"type": "input_text", "text": "Video loaded from camera: clip.mp4"},
+            {"type": "input_video", "video_url": _VIDEO_URL},
+        ]},
+    ]
 
 def test_a_pdf_whose_text_was_changed_since_stays_text():
     messages = _tool_turn()

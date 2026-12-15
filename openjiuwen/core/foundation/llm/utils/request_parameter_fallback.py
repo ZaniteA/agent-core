@@ -109,7 +109,7 @@ _NOT_THE_LAYOUT = re.compile(
     r"image[ _](?:format|input|size|url|data)|aspect ratio|too large|too long|maximum length|exceeds|size limit"
     r"|dimension|pixels?\b"
 )
-_TOOL_OUTPUT_MEDIA_TYPES = frozenset({"input_image", "input_file"})
+_TOOL_OUTPUT_MEDIA_TYPES = frozenset({"input_image", "input_file", "input_video"})
 
 
 class ReasoningWithCallerSummary(dict):
