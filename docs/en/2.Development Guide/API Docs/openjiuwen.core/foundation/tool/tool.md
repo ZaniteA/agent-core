@@ -208,7 +208,7 @@ Build one attachment item for a tool result: an image, a file (such as a PDF), a
 **Parameters**:
 
 * **data** (bytes | str): The content as raw bytes, base64 text, or a `data:...;base64,` URL. Whitespace in text is removed. An http(s) URL is refused: the tool downloads the content itself.
-* **mime_type** (str, optional): The content's type, such as `"application/pdf"` or `"audio/wav"`. Without it, a data URL keeps its own type, and bytes and base64 text are recognised by their first bytes (images, PDF, WAV, MP3 with an ID3 tag, OGG, FLAC, MP4 and 3GP video, WebM). Pass it for MKV, MOV and AVI video: MKV starts with the same bytes as WebM and would be typed as WebM, and MOV and AVI aren't recognised.
+* **mime_type** (str, optional): The content's type, such as `"application/pdf"` or `"audio/wav"`. Without it, a data URL keeps its own type, and bytes and base64 text are recognised by their first bytes (images, PDF, WAV, MP3 with an ID3 tag, OGG, FLAC, MP4 and 3GP video, WebM). Pass it for MKV, MOV and AVI video: MKV starts with the same bytes as WebM and would be typed as WebM, and MOV and AVI aren't recognised. Raw PCM audio (`audio/pcm`) goes as a note, since a tool can't give its sample rate: send WAV instead.
 * **filename** (str, optional): The file name the provider is given. Default value: the last part of `source_path`, given the type's extension if it has none.
 * **source** (str): Who made the attachment. Default value: `"tool"`.
 * **source_path** (str): What the attachment is, such as a file path. Default value: `""`.
