@@ -169,7 +169,7 @@ Build a tool result that carries attachments for the model.
 **Parameters**:
 
 * **content** (str): The text the model reads as the tool's result.
-* **attachments** (Iterable[dict]): Items from `make_tool_image`.
+* **attachments** (Iterable[dict]): Items from `make_tool_image` or `make_tool_attachment`.
 * **success** (bool): Whether the call succeeded. Default value: `True`.
 * **error** (str, optional): The error text of a failed call. Default value: `None`.
 * **\*\*data**: More fields for `data`, for rails and hosts; the model doesn't read them.
@@ -180,7 +180,7 @@ Build a tool result that carries attachments for the model.
 
 **Exceptions**:
 
-* **BaseError**: `TOOL_ATTACHMENT_INVALID` when an attachment isn't an image item, or when `data` has a `multimodal` field.
+* **BaseError**: `TOOL_ATTACHMENT_INVALID` when an attachment isn't an item from `make_tool_image` or `make_tool_attachment`, or when `data` has a `multimodal` field.
 
 **Example**:
 
@@ -191,6 +191,46 @@ async def invoke(self, inputs, **kwargs):
     png = render_chart(inputs)  # bytes
     image = make_tool_image(png, source="chart", source_path="sales.png")
     return tool_output_with_attachments("Chart drawn.", [image])
+```
+
+## Files, audio and video in tool results
+
+A tool hands PDFs and other files, audio and video to the model the same way, with items from `make_tool_attachment`. Where the provider can't take one in a tool result, and in Chat mode, the model reads the file's text (a PDF, a text or code file such as CSV, JSON or YAML, or a Word or Excel file) or a short note instead (see `ResponsesModelClient` in the LLM API docs). A file that can't be read, such as a damaged or cut-off PDF, Word or Excel file, or text that is neither UTF-8 nor UTF-16 with a byte order mark, goes as a note on every provider, since providers refuse some of these; a scanned PDF, which has no text, still goes natively where files are taken. A file, audio or video with no bytes also goes as a note on every provider, saying it's empty. No provider documents audio in a tool result, so a tool's audio, and its video where the provider takes none in tool results, goes in a user message right after the tool results where the provider and model take it in user messages; the tool result says so, and the message holds each one's label and part. Like files, it is sent again with every request while the tool message keeps it. If the provider refuses it there, as OpenRouter does for a model that takes no audio or video, the request is sent once more with those clips as their notes, and later requests to that model send the notes straight away. On OpenAI, a request refused as it opens because its audio is over OpenAI's 64 MiB of decoded audio, earlier turns and tool results included, is sent once more with the tools' audio as notes saying the request's audio is over the limit, and later requests send that audio as notes too. The ChatGPT login reports this error in the response stream, so there the request isn't retried. `ReActAgent` keeps an attachment's data in the tool message only where its model's provider sends it (Responses mode: the file types OpenAI takes on OpenAI and the ChatGPT login, PDFs on OpenRouter, video on MiniMax and OpenRouter, and audio where the provider takes audio), so if a session later switches to a model that takes them, earlier ones go as their text or a note.
+
+### make_tool_attachment
+
+```python
+def make_tool_attachment(data: bytes | str, *, mime_type: str | None = None, filename: str | None = None, source: str = "tool", source_path: str = "", text: str | None = None) -> dict
+```
+
+Build one attachment item for a tool result: an image, a file (such as a PDF), audio or video.
+
+**Parameters**:
+
+* **data** (bytes | str): The content as raw bytes, base64 text, or a `data:...;base64,` URL. Whitespace in text is removed. An http(s) URL is refused: the tool downloads the content itself.
+* **mime_type** (str, optional): The content's type, such as `"application/pdf"` or `"audio/wav"`. Without it, a data URL keeps its own type, and bytes and base64 text are recognised by their first bytes (images, PDF, WAV, MP3 with an ID3 tag, OGG, FLAC, MP4 and 3GP video, WebM). Pass it for MKV, MOV and AVI video: MKV starts with the same bytes as WebM and would be typed as WebM, and MOV and AVI aren't recognised. Raw PCM audio (`audio/pcm`) goes as a note, since a tool can't give its sample rate: send WAV instead.
+* **filename** (str, optional): The file name the provider is given. Default value: the last part of `source_path`, given the type's extension if it has none.
+* **source** (str): Who made the attachment. Default value: `"tool"`.
+* **source_path** (str): What the attachment is, such as a file path. Default value: `""`.
+* **text** (str, optional): What the model reads where the file can't go natively. By default, the text of a PDF, of a text or code file (read as UTF-8, or UTF-16 with a byte order mark, such as CSV, JSON or YAML) or of a Word or Excel file (`.docx`, `.xlsx`), within the PDF text budget; other files get a note. Ignored when there are no bytes: the note says it's empty. Default value: `None`.
+
+**Returns**:
+
+**dict**, the item, with `type` (`"file"`, `"audio"` or `"video"`), `source`, `source_path`, `mime_type`, `filename`, `data_url` and, when it has any, `text`; a file that can't be read (a PDF, Word or Excel file, or text) has `unreadable` set to `True` instead of `text`. An image gives `make_tool_image`'s item.
+
+**Exceptions**:
+
+* **BaseError**: `TOOL_ATTACHMENT_INVALID` when the content or its type can't be used.
+
+**Example**:
+
+```python
+from openjiuwen.core.foundation.tool import make_tool_attachment, tool_output_with_attachments
+
+async def invoke(self, inputs, **kwargs):
+    pdf = export_report(inputs)  # bytes
+    report = make_tool_attachment(pdf, source="reports", source_path="q3.pdf")
+    return tool_output_with_attachments("Report exported.", [report])
 ```
 
 ## Auth
