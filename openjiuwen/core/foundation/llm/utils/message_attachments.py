@@ -512,4 +512,3 @@ def _data_url_type(url: str) -> str:
 
 def _note(text: str) -> dict[str, Any]:
     return {"type": "input_text", "text": text}
-
