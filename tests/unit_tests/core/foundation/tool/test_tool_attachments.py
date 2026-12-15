@@ -200,6 +200,9 @@ def test_a_pdf_read_that_runs_out_of_memory_gets_the_note(monkeypatch):
             id="utf16_big_endian_with_a_bom",
         ),
         pytest.param(b"name,code\nmain,7589", "text/csv", "name,code\nmain,7589", id="csv"),
+        pytest.param(
+            b"name,code\r\nmain,7589\r\n", "text/csv", "name,code\r\nmain,7589", id="csv_ending_in_a_line_break"
+        ),
         pytest.param(b'{"code": 7589}', "application/json", '{"code": 7589}', id="json"),
         pytest.param(b"code: 7589", "application/x-yaml", "code: 7589", id="yaml"),
         pytest.param(
