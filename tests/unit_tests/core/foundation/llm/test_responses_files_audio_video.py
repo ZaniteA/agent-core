@@ -1502,62 +1502,6 @@ def test_a_users_videos_count_in_minimaxs_limits_for_one_request():
     assert sent[2]["content"] == [_NATIVE_VIDEO]
 
 
-def _audio_steps(count: int, row: str = "openai", model: str = "gpt-6.3-astra") -> list:
-    """``count`` model steps, each a tool call that returned a recording, stored as ReActAgent stores it."""
-    steps = []
-    for index in range(1, count + 1):
-        clip = make_tool_attachment(_WAV, source="mcp", source_path=f"read_aloud_{index}", mime_type="audio/wav")
-        message = ToolMessage(content="Read aloud.", tool_call_id=f"call_{index}")
-        add_tool_attachments(message, tool_output_with_attachments("Read aloud.", [clip]), keep=_plan(row, model).rules)
-        call = ToolCall(id=f"call_{index}", type="function", name="read_aloud", arguments="{}")
-        steps += [AssistantMessage(content="", tool_calls=[call]), message]
-    return steps
-
-
-_NEWER_AUDIO = "newer audio uses up this model's limit for one request"
-_WAV_BYTES = len(base64.b64decode(_WAV))
-
-
-def test_openai_and_the_chatgpt_login_carry_openais_audio_limit_for_one_request():
-    # OpenAI: "Each request can include up to 64 MiB of decoded audio across all recordings, including audio from
-    # earlier turns and tool results." OpenRouter documents no such limit.
-    limits = [_plan(row).rules.attachment_limits.max_request_audio_bytes for row in ("openai", "chatgpt")]
-
-    assert limits == [64 * 1_048_576] * 2
-
-
-@pytest.mark.parametrize(("limit", "notes"), [(2 * _WAV_BYTES, 0), (2 * _WAV_BYTES - 1, 1)])
-def test_the_newest_audio_goes_within_the_limit_for_one_request_counted_decoded(limit, notes):
-    messages = [UserMessage(content="Read it twice."), *_audio_steps(2)]
-
-    sent = _input("openai", messages, "gpt-6.3-astra", AttachmentLimits(max_request_audio_bytes=limit))
-
-    pointer = "Read aloud.\n\n[Audio read_aloud_{}.wav (audio/wav) attached in the message after the tool results.]"
-    over = f"Read aloud.\n\n[Audio read_aloud_1.wav (audio/wav) not attached: {_NEWER_AUDIO}.]"
-    assert [item["output"] for item in sent[1:] if "output" in item] == (
-        [over] * notes + [pointer.format(index) for index in range(notes + 1, 3)]
-    )
-    assert len([item for item in sent[1:] if item.get("role") == "user"]) == 2 - notes
-
-
-@pytest.mark.parametrize(
-    "audio",
-    [
-        pytest.param(_USER_AUDIO, id="base64"),
-        pytest.param({"type": "input_audio", "audio_url": f"data:audio/wav;base64,{_WAV}"}, id="data_url"),
-    ],
-)
-def test_a_users_audio_counts_in_the_limit_for_one_request(audio):
-    messages = [UserMessage(content=[audio]), *_audio_steps(1, row="chatgpt")]
-
-    sent = _input("chatgpt", messages, "gpt-6.3-astra", AttachmentLimits(max_request_audio_bytes=_WAV_BYTES))
-
-    assert sent[0]["content"] == [
-        {"type": "input_text", "text": f"[Audio attachment (audio/wav) not attached: {_NEWER_AUDIO}.]"},
-    ]
-    assert sent[2]["content"][-1] == {"type": "input_audio", "audio_url": f"data:audio/wav;base64,{_WAV}"}
-
-
 _AUDIO_URL = f"data:audio/wav;base64,{_WAV}"
 _USER_AUDIO_URL = {"type": "input_audio", "input_audio": {"audio_url": _AUDIO_URL, "format": "wav"}}
 

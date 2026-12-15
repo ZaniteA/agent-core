@@ -46,12 +46,10 @@ class AttachmentLimits(BaseModel):
     Sizes are counted from the base64 data's length. A file over ``max_file_bytes`` (decoded) goes
     as its text, or a note when it has none. When the files one request sends natively are over
     ``max_request_file_bytes`` together, the newest are kept while they fit and the older ones go the
-    same way. Audio or video whose data URL is over ``max_media_data_url_chars`` gets a note. The audio
-    one request sends, earlier turns included, is kept to ``max_request_audio_bytes`` decoded from base64,
-    and its videos to ``max_request_videos`` in number and ``max_request_video_chars`` in data URL length,
-    the newest first; older ones get a note. Compressed audio is larger once decoded as sound, so where
-    the provider's limit is on that, the audio count is only a lower bound. Files, audio and video given
-    by a link or an ID go as they are; a video link counts as one video.
+    same way. Audio or video whose data URL is over ``max_media_data_url_chars`` gets a note. The videos
+    one request sends, earlier turns included, are kept to ``max_request_videos`` in number and to
+    ``max_request_video_chars`` in data URL length, the newest first; older ones get a note. Files, audio
+    and video given by a link or an ID go as they are; a video link counts as one video.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -59,7 +57,6 @@ class AttachmentLimits(BaseModel):
     max_file_bytes: int | None = None
     max_request_file_bytes: int | None = None
     max_media_data_url_chars: int | None = None
-    max_request_audio_bytes: int | None = None
     max_request_videos: int | None = None
     max_request_video_chars: int | None = None
 
@@ -151,10 +148,7 @@ _MINIMAX_IMAGE_LIMITS = ImageLimits(max_bytes=10_000_000, max_aspect_ratio=200)
 # File, audio and video limits, from these pages (read 14 Dec 2026). OpenRouter documents none.
 # - OpenAI, also used for the ChatGPT login: "each file must be under 50 MB", and "The combined limit
 #   across all files in the request is 50 MB.": https://developers.openai.com/api/docs/guides/file-inputs
-# - OpenAI audio: an inline data URL of up to 50 MiB, "including its prefix and base64 encoding"; and "Each
-#   request can include up to 64 MiB of decoded audio across all recordings, including audio from earlier turns
-#   and tool results. A compressed file can fit the upload limit and still exceed this limit after decoding.",
-#   counted here as base64-decoded bytes, a lower bound for compressed audio:
+# - OpenAI audio: an inline data URL of up to 50 MiB, "including its prefix and base64 encoding":
 #   https://developers.openai.com/api/docs/guides/audio-understanding
 # - GLM: its Responses page gives none; its Chat page gives 50M per file, used here as its image limits are:
 #   https://docs.bigmodel.cn/api-reference/模型-api/对话补全
@@ -165,10 +159,7 @@ _MINIMAX_IMAGE_LIMITS = ImageLimits(max_bytes=10_000_000, max_aspect_ratio=200)
 #   128 MB", of which its videos' data URLs get three quarters, leaving room for the rest of the request:
 #   https://platform.minimax.io/docs/api-reference/responses-create
 _OPENAI_ATTACHMENT_LIMITS = AttachmentLimits(
-    max_file_bytes=50_000_000,
-    max_request_file_bytes=50_000_000,
-    max_media_data_url_chars=50 * 1_048_576,
-    max_request_audio_bytes=64 * 1_048_576,
+    max_file_bytes=50_000_000, max_request_file_bytes=50_000_000, max_media_data_url_chars=50 * 1_048_576
 )
 _ZHIPU_ATTACHMENT_LIMITS = AttachmentLimits(max_file_bytes=50_000_000)
 _DASHSCOPE_ATTACHMENT_LIMITS = AttachmentLimits(max_media_data_url_chars=10_000_000)
