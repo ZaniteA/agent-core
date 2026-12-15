@@ -195,7 +195,7 @@ async def invoke(self, inputs, **kwargs):
 
 ## Files, audio and video in tool results
 
-A tool hands PDFs and other files, audio and video to the model the same way, with items from `make_tool_attachment`. Where the provider can't take one in a tool result, and in Chat mode, the model reads a PDF's extracted text or a short note instead (see `ResponsesModelClient` in the LLM API docs). A PDF that can't be read, such as a damaged or cut-off file, goes as a note on every provider, since providers refuse it; a scanned PDF, which has no text, still goes natively where files are taken. `ReActAgent` keeps a file's or video's data in the tool message only where its model sends it (Responses mode: PDFs on OpenAI, the ChatGPT login or OpenRouter, and video on MiniMax), so if a session later switches to a model that takes them, earlier ones go as their text or a note.
+A tool hands PDFs and other files, audio and video to the model the same way, with items from `make_tool_attachment`. Where the provider can't take one in a tool result, and in Chat mode, the model reads the file's text (a PDF, a text or code file such as CSV, JSON or YAML, or a Word or Excel file) or a short note instead (see `ResponsesModelClient` in the LLM API docs). A PDF that can't be read, such as a damaged or cut-off file, goes as a note on every provider, since providers refuse it; a scanned PDF, which has no text, still goes natively where files are taken. `ReActAgent` keeps a file's or video's data in the tool message only where its model sends it (Responses mode: the file types OpenAI takes on OpenAI and the ChatGPT login, PDFs on OpenRouter, and video on MiniMax), so if a session later switches to a model that takes them, earlier ones go as their text or a note.
 
 ### make_tool_attachment
 
@@ -212,11 +212,11 @@ Build one attachment item for a tool result: an image, a file (such as a PDF), a
 * **filename** (str, optional): The file name the provider is given. Default value: the last part of `source_path`, given the type's extension if it has none.
 * **source** (str): Who made the attachment. Default value: `"tool"`.
 * **source_path** (str): What the attachment is, such as a file path. Default value: `""`.
-* **text** (str, optional): What the model reads where the file can't go natively; for a PDF, its extracted text by default. Default value: `None`.
+* **text** (str, optional): What the model reads where the file can't go natively. By default, the text of a PDF, of a text or code file (read as UTF-8, such as CSV, JSON or YAML) or of a Word or Excel file (`.docx`, `.xlsx`), within the PDF text budget; other files get a note. Default value: `None`.
 
 **Returns**:
 
-**dict**, the item, with `type` (`"file"`, `"audio"` or `"video"`), `source`, `source_path`, `mime_type`, `filename`, `data_url` and, for a PDF or when given, `text`; a PDF that can't be read has `unreadable` set to `True` instead of `text`. An image gives `make_tool_image`'s item.
+**dict**, the item, with `type` (`"file"`, `"audio"` or `"video"`), `source`, `source_path`, `mime_type`, `filename`, `data_url` and, when it has any, `text`; a PDF that can't be read has `unreadable` set to `True` instead of `text`. An image gives `make_tool_image`'s item.
 
 **Exceptions**:
 

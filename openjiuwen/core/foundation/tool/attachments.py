@@ -20,6 +20,7 @@ from typing import Any, Iterable, Mapping, Optional, Union
 
 from openjiuwen.core.common.exception.codes import StatusCode
 from openjiuwen.core.common.exception.errors import raise_error
+from openjiuwen.core.foundation.tool.file_text import extract_file_text
 from openjiuwen.core.foundation.tool.pdf_text import extract_pdf_text
 from openjiuwen.core.foundation.tool.schema import ToolOutput
 
@@ -127,9 +128,9 @@ def make_tool_attachment(
 ) -> dict[str, Any]:
     """Build one attachment item for a tool result: an image, a file (such as a PDF), audio or video.
 
-    Where the provider takes the attachment in a tool result, it goes natively (in Responses mode,
-    PDFs on OpenAI and OpenRouter, video on MiniMax). Elsewhere a file goes as its text and audio or video as a note
-    saying the model can't take it, so nothing is dropped silently.
+    Where the provider takes the attachment in a tool result, it goes natively (in Responses mode, files on
+    OpenAI, PDFs on OpenRouter, video on MiniMax). Elsewhere a file goes as its text and audio or video as a
+    note saying the model can't take it, so nothing is dropped silently.
 
     Args:
         data: The content as raw bytes, as base64 text, or as a ``data:...;base64,`` URL. Whitespace
@@ -141,9 +142,10 @@ def make_tool_attachment(
         filename: The file name the provider is given; by default the last part of ``source_path``.
         source: Who made the attachment, shown to the model with it.
         source_path: What the attachment is (a file path, a tool name), shown after ``source``.
-        text: What the model reads where the file can't go natively. For a PDF it is extracted from
-            the file when not given; other files without it get a note. A PDF read here that can't be
-            read (damaged or cut off) is marked ``unreadable`` and goes as a note on every row.
+        text: What the model reads where the file can't go natively. When not given, it is read from a
+            PDF, a text or code file (UTF-8, such as CSV, JSON or YAML) or a Word or Excel file (.docx,
+            .xlsx), within the PDF text budget; other files without it get a note. A PDF read here that
+            can't be read (damaged or cut off) is marked ``unreadable`` and goes as a note on every row.
 
     Returns:
         The item, to put in the result's ``multimodal`` list (see :func:`tool_output_with_attachments`).
@@ -192,6 +194,8 @@ def make_tool_attachment(
             text = None  # the item is made once, so it gets the note
         if text is None:
             item["unreadable"] = True  # a provider refuses such a file, so it is never sent natively
+    elif text is None:
+        text = extract_file_text(raw, mime)
     if text:
         item["text"] = text
     return item
