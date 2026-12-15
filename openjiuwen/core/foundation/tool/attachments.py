@@ -143,7 +143,8 @@ def make_tool_attachment(
             a data URL keeps its own type, and raw bytes and base64 text are recognised by their
             first bytes (images, PDF, WAV, MP3 with an ID3 tag, OGG, FLAC, MP4 and 3GP video, WebM).
             Pass it for MKV, MOV and AVI video: MKV starts with the same bytes as WebM and would be
-            typed as WebM, and MOV and AVI aren't recognised.
+            typed as WebM, and MOV and AVI aren't recognised. Raw PCM audio (``audio/pcm``) goes as a
+            note, since a tool can't give its sample rate: send WAV instead.
         filename: The file name the provider is given; by default the last part of ``source_path``.
         source: Who made the attachment, shown to the model with it.
         source_path: What the attachment is (a file path, a tool name), shown after ``source``.
