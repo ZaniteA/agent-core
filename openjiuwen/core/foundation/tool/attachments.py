@@ -5,7 +5,9 @@
 A tool puts items under ``data["multimodal"]`` of its result. ReActAgent
 shows each image to the model next to the call that made it; the request
 builder fits it to the provider's limits. Files, audio and video go natively
-where the provider takes them in a tool result, and as text or a note elsewhere.
+where the provider takes them in a tool result, audio and video otherwise in a
+user message after the tool results where the provider takes them there, and as
+text or a note elsewhere.
 :func:`make_tool_image` and :func:`make_tool_attachment` build one item and
 :func:`tool_output_with_attachments` the whole result.
 """
@@ -129,7 +131,8 @@ def make_tool_attachment(
     """Build one attachment item for a tool result: an image, a file (such as a PDF), audio or video.
 
     Where the provider takes the attachment in a tool result, it goes natively (in Responses mode, files on
-    OpenAI, PDFs on OpenRouter, video on MiniMax). Elsewhere a file goes as its text and audio or video as a
+    OpenAI, PDFs on OpenRouter, video on MiniMax). Audio and other video go in a user message after the tool
+    results where the provider takes them there. Elsewhere a file goes as its text and audio or video as a
     note saying the model can't take it, so nothing is dropped silently.
 
     Args:

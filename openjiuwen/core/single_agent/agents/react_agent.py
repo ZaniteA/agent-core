@@ -2722,7 +2722,7 @@ class ReActAgent(BaseAgent):
         )
 
         tool_names = {call.id: call.name for call in tool_calls}
-        # A tool's files and videos keep their data only where the model sends them; elsewhere it reads
+        # A tool's attachments keep their data only where the model's provider sends them; elsewhere it reads
         # their text or a note.
         model_client_config = getattr(self._llm, "model_client_config", None) or self._config.model_client_config
         rules = tool_attachment_rules(model_client_config)
