@@ -1745,6 +1745,20 @@ def test_a_tool_video_over_its_own_size_limit_doesnt_count_in_minimaxs_limits_fo
     )
 
 
+def test_a_users_video_over_its_own_size_limit_doesnt_count_in_minimaxs_limits_for_one_request():
+    big_url = "data:video/mp4;base64," + base64.b64encode(b"\x00\x00\x00\x18ftypmp42" + bytes(40)).decode()
+    messages = [UserMessage(content="Record it."), *_video_steps(1)]
+    messages.append(UserMessage(content=[{"type": "video_url", "video_url": {"url": big_url}}]))
+    limits = AttachmentLimits(max_media_data_url_chars=len(_VIDEO_URL), max_request_video_chars=len(_VIDEO_URL))
+
+    sent = _input("minimax", messages, "MiniMax-M4", limits)
+
+    # The user's newer video gets its own note, and the tool's older one still goes: the newer used none of the share.
+    assert sent[1]["output"][-1] == _NATIVE_VIDEO
+    note = "[Video attachment (video/mp4) not attached: it's over this model's size limit for video.]"
+    assert sent[2]["content"] == [{"type": "input_text", "text": note}]
+
+
 def test_a_users_videos_count_in_minimaxs_limits_for_one_request():
     link = {"type": "input_video", "video_url": "https://example.test/cat.mp4"}
     messages = [UserMessage(content=[link]), *_video_steps(1), UserMessage(content=[_USER_VIDEO])]
