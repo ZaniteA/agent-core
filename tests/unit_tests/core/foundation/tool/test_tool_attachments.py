@@ -244,6 +244,13 @@ def test_text_given_by_the_tool_is_kept_over_the_files_own():
     assert item["text"] == "One row: main, 7589."
 
 
+def test_text_given_by_the_tool_is_ignored_when_there_are_no_bytes():
+    item = make_tool_attachment(b"", mime_type="text/csv", filename="codes", text="One row: main, 7589.")
+
+    assert "text" not in item
+    assert attachment_fallback(item) == "[File codes (text/csv) not attached: it's empty.]"
+
+
 @pytest.mark.parametrize(
     ("data", "mime_type", "error"),
     [

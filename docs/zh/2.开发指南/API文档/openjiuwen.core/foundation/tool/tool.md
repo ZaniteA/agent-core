@@ -213,7 +213,7 @@ def make_tool_attachment(data: bytes | str, *, mime_type: str | None = None, fil
 * **filename**(str，可选)：提供给服务商的文件名。默认值：`source_path` 的最后一段，无扩展名时补上类型的扩展名。
 * **source**(str)：附件来源。默认值：`"tool"`。
 * **source_path**(str)：附件内容的说明，例如文件路径。默认值：`""`。
-* **text**(str，可选)：文件无法以原生形式发送时模型读到的内容。默认为 PDF、文本与代码文件（按 UTF-8 或带字节顺序标记的 UTF-16 读取，例如 CSV、JSON 或 YAML）或 Word、Excel 文件（`.docx`、`.xlsx`）的文本，不超过 PDF 的文本预算；其他文件得到一条说明。默认值：`None`。
+* **text**(str，可选)：文件无法以原生形式发送时模型读到的内容。默认为 PDF、文本与代码文件（按 UTF-8 或带字节顺序标记的 UTF-16 读取，例如 CSV、JSON 或 YAML）或 Word、Excel 文件（`.docx`、`.xlsx`）的文本，不超过 PDF 的文本预算；其他文件得到一条说明。没有任何字节时忽略此参数：说明指出它是空的。默认值：`None`。
 
 **返回**：
 
