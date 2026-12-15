@@ -21,8 +21,8 @@ Nothing is dropped silently.
   as a note. Opening it takes time, so the client builds such a request off the event loop
   (:func:`reads_user_files`).
 - A file, audio or video over the row's size limits (``attachment_limits``) goes as text or a note too,
-  and so do a request's oldest files when all it sends are over the row's limit for one request
-  (:func:`within_request_file_limit`).
+  and so do a request's oldest files or videos when all it sends are over the row's limits for one
+  request (:func:`within_request_limits`).
 - Logs and an agent's observations leave the stored files out (:func:`without_tool_attachments`,
   :func:`observation_dump`); the history keeps them.
 """
@@ -48,7 +48,7 @@ from openjiuwen.core.foundation.tool.attachments import (
 from openjiuwen.core.foundation.tool.pdf_text import extract_pdf_text
 
 if TYPE_CHECKING:
-    from openjiuwen.core.foundation.llm.utils.endpoint_profiles import ResponsesEndpointRules
+    from openjiuwen.core.foundation.llm.utils.endpoint_profiles import AttachmentLimits, ResponsesEndpointRules
     from openjiuwen.core.foundation.llm.utils.responses_plan import ResponsesRequestPlan
 
 # What a tool message keeps of each attachment item; its text or note is in the message already.
@@ -75,56 +75,70 @@ _AUDIO_TYPE_FORMATS = {
 _PDF_TEXTS: BoundedCache[str] = BoundedCache(max_entries=32, max_size=4 * 1_048_576, size=len)
 # Never a PDF's text, which is "" or starts with a page heading.
 _UNREADABLE = "\0"
+_NEWER_VIDEOS = "newer videos use up this model's limit for one request"
 _Built = TypeVar("_Built")
 
 
 @dataclasses.dataclass
-class RequestFileBudget:
-    """The files one request sends natively, counted against the row's limit for all of them.
+class RequestBudget:
+    """The files, or the videos, one request sends natively, counted against the row's limits for all of them.
 
-    ``over`` is how many of the oldest go as their text or a note instead (see
-    :func:`within_request_file_limit`); ``sizes`` holds each file's size as it is counted, oldest first.
+    ``limit`` caps their total size and ``max_count`` their number; None is no cap. ``over`` is how many of
+    the oldest go as their text or a note instead (see :func:`within_request_limits`); ``sizes`` holds each
+    one's size as it is counted, oldest first.
     """
 
-    limit: int
+    limit: Optional[int] = None
+    max_count: Optional[int] = None
     over: int = 0
     sizes: list[int] = dataclasses.field(default_factory=list)
 
-    def keeps(self, file_data: str) -> bool:
-        """Count the next file the request would send natively; False when it is one of the oldest left out."""
-        self.sizes.append(_file_bytes(file_data))
+    def keeps(self, size: int) -> bool:
+        """Count the next one the request would send natively; False when it is one of the oldest left out."""
+        self.sizes.append(size)
         return len(self.sizes) > self.over
 
-    def files_over(self) -> int:
-        """How many of the oldest files counted don't fit in the limit, the newest kept first."""
+    def items_over(self) -> int:
+        """How many of the oldest counted don't fit in the limits, the newest kept first."""
         total = 0
         for index in range(len(self.sizes) - 1, -1, -1):
             total += self.sizes[index]
-            if total > self.limit:
+            too_many = self.max_count is not None and len(self.sizes) - index > self.max_count
+            if too_many or (self.limit is not None and total > self.limit):
                 return index + 1
         return 0
 
 
-def within_request_file_limit(
+def within_request_limits(
     build: Callable[[Optional[ResponsesRequestPlan]], _Built], plan: Optional[ResponsesRequestPlan]
 ) -> _Built:
-    """``build(plan)``, the request's input, with the files it sends natively kept to the row's limit for all.
+    """``build(plan)``, the request's input, with what it sends natively kept to the row's limits for one request.
 
-    Where the row has one (``max_request_file_bytes``), the files are counted as the input is built.
-    When they are over it, the input is built again: the newest are kept while they fit, and the older
-    ones go as their text or a note, saying they are over the size limit. Files given by a link or an
-    ID have no bytes to count.
+    Where the row has them, the files (``max_request_file_bytes``) and the videos (``max_request_videos``,
+    ``max_request_video_chars``) are counted as the input is built, earlier turns included. When either is
+    over, the input is built again: the newest are kept while they fit, and the older ones go as their
+    text or a note saying why. Files given by a link or an ID have no bytes to count; a video link counts
+    as one video.
     """
     limits = plan.rules.attachment_limits if plan is not None else None
-    limit = limits.max_request_file_bytes if limits is not None else None
-    if limit is None:
+    caps = _request_caps(limits) if limits is not None else {}
+    if not caps:
         return build(plan)
-    counted = RequestFileBudget(limit)
-    built = build(dataclasses.replace(plan, file_budget=counted))
-    over = counted.files_over()
-    if not over:
+    counted = {name: RequestBudget(*cap) for name, cap in caps.items()}
+    built = build(dataclasses.replace(plan, **counted))
+    over = {name: budget.items_over() for name, budget in counted.items()}
+    if not any(over.values()):
         return built
-    return build(dataclasses.replace(plan, file_budget=RequestFileBudget(limit, over=over)))
+    return build(dataclasses.replace(plan, **{name: RequestBudget(*caps[name], over=over[name]) for name in caps}))
+
+
+def _request_caps(limits: AttachmentLimits) -> dict[str, tuple[Optional[int], Optional[int]]]:
+    """The plan's budget fields the row limits, each with its size cap and count cap."""
+    caps = {
+        "file_budget": (limits.max_request_file_bytes, None),
+        "video_budget": (limits.max_request_video_chars, limits.max_request_videos),
+    }
+    return {name: cap for name, cap in caps.items() if cap != (None, None)}
 
 
 def add_tool_attachments(
@@ -231,7 +245,7 @@ def tool_output_with_files(
             continue
         if file.get("type") == "video":
             if rules.tool_result_video:
-                text = _with_native_video(file, text, rules, native)
+                text = _with_native_video(file, text, plan, native)
         elif file.get("type") == "file" and rules.tool_result_files:
             text = _with_native_file(file, text, plan, native)
     if not native:
@@ -385,12 +399,14 @@ def _with_native_file(
 
 
 def _with_native_video(
-    video: dict[str, Any], text: str, rules: ResponsesEndpointRules, native: list[dict[str, Any]]
+    video: dict[str, Any], text: str, plan: ResponsesRequestPlan, native: list[dict[str, Any]]
 ) -> str:
     """``text`` with stored ``video``'s note swapped for its label and ``input_video`` part, added to ``native``.
 
-    A video of a type the row doesn't take in tool results, or over its size limit, keeps a note saying so.
+    A video of a type the row doesn't take in tool results, over its size limit, or left out by its limits
+    for one request, keeps a note saying so.
     """
+    rules = plan.rules
     fallback = video["fallback"]
     data_url = str(video.get("data_url") or "")
     if video.get("mime_type") not in rules.tool_result_video or not data_url.startswith("data:video/"):
@@ -398,6 +414,8 @@ def _with_native_video(
         return text.replace(fallback, note, 1)
     if _media_too_large(rules, data_url):
         return text.replace(fallback, attachment_fallback(video, too_large=True), 1)
+    if not _fits(plan.video_budget, len(data_url)):
+        return text.replace(fallback, attachment_fallback(video, reason=_NEWER_VIDEOS), 1)
     native.append({"type": "input_text", "text": _loaded_label("Video", video)})
     native.append({"type": "input_video", "video_url": data_url})
     return _without_fallback(text, fallback)
@@ -533,6 +551,8 @@ def _user_video_part(part: dict[str, Any], plan: ResponsesRequestPlan, *, name: 
         return _note(f"[Video attachment ({mime_type}) not attached: only video links can be sent here, not base64.]")
     if mime_type and _media_too_large(plan.rules, url):
         return _note(attachment_fallback({"type": "video", "mime_type": mime_type, "filename": name}, too_large=True))
+    if not _fits(plan.video_budget, len(url) if url.startswith("data:") else 0):
+        return _note(attachment_fallback({"type": "video", "mime_type": mime_type or None}, reason=_NEWER_VIDEOS))
     return {"type": "input_video", "video_url": url}
 
 
@@ -554,8 +574,13 @@ def _file_too_large(file_data: str, rules: ResponsesEndpointRules) -> bool:
 
 
 def _fits_request(file_data: str, plan: ResponsesRequestPlan) -> bool:
-    """Whether a file the request would send natively stays native, counting it (see ``RequestFileBudget``)."""
-    return plan.file_budget is None or plan.file_budget.keeps(file_data)
+    """Whether a file the request would send natively stays native, counting it (see ``RequestBudget``)."""
+    return _fits(plan.file_budget, _file_bytes(file_data))
+
+
+def _fits(budget: Optional[RequestBudget], size: int) -> bool:
+    """Whether the next one of ``size`` the request would send natively stays native, counting it in ``budget``."""
+    return budget is None or budget.keeps(size)
 
 
 def _file_bytes(file_data: str) -> int:

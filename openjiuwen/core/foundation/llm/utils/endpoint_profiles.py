@@ -46,8 +46,10 @@ class AttachmentLimits(BaseModel):
     Sizes are counted from the base64 data's length. A file over ``max_file_bytes`` (decoded) goes
     as its text, or a note when it has none. When the files one request sends natively are over
     ``max_request_file_bytes`` together, the newest are kept while they fit and the older ones go the
-    same way. Audio or video whose data URL is over ``max_media_data_url_chars`` gets a note. Files,
-    audio and video given by a link or an ID go as they are.
+    same way. Audio or video whose data URL is over ``max_media_data_url_chars`` gets a note. The videos
+    one request sends, earlier turns included, are kept to ``max_request_videos`` in number and to
+    ``max_request_video_chars`` in data URL length, the newest first; older ones get a note. Files, audio
+    and video given by a link or an ID go as they are; a video link counts as one video.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -55,6 +57,8 @@ class AttachmentLimits(BaseModel):
     max_file_bytes: int | None = None
     max_request_file_bytes: int | None = None
     max_media_data_url_chars: int | None = None
+    max_request_videos: int | None = None
+    max_request_video_chars: int | None = None
 
 
 class ResponsesEndpointRules(BaseModel):
@@ -150,14 +154,18 @@ _MINIMAX_IMAGE_LIMITS = ImageLimits(max_bytes=10_000_000, max_aspect_ratio=200)
 #   https://docs.bigmodel.cn/api-reference/模型-api/对话补全
 # - Qwen's omni models: base64 audio "must be smaller than 10 MB":
 #   https://www.alibabacloud.com/help/en/model-studio/qwen-omni
-# - MiniMax: "video file ≤ 50 MB" by link or base64, so a data URL up to the base64 length of 50 MB:
+# - MiniMax: "video file ≤ 50 MB" by link or base64, so a data URL up to the base64 length of 50 MB; "Up to
+#   200 images and 20 videos across all `input` in one request, including previous turns"; and "request body ≤
+#   128 MB", of which its videos' data URLs get three quarters, leaving room for the rest of the request:
 #   https://platform.minimax.io/docs/api-reference/responses-create
 _OPENAI_ATTACHMENT_LIMITS = AttachmentLimits(
     max_file_bytes=50_000_000, max_request_file_bytes=50_000_000, max_media_data_url_chars=50 * 1_048_576
 )
 _ZHIPU_ATTACHMENT_LIMITS = AttachmentLimits(max_file_bytes=50_000_000)
 _DASHSCOPE_ATTACHMENT_LIMITS = AttachmentLimits(max_media_data_url_chars=10_000_000)
-_MINIMAX_ATTACHMENT_LIMITS = AttachmentLimits(max_media_data_url_chars=50_000_000 * 4 // 3)
+_MINIMAX_ATTACHMENT_LIMITS = AttachmentLimits(
+    max_media_data_url_chars=50_000_000 * 4 // 3, max_request_videos=20, max_request_video_chars=96_000_000
+)
 # DashScope's Responses page takes audio and video in user messages "only for qwen3.8-omni-flash": audio by
 # URL or base64, video by "The URL of the video" (read 14 Dec 2026):
 # https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-responses

@@ -1442,6 +1442,66 @@ def test_a_user_pdf_that_cant_be_read_doesnt_count_in_the_request_limit():
     ]
 
 
+def _video_steps(count: int) -> list:
+    """``count`` model steps on MiniMax, each a tool call that returned an MP4, stored as ReActAgent stores it."""
+    steps = []
+    for index in range(1, count + 1):
+        clip = make_tool_attachment(_VIDEO_URL, source="camera", source_path=f"clip{index}.mp4")
+        message = ToolMessage(content="Recorded.", tool_call_id=f"call_{index}")
+        add_tool_attachments(
+            message, tool_output_with_attachments("Recorded.", [clip]), keep=_plan("minimax", "MiniMax-M4").rules
+        )
+        call = ToolCall(id=f"call_{index}", type="function", name="record", arguments="{}")
+        steps += [AssistantMessage(content="", tool_calls=[call]), message]
+    return steps
+
+
+_NEWER_VIDEOS = "newer videos use up this model's limit for one request"
+_NATIVE_VIDEO = {"type": "input_video", "video_url": _VIDEO_URL}
+
+
+def test_minimax_carries_its_documented_video_limits_for_one_request():
+    limits = _plan("minimax").rules.attachment_limits
+
+    assert (limits.max_request_videos, limits.max_request_video_chars) == (20, 96_000_000)
+    assert _plan("openai").rules.attachment_limits.max_request_videos is None
+
+
+def test_minimax_gets_its_newest_20_videos_and_an_older_tool_video_gets_a_note():
+    # MiniMax: "Up to 200 images and 20 videos across all `input` in one request, including previous turns".
+    messages = [UserMessage(content="Record it 21 times."), *_video_steps(21)]
+
+    outputs = [item["output"] for item in _input("minimax", messages, "MiniMax-M4")[1:]]
+
+    assert outputs[0] == f"Recorded.\n\n[Video clip1.mp4 (video/mp4) not attached: {_NEWER_VIDEOS}.]"
+    assert [output[-1] for output in outputs[1:]] == [_NATIVE_VIDEO] * 20
+
+
+@pytest.mark.parametrize(("share", "notes"), [(2 * len(_VIDEO_URL), 0), (2 * len(_VIDEO_URL) - 1, 1)])
+def test_minimaxs_videos_keep_to_their_share_of_the_request_body(share, notes):
+    # MiniMax's request body is at most 128 MB, and its videos' data URLs get three quarters of it.
+    messages = [UserMessage(content="Record it twice."), *_video_steps(2)]
+    limits = AttachmentLimits(max_request_video_chars=share)
+
+    outputs = [item["output"] for item in _input("minimax", messages, "MiniMax-M4", limits)[1:]]
+
+    assert outputs[:notes] == [f"Recorded.\n\n[Video clip1.mp4 (video/mp4) not attached: {_NEWER_VIDEOS}.]"] * notes
+    assert [output[-1] for output in outputs[notes:]] == [_NATIVE_VIDEO] * (2 - notes)
+
+
+def test_a_users_videos_count_in_minimaxs_limits_for_one_request():
+    link = {"type": "input_video", "video_url": "https://example.test/cat.mp4"}
+    messages = [UserMessage(content=[link]), *_video_steps(1), UserMessage(content=[_USER_VIDEO])]
+
+    sent = _input("minimax", messages, "MiniMax-M4", AttachmentLimits(max_request_videos=2))
+
+    assert sent[0]["content"] == [
+        {"type": "input_text", "text": f"[Video attachment (unknown type) not attached: {_NEWER_VIDEOS}.]"},
+    ]
+    assert sent[1]["output"][-1] == _NATIVE_VIDEO
+    assert sent[2]["content"] == [_NATIVE_VIDEO]
+
+
 _AUDIO_URL = f"data:audio/wav;base64,{_WAV}"
 _USER_AUDIO_URL = {"type": "input_audio", "input_audio": {"audio_url": _AUDIO_URL, "format": "wav"}}
 
