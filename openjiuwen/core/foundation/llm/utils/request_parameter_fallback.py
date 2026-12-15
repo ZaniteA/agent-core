@@ -114,6 +114,11 @@ _TOOL_OUTPUT_MEDIA_TYPES = frozenset({"input_image", "input_file", "input_video"
 # (or "input video").
 _TOOL_MEDIA_REFUSAL = re.compile(r"no endpoints found that support input (audio|video)")
 _MAX_TOOL_MEDIA_CACHE_ENTRIES = 128
+# OpenAI: "Each request can include up to 64 MiB of decoded audio across all recordings, including audio from
+# earlier turns and tool results." Past it the error code is audio_too_large; its guide gives no HTTP status.
+_AUDIO_TOO_LARGE = re.compile(r"\baudio_too_large\b")
+# The tool clips a client remembers as audio_too_large, for all its models together.
+_MAX_TOO_LARGE_TOOL_AUDIO_ENTRIES = 1024
 
 
 class ToolMediaClip(NamedTuple):
@@ -128,6 +133,22 @@ class ToolMediaClip(NamedTuple):
     pointer: str
     note: str
     parts: tuple[dict[str, Any], ...]
+
+    @property
+    def key(self) -> str:
+        """The clip's key in later requests: its call and what the call's output says of it."""
+        return f"{self.call_id}\n{self.pointer}"
+
+
+class _ModelKeys:
+    """The keys a ``(model, key)`` memory holds for one model, for ``in`` tests."""
+
+    def __init__(self, memory: Container[tuple[str, str]], model_key: str) -> None:
+        self._memory = memory
+        self._model_key = model_key
+
+    def __contains__(self, key: object) -> bool:
+        return (self._model_key, key) in self._memory
 
 
 class ToolMediaFollowup(dict):
@@ -183,7 +204,9 @@ class RequestParameterFallback:
     the images in a user message after the outputs; the model is remembered. With
     ``retry_tool_media_as_notes``, a request that the endpoint refuses for a tool's audio or video sent after
     the tool results (see :class:`ToolMediaFollowup`) is sent once more with those clips back to their
-    notes; the model and the kind refused are remembered.
+    notes; the model and the kind refused are remembered. A request refused as ``audio_too_large`` (OpenAI's
+    64 MiB of decoded audio per request) is sent once more with every tool audio sent that way as its note,
+    and those clips are remembered for the model, so later requests send them as notes and newer audio goes.
     """
 
     def __init__(
@@ -221,6 +244,8 @@ class RequestParameterFallback:
         self._models_refusing_tool_output_lists: OrderedDict[str, None] = OrderedDict()
         # (model, "audio" or "video") of a tool's clips refused after the tool results.
         self._models_refusing_tool_media: OrderedDict[tuple[str, str], None] = OrderedDict()
+        # (model, clip key) of the tool audio sent as notes since an audio_too_large refusal.
+        self._too_large_tool_audio: OrderedDict[tuple[str, str], None] = OrderedDict()
         # (model, sealed copy key) of the sealed copies sent as text since a refusal. Unlike the other
         # memories it is read whole, so it has a lock: threads may share a client.
         self._refused_sealed_copies: OrderedDict[tuple[str, str], None] = OrderedDict()
@@ -258,9 +283,9 @@ class RequestParameterFallback:
             params = self._with_tool_images_separate(params)
         if self._retry_tool_media_as_notes and model_key:
             kinds = {kind for kind in ("audio", "video") if (model_key, kind) in self._models_refusing_tool_media}
-            notes = self._with_tool_media_notes(params, kinds) if kinds else None
+            notes = self._with_tool_media_notes(params, kinds, _ModelKeys(self._too_large_tool_audio, model_key))
             if notes is not None:
-                params = notes
+                params, _ = notes
         for name in self._retry_fields:
             if (model_key, name) in self._rejected_fields and self._has_field(params, name):
                 params = self._without_field(params, name)
@@ -328,6 +353,7 @@ class RequestParameterFallback:
         rejected_disabled_thinking = False
         rejected_tool_output_lists = False
         rejected_tool_media: list[str] = []
+        too_large_tool_audio: list[ToolMediaClip] = []
         # Keys of the refused sealed copies, sent as text by the retry; remembered once that request works.
         refused_sealed_copies: list[str] = []
         # Each recovery removes the fields it matches, so it can run only once.
@@ -341,10 +367,18 @@ class RequestParameterFallback:
                     and (kind := self._refused_tool_media_kind(exc)) is not None
                     and (notes := self._with_tool_media_notes(request_params, {kind})) is not None
                 ):
-                    request_params = notes
+                    request_params, _ = notes
                     rejected_tool_media.append(kind)
                     rejected_option = f"a tool's {kind} after the tool results"
                     retrying = "with its note"
+                elif (
+                    self._retry_tool_media_as_notes
+                    and _AUDIO_TOO_LARGE.search(self._exception_text(exc).lower())
+                    and (notes := self._with_tool_media_notes(request_params, {"audio"})) is not None
+                ):
+                    request_params, too_large_tool_audio = notes
+                    rejected_option = "the request's audio as too large"
+                    retrying = "with the tools' audio as notes"
                 elif (
                     self._retry_tool_images_separately
                     and self._has_tool_output_lists(request_params)
@@ -444,6 +478,10 @@ class RequestParameterFallback:
                     for kind in rejected_tool_media:
                         self._remember(
                             self._models_refusing_tool_media, (model_key, kind), _MAX_TOOL_MEDIA_CACHE_ENTRIES
+                        )
+                    for clip in too_large_tool_audio:
+                        self._remember(
+                            self._too_large_tool_audio, (model_key, clip.key), _MAX_TOO_LARGE_TOOL_AUDIO_ENTRIES
                         )
                 return result
 
@@ -592,8 +630,11 @@ class RequestParameterFallback:
         return cleaned
 
     @staticmethod
-    def _with_tool_media_notes(params: Mapping[str, Any], kinds: Container[str]) -> Optional[dict[str, Any]]:
-        """``params`` with each tool clip of ``kinds`` back to its note in its call's output; None when there is none.
+    def _with_tool_media_notes(
+        params: Mapping[str, Any], kinds: Container[str], keys: Container[str] = ()
+    ) -> Optional[tuple[dict[str, Any], list[ToolMediaClip]]]:
+        """``params`` with each tool clip of ``kinds``, or keyed in ``keys``, back to its note in its call's output,
+        and those clips; None when there is none.
 
         The clip leaves its user message (see :class:`ToolMediaFollowup`), and a message left empty goes too.
         """
@@ -602,7 +643,7 @@ class RequestParameterFallback:
             return None
 
         def refused(clip: ToolMediaClip) -> bool:
-            return clip.kind in kinds
+            return clip.kind in kinds or clip.key in keys
 
         notes: dict[str, list[ToolMediaClip]] = {}
         converted: list[Any] = []
@@ -644,7 +685,7 @@ class RequestParameterFallback:
             converted[index] = {**item, "output": with_notes(output, clips)}
         cleaned = dict(params)
         cleaned["input"] = converted
-        return cleaned
+        return cleaned, [clip for clips in notes.values() for clip in clips]
 
     @classmethod
     def _refused_tool_media_kind(cls, exc: BaseException) -> Optional[str]:
