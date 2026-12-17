@@ -630,7 +630,8 @@ async def test_direct_mode_offers_found_tools_in_the_order_found():
 @pytest.mark.parametrize(("exposure", "language", "says"), [
     pytest.param("direct", "cn", "请按其自身名称直接调用", id="direct_cn"),
     pytest.param("direct", "en", "call a result directly by its own name", id="direct_en"),
-    pytest.param("relay", "en", "do not call a result tool by its own name", id="relay_guard"),
+    # Relay keeps the card's own description, so the guard is a phrase of that text.
+    pytest.param("relay", "en", "Execute a current tool_search result with exact name", id="relay_guard"),
 ])
 async def test_tool_call_description_follows_the_exposure(exposure, language, says):
     """Direct mode's tool_call says to call found tools by name; relay keeps the card's text (the guard)."""
@@ -760,9 +761,10 @@ async def test_direct_mode_marks_tool_search_and_lists_the_found_tools_to_load(e
     assert tool_msg.metadata.get("loaded_tools") == (listed if loads else None)
 
 
+# The relay text is a phrase of the rules as they stand; direct mode has rules of its own.
 @pytest.mark.parametrize(("language", "direct_text", "relay_text"), [
-    ("cn", "可以按它自己的名称直接调用", "不要直接调用搜索结果工具名称"),
-    ("en", "so you can call them by their own name", "Do not call the result tool by its own name."),
+    ("cn", "可以按它自己的名称直接调用", "再用 tool_call 执行延迟工具"),
+    ("en", "so you can call them by their own name", "tool_call to execute a deferred tool"),
 ])
 def test_direct_mode_rules_tell_the_model_to_call_found_tools_by_name(language, direct_text, relay_text):
     direct = build_progressive_tool_rules_prompt(language, {"cron_create_job": "Create"}, exposure="direct")
