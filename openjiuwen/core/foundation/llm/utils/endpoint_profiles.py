@@ -73,6 +73,11 @@ class ResponsesEndpointRules(BaseModel):
         tool_result_images: A tool's images go inside its ``function_call_output``, rather than in a
             user message after it.
         image_limits: The limits tool images are fitted to; None sends them as they are.
+        announces_tools: A function tool added mid-task is announced with an ``additional_tools`` input
+            item where it first appeared, so the top-level tool list and the cached start of the request
+            stay the same. Only where the provider takes the item (documented by OpenAI and Kimi, used by
+            OpenAI's Codex client on the ChatGPT login): DeepSeek drops unknown items silently, and vLLM
+            moves the tools into the top-level list.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -85,6 +90,7 @@ class ResponsesEndpointRules(BaseModel):
     model_variants: bool = False
     tool_result_images: bool = False
     image_limits: ImageLimits | None = None
+    announces_tools: bool = False
 
 
 # Image limits per endpoint, from the providers' docs; a row that covers several hosts takes the strictest.
@@ -100,13 +106,15 @@ _MINIMAX_IMAGE_LIMITS = ImageLimits(max_bytes=10_000_000, max_aspect_ratio=200)
 
 
 DEFAULT_RESPONSES_RULES = ResponsesEndpointRules()
-# The ChatGPT-login backend has no endpoint profile of its own.
+# The ChatGPT-login backend has no endpoint profile of its own. OpenAI's own Codex client
+# announces tools to it with ``additional_tools`` items.
 CHATGPT_RESPONSES_RULES = ResponsesEndpointRules(
     name="chatgpt",
     reasoning_replay="sealed",
     request_reasoning_items=True,
     tool_result_images=True,
     image_limits=_OPENAI_IMAGE_LIMITS,
+    announces_tools=True,
 )
 
 
@@ -152,6 +160,7 @@ ENDPOINT_PROFILES: dict[str, EndpointProfile] = {
             all_turns_models=("gpt-5.6", "gpt-6.1-sol"),
             tool_result_images=True,
             image_limits=_OPENAI_IMAGE_LIMITS,
+            announces_tools=True,
         ),
     ),
     "openai_compatible": EndpointProfile(name="openai_compatible"),
@@ -186,7 +195,11 @@ ENDPOINT_PROFILES: dict[str, EndpointProfile] = {
     "moonshot": EndpointProfile(
         name="moonshot",
         responses_rules=ResponsesEndpointRules(
-            name="moonshot", reasoning_replay="text", tool_result_images=True, image_limits=_MOONSHOT_IMAGE_LIMITS
+            name="moonshot",
+            reasoning_replay="text",
+            tool_result_images=True,
+            image_limits=_MOONSHOT_IMAGE_LIMITS,
+            announces_tools=True,
         ),
     ),
     "minimax": EndpointProfile(

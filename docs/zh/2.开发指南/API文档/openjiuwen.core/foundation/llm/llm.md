@@ -300,6 +300,8 @@ class openjiuwen.core.foundation.llm.model_clients.responses_model_client.Respon
 
 `init_model(api_mode=...)` 与 `ReActAgentConfig.configure_model_client(api_mode=...)` 用于选择模式；未设置时为 Chat Completions。Responses 模式下，GLM 的 Chat Completions 地址（`open.bigmodel.cn` 或 `api.z.ai` 上的 `.../paas/v4`）在构造客户端时即被拒绝，错误信息会给出 GLM 的 Responses 地址。`/responses` 返回 404 或 405 时，错误信息会提示检查 `api_base`。
 
+在 OpenAI 自己的 API 主机、ChatGPT 登录与 Kimi 上，任务中途新增的函数工具以 `additional_tools` 输入项声明，而不加入顶层 `tools` 列表，因此提示已缓存的开头保持不变。每次回复的 `responses_items` 会记录工具的发送方式（`tool_layout`）；工具或历史与记录不再相符时，完整列表重新放在顶层发送，与其他 provider 相同。被拒绝的输入项与上文被拒绝的参数一样重试，只是把这些工具放入顶层列表。设置 `extensions.responses.announce_tools: "off"` 可关闭此行为。
+
 **参数**：
 
 * **model_config**(ModelRequestConfig)：模型请求参数。
