@@ -278,6 +278,19 @@ A stream that breaks before its closing event (cut off, dropped or garbled) fail
 
 Each reply keeps the model's output items in `metadata["responses_items"]` (on the message from `invoke`, and on the closing chunk of `stream`). Chat Completions requests and model logs leave the value out.
 
+Later requests send each earlier reply's reasoning back, just before the tool call or text it led to. A sealed copy (`encrypted_content`) goes only to the model that wrote it; elsewhere the readable text goes, in a form the endpoint accepts, and servers not known to take reasoning get nothing. A reasoning request to OpenAI, the ChatGPT login or OpenRouter also asks for a readable summary and the sealed copy, keeping any `reasoning.summary` the caller sets. If the provider refuses a summary the client added, or a sealed copy (one saved under another account, say), the request is sent once more without it (the copy as readable text), and the client remembers that for the model. Token counters count the reasoning sent back. `extensions.responses.reasoning_replay: "off"` stops sending reasoning back and asking for it.
+
+Settings written for Chat Completions are translated:
+
+* **Thinking switches** (`thinking`, `enable_thinking`, `reasoning_effort`, ...) become `reasoning`. The call beats the model config; within each, a `reasoning` dict beats a switch, which beats a `ReasoningConfig`.
+* **`max_completion_tokens`** is the output limit when `max_tokens` is not set.
+* **Other Chat fields** (`seed`, `logit_bias`, `presence_penalty`, `logprobs`, ...) are sent as given. If the provider refuses one, the request is sent again without it, and it is left out for that model from then on.
+* **Never sent:** `n` and the thinking budgets (`thinking_budget`, `thinking.budget_tokens`, ...).
+
+Tools of a type other than `function` (`web_search`, `mcp`, ...) are sent unchanged; whether they work depends on the provider.
+
+Tool images (see "Images in tool results" in the tool API docs) go inside their call's `function_call_output` where the endpoint takes them there (OpenAI, the ChatGPT login, OpenRouter, DeepSeek, Kimi, Qwen and MiniMax), and in a user message after the tool results elsewhere. Each image is first fitted to the provider's limits (for OpenAI and the ChatGPT login, also to a 1750-pixel side): shrunk, converted to PNG, or replaced by a short note when it can't be sent. If the provider refuses images inside tool results, the request is sent once more with them in a user message, and the client remembers that for the model. `extensions.responses.tool_image_placement` (`"auto"`, the default, `"inside"` or `"separate"`) sets the layout per model.
+
 **Parameters**:
 
 * **model_config** (ModelRequestConfig): Model request parameters.

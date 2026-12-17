@@ -5,8 +5,9 @@
 import inspect
 import json
 import re
+import threading
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Container, Iterable, Mapping
 from copy import deepcopy
 from typing import Any, Optional
 
@@ -37,6 +38,17 @@ _DISABLED_THINKING_VALUE_MARKERS = (
     "off",
     "关闭",
 )
+# What the Responses clients count as a refused "thinking off", which they send as reasoning.effort "none".
+_QUOTED_NONE = re.compile(r"['\"`]none['\"`]")
+_CANNOT_DISABLE_MARKERS = (
+    "cannot be disabled",
+    "can't be disabled",
+    "cannot disable",
+    "can't disable",
+    "不能关闭",
+    "不允许关闭",
+)
+_MAX_DISABLED_THINKING_CACHE_ENTRIES = 128
 _UNSUPPORTED_PARAMETER_CODES = {"unknown_parameter", "unrecognized_parameter", "unsupported_parameter"}
 _UNSUPPORTED_PARAMETER_MARKERS = (
     "unknown parameter",
@@ -57,6 +69,23 @@ _MAX_STOP_CACHE_ENTRIES = 128
 _TOP_P_FIELD = re.compile(r"(?<![a-z0-9_])top_p(?![a-z0-9_])")
 _MAX_TOP_P_CACHE_ENTRIES = 128
 _MAX_TEMPERATURE_CACHE_ENTRIES = 128
+_MAX_FIELD_CACHE_ENTRIES = 128
+# OpenAI refuses a readable summary until the organisation is verified ("...verified to generate
+# reasoning summaries"), with param "reasoning.summary". A router may pass the error on wrapped, without a param.
+_REASONING_SUMMARY_PARAM = "reasoning.summary"
+_REASONING_SUMMARY_TEXT = re.compile(r"\breasoning(?: summar(?:y|ies)\b|\.summary\b)")
+_MAX_REASONING_SUMMARY_CACHE_ENTRIES = 128
+# A refused sealed reasoning copy: OpenAI's code, or text naming encrypted content or a thinking signature.
+_SEALED_COPY_REFUSAL_CODE = "invalid_encrypted_content"
+_SEALED_COPY_REFUSAL_TEXT = re.compile(
+    r"\bencrypted[ _]content\b|\b(?:thinking|reasoning)\b.*\bsignature\b|\bsignature\b.*\b(?:thinking|reasoning)\b"
+)
+# The refused sealed copies a client remembers, for all its models together. One request can carry many, so
+# more than the rest.
+_MAX_REFUSED_SEALED_COPY_ENTRIES = 1024
+# Builds a request with readable text in place of its sealed copies (all, or those keyed in the set), and
+# returns it with the keys of the copies it replaced, or None when it replaced none.
+ReadableReasoning = Callable[[Mapping[str, Any], Optional[Container[str]]], Optional[tuple[dict[str, Any], list[str]]]]
 _TEMPERATURE_FIELD = re.compile(r"\btemperature\b")
 _UNSUPPORTED_TEMPERATURE = re.compile(
     r"\b(?:unsupported|unknown|unrecognized) (?:parameter|field)[:\s]+['\"`]?temperature\b"
@@ -70,6 +99,27 @@ _DEFAULT_TEMPERATURE_ONLY = re.compile(
     r"|\b(?:only (?:be (?:set to )?)?|temperature['\"`]? must be (?:set to )?)['\"`]?1(?:\.0+)?['\"`]?"
     r"(?=\s*(?:is (?:allowed|accepted|supported)\b|(?:for|when|with)\b|[.!)]?$))"
 )
+_MAX_TOOL_IMAGE_LAYOUT_CACHE_ENTRIES = 128
+# A refusal of the list-shaped tool output names the output and its shape ("expected a string") ...
+_TOOL_OUTPUT_FIELD = re.compile(r"function_call_output|(?<![\w])output(?![\w])")
+_TOOL_OUTPUT_SHAPE = re.compile(r"\b(?:string|str|array|list)\b")
+# ... and is not about the image itself or a value's length, which the other layout can't fix. OpenAI's
+# "string too long ... maximum length" names an output and a string too.
+_NOT_THE_LAYOUT = re.compile(
+    r"image[ _](?:format|input|size|url|data)|aspect ratio|too large|too long|maximum length|exceeds|size limit"
+    r"|dimension|pixels?\b"
+)
+_TOOL_OUTPUT_MEDIA_TYPES = frozenset({"input_image", "input_file"})
+
+
+class ReasoningWithCallerSummary(dict):
+    """A request's ``reasoning`` dict whose ``summary`` the caller set, so it is sent, and refused, as given.
+
+    Any other summary is the client's, and is retried without when refused (see
+    :class:`RequestParameterFallback`). The mark travels in the request body, so overrides and custom
+    transports written before the retry existed pass it on with no new keyword. A ``reasoning`` dict
+    replaced on the way loses the mark, and its summary counts as the client's.
+    """
 
 
 class RequestParameterFallback:
@@ -81,7 +131,25 @@ class RequestParameterFallback:
     (OpenAI) reject the field while others (e.g. Qwen and DeepSeek via OpenRouter)
     honour it, so it is sent as configured and dropped only after a refusal.
     ``retry_without_temperature`` and ``retry_without_top_p`` do the same for a
-    refused ``temperature`` or ``top_p``.
+    refused ``temperature`` or ``top_p``, and ``retry_without_fields`` for each
+    field it names. ``retry_without_disabled_reasoning`` runs the disabled-thinking
+    recovery on every request, not only inside the scope, for the Responses clients:
+    it counts only a refusal of ``reasoning.effort: "none"``. ``retry_without_reasoning_summary``
+    retries a refused ``reasoning.summary`` without it, so the request still gets its answer
+    (with no readable summary), but only a summary the client added: a value the caller set (a
+    :class:`ReasoningWithCallerSummary`) is sent, and refused, as given.
+    Each refusal is remembered only once a retry without the field works.
+    ``readable_reasoning`` builds the request with readable text in
+    place of its sealed reasoning copies (see ``ReadableReasoning``). A request whose sealed copy
+    is refused is sent once more with every sealed copy it carries replaced. Once that works, the
+    copy the refusal names by its item id is remembered for that model, in memory only, together
+    with every sealed copy before it in the request (in a history moved from another account, the
+    older copies are that account's); when the refusal names none of them, every copy the request
+    carried is. Later requests send the remembered copies as text up front, and the copies after the
+    named one still go whole: if the server names an older copy first, each newer copy it can't read
+    costs one more refused request. With ``retry_tool_images_separately``, a Responses request whose
+    tool outputs carry images, and that the endpoint refuses for that shape, is sent once more with
+    the images in a user message after the outputs; the model is remembered.
     """
 
     def __init__(
@@ -92,34 +160,95 @@ class RequestParameterFallback:
         retry_without_stop: bool = False,
         retry_without_temperature: bool = False,
         retry_without_top_p: bool = False,
+        retry_without_fields: Iterable[str] = (),
+        retry_without_disabled_reasoning: bool = False,
+        retry_without_reasoning_summary: bool = False,
+        readable_reasoning: Optional[ReadableReasoning] = None,
+        retry_tool_images_separately: bool = False,
     ) -> None:
         self._provider = provider
         self._api_label = api_label
         self._retry_without_stop = retry_without_stop
         self._retry_without_temperature = retry_without_temperature
         self._retry_without_top_p = retry_without_top_p
-        self._models_rejecting_disabled_thinking: set[str] = set()
+        self._retry_fields = {name: self._field_pattern(name) for name in retry_without_fields}
+        self._retry_without_disabled_reasoning = retry_without_disabled_reasoning
+        self._retry_without_reasoning_summary = retry_without_reasoning_summary
+        self._readable_reasoning = readable_reasoning
+        self._retry_tool_images_separately = retry_tool_images_separately
+        self._models_rejecting_reasoning_summary: OrderedDict[str, None] = OrderedDict()
+        self._models_rejecting_disabled_thinking: OrderedDict[str, None] = OrderedDict()
         self._models_rejecting_stop: OrderedDict[str, None] = OrderedDict()
         self._rejected_temperatures: OrderedDict[tuple[str, str], None] = OrderedDict()
         self._rejected_top_p: OrderedDict[tuple[str, str], None] = OrderedDict()
+        self._rejected_fields: OrderedDict[tuple[str, str], None] = OrderedDict()
+        self._models_refusing_tool_output_lists: OrderedDict[str, None] = OrderedDict()
+        # (model, sealed copy key) of the sealed copies sent as text since a refusal. Unlike the other
+        # memories it is read whole, so it has a lock: threads may share a client.
+        self._refused_sealed_copies: OrderedDict[tuple[str, str], None] = OrderedDict()
+        self._refused_sealed_copies_lock = threading.Lock()
+
+    def __getstate__(self) -> dict[str, Any]:
+        # A lock can't be copied or pickled, and a model is deep-copied (the prompt-tune tools copy an
+        # agent's model calls); a copy gets a lock of its own instead (see __setstate__).
+        state = self.__dict__.copy()
+        del state["_refused_sealed_copies_lock"]
+        return state
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__dict__.update(state)
+        self._refused_sealed_copies_lock = threading.Lock()
+
+    def use_readable_reasoning(self, readable_reasoning: Optional[ReadableReasoning]) -> None:
+        """Build readable bodies with ``readable_reasoning`` from now on, for a client taking this policy over."""
+        self._readable_reasoning = readable_reasoning
 
     def apply_cached(self, params: dict[str, Any]) -> dict[str, Any]:
+        """``params`` without the fields refused before (see the class docstring).
+
+        A remembered summary refusal leaves out only a summary the client added, not one the caller
+        set (see :class:`ReasoningWithCallerSummary`).
+        """
         if self._retry_without_stop and "stop" in params and self._model_key(params) in self._models_rejecting_stop:
             params = self._without_stop(params)
+        model_key = self._model_key(params)
+        if (
+            self._retry_tool_images_separately
+            and model_key in self._models_refusing_tool_output_lists
+            and self._has_tool_output_lists(params)
+        ):
+            params = self._with_tool_images_separate(params)
+        for name in self._retry_fields:
+            if (model_key, name) in self._rejected_fields and self._has_field(params, name):
+                params = self._without_field(params, name)
+        if (
+            self._retry_without_reasoning_summary
+            and model_key in self._models_rejecting_reasoning_summary
+            and self._has_added_reasoning_summary(params)
+        ):
+            params = self._without_reasoning_summary(params)
+        scoped = is_disabled_thinking_fallback_allowed()
+        if scoped or self._retry_without_disabled_reasoning:
+            if model_key in self._models_rejecting_disabled_thinking and self._has_disabled_thinking_params(params):
+                params = self._without_disabled_thinking_params(params)
+        # A refused top_p or temperature is keyed on the reasoning settings of the request that worked,
+        # so it is looked up after the remembered "thinking off" refusal has been applied.
         if (
             self._retry_without_top_p
             and self._has_field(params, "top_p")
             and self._sampling_cache_key(params, "top_p") in self._rejected_top_p
         ):
             params = self._without_field(params, "top_p")
-        scoped = is_disabled_thinking_fallback_allowed()
-        if scoped:
-            model_key = self._model_key(params)
-            if model_key in self._models_rejecting_disabled_thinking and self._has_disabled_thinking_params(params):
-                params = self._without_disabled_thinking_params(params)
         retry_temperature = scoped or self._retry_without_temperature
         if retry_temperature and self._sampling_cache_key(params, "temperature") in self._rejected_temperatures:
             params = self._without_field(params, "temperature")
+        if self._readable_reasoning is not None and model_key:
+            with self._refused_sealed_copies_lock:
+                refused = {key for model, key in self._refused_sealed_copies if model == model_key}
+            readable = self._readable_reasoning(params, refused) if refused else None
+            if readable is not None:
+                params, replaced = readable
+                self._remember_sealed_copies(model_key, replaced)
         return params
 
     async def call(
@@ -129,48 +258,108 @@ class RequestParameterFallback:
         *,
         is_stream: bool,
     ) -> Any:
+        """Send ``params`` with ``create``, retrying once per refused setting the policy covers."""
         scoped = is_disabled_thinking_fallback_allowed()
         retry_temperature = scoped or self._retry_without_temperature
-        if not retry_temperature and not self._retry_without_stop and not self._retry_without_top_p:
+        retry_disabled_thinking = scoped or self._retry_without_disabled_reasoning
+        if not any(
+            (
+                retry_temperature,
+                retry_disabled_thinking,
+                self._retry_without_stop,
+                self._retry_without_top_p,
+                self._retry_fields,
+                self._retry_without_reasoning_summary,
+                self._readable_reasoning is not None,
+                self._retry_tool_images_separately,
+            )
+        ):
             return await create(**params)
 
         request_params = self.apply_cached(params)
         model_key = self._model_key(request_params)
-        rejected_temperature = None
-        rejected_top_p = None
+        # A refused temperature or top_p, with the value sent; remembered once the retry works.
+        rejected_sampling: dict[str, Any] = {}
         rejected_stop = False
+        rejected_summary = False
+        rejected_fields: list[str] = []
+        rejected_disabled_thinking = False
+        rejected_tool_output_lists = False
+        # Keys of the refused sealed copies, sent as text by the retry; remembered once that request works.
+        refused_sealed_copies: list[str] = []
         # Each recovery removes the fields it matches, so it can run only once.
         while True:
+            retrying = "with model defaults"
             try:
                 result = await create(**request_params)
             except Exception as exc:
-                if self._retry_without_stop and "stop" in request_params and self._rejects_stop(exc):
+                rejected_field = self._refused_retry_field(request_params, exc)
+                if (
+                    self._retry_tool_images_separately
+                    and self._has_tool_output_lists(request_params)
+                    and self._rejects_tool_output_list(exc)
+                ):
+                    request_params = self._with_tool_images_separate(request_params)
+                    rejected_tool_output_lists = True
+                    rejected_option = "images inside tool results"
+                    retrying = "with the images in a user message"
+                elif self._retry_without_stop and "stop" in request_params and self._rejects_stop(exc):
                     request_params = self._without_stop(request_params)
                     rejected_stop = True
                     rejected_option = "stop"
                 elif retry_temperature and self._rejects_temperature(exc):
                     if self._exception_status_code(exc) != 400 or not self._has_field(request_params, "temperature"):
                         raise exc
-                    rejected_temperature = self._sampling_cache_key(request_params, "temperature")
+                    rejected_sampling["temperature"] = self._sent_value(request_params, "temperature")
                     request_params = self._without_field(request_params, "temperature")
                     rejected_option = "temperature"
                 elif (
                     self._retry_without_top_p and self._has_field(request_params, "top_p") and self._rejects_top_p(exc)
                 ):
-                    rejected_top_p = self._sampling_cache_key(request_params, "top_p")
+                    rejected_sampling["top_p"] = self._sent_value(request_params, "top_p")
                     request_params = self._without_field(request_params, "top_p")
                     rejected_option = "top_p"
-                elif not scoped:
-                    raise exc
-                elif self._has_disabled_thinking_params(request_params) and self._is_disabled_thinking_rejection(exc):
-                    request_params = self._without_disabled_thinking_params(request_params)
-                    if model_key:
-                        self._models_rejecting_disabled_thinking.add(model_key)
-                    rejected_option = "disabled thinking"
+                elif (
+                    self._retry_without_reasoning_summary
+                    and self._has_added_reasoning_summary(request_params)
+                    and self._rejects_reasoning_summary(exc)
+                ):
+                    request_params = self._without_reasoning_summary(request_params)
+                    rejected_summary = True
+                    rejected_option = _REASONING_SUMMARY_PARAM
                 else:
-                    raise exc
+                    # The request with each sealed copy as readable text, once, when the server refuses one;
+                    # built only here, once none of the settings above explains the refusal.
+                    readable = None
+                    if (
+                        self._readable_reasoning is not None
+                        and not refused_sealed_copies
+                        and self._refuses_sealed_reasoning(exc)
+                    ):
+                        readable = self._readable_reasoning(request_params, None)
+                    if readable is not None:
+                        request_params, replaced = readable
+                        refused_sealed_copies = self._refused_sealed_copies_named(exc, replaced)
+                        rejected_option = "a sealed reasoning copy"
+                        retrying = "with its readable text"
+                    elif rejected_field is not None:
+                        rejected_fields.append(rejected_field)
+                        request_params = self._without_field(request_params, rejected_field)
+                        rejected_option = rejected_field
+                    elif not retry_disabled_thinking:
+                        raise exc
+                    elif self._has_disabled_thinking_params(request_params) and (
+                        self._refuses_effort_none(exc)
+                        if self._retry_without_disabled_reasoning
+                        else self._is_disabled_thinking_rejection(exc)
+                    ):
+                        request_params = self._without_disabled_thinking_params(request_params)
+                        rejected_disabled_thinking = True
+                        rejected_option = "disabled thinking"
+                    else:
+                        raise exc
                 llm_logger.warning(
-                    f"{self._api_label} model rejected {rejected_option}; retrying with model defaults.",
+                    f"{self._api_label} model rejected {rejected_option}; retrying {retrying}.",
                     event_type=LogEventType.LLM_CALL_ERROR,
                     model_name=model_key,
                     model_provider=self._provider,
@@ -181,15 +370,192 @@ class RequestParameterFallback:
                     self._models_rejecting_stop[model_key] = None
                     if len(self._models_rejecting_stop) > _MAX_STOP_CACHE_ENTRIES:
                         self._models_rejecting_stop.popitem(last=False)
-                if rejected_temperature is not None:
-                    self._rejected_temperatures[rejected_temperature] = None
-                    if len(self._rejected_temperatures) > _MAX_TEMPERATURE_CACHE_ENTRIES:
-                        self._rejected_temperatures.popitem(last=False)
-                if rejected_top_p is not None:
-                    self._rejected_top_p[rejected_top_p] = None
-                    if len(self._rejected_top_p) > _MAX_TOP_P_CACHE_ENTRIES:
-                        self._rejected_top_p.popitem(last=False)
+                # Keyed on the request that worked, with the refused value put back (see apply_cached).
+                for name, value in rejected_sampling.items():
+                    key = self._sampling_cache_key({**request_params, name: value}, name)
+                    if key is None:
+                        continue
+                    if name == "temperature":
+                        self._remember(self._rejected_temperatures, key, _MAX_TEMPERATURE_CACHE_ENTRIES)
+                    else:
+                        self._remember(self._rejected_top_p, key, _MAX_TOP_P_CACHE_ENTRIES)
+                if model_key:
+                    for name in rejected_fields:
+                        self._remember(self._rejected_fields, (model_key, name), _MAX_FIELD_CACHE_ENTRIES)
+                    if rejected_disabled_thinking:
+                        self._remember(
+                            self._models_rejecting_disabled_thinking, model_key, _MAX_DISABLED_THINKING_CACHE_ENTRIES
+                        )
+                    if rejected_summary:
+                        self._remember(
+                            self._models_rejecting_reasoning_summary, model_key, _MAX_REASONING_SUMMARY_CACHE_ENTRIES
+                        )
+                    self._remember_sealed_copies(model_key, refused_sealed_copies)
+                    if rejected_tool_output_lists:
+                        self._remember(
+                            self._models_refusing_tool_output_lists, model_key, _MAX_TOOL_IMAGE_LAYOUT_CACHE_ENTRIES
+                        )
                 return result
+
+    def _remember_sealed_copies(self, model_key: str, keys: Iterable[str]) -> None:
+        with self._refused_sealed_copies_lock:
+            for key in keys:
+                self._remember(self._refused_sealed_copies, (model_key, key), _MAX_REFUSED_SEALED_COPY_ENTRIES)
+
+    @classmethod
+    def _refused_sealed_copies_named(cls, exc: BaseException, keys: list[str]) -> list[str]:
+        """Of the sealed copies a request carried (``keys``, in request order), those to remember.
+
+        The copy the refusal names, as the ChatGPT login's does ("...for item rs_..."), and every copy
+        before it; all of ``keys`` when the refusal names none of them.
+        """
+        text = cls._exception_text(exc)
+        named = [
+            place
+            for place, key in enumerate(keys)
+            if re.search(rf"(?<![A-Za-z0-9_]){re.escape(key)}(?![A-Za-z0-9_])", text)
+        ]
+        return keys[: named[-1] + 1] if named else keys
+
+    @staticmethod
+    def _remember(cache: OrderedDict, key: Any, max_entries: int) -> None:
+        cache[key] = None
+        cache.move_to_end(key)
+        if len(cache) > max_entries:
+            cache.popitem(last=False)
+
+    @staticmethod
+    def _field_pattern(name: str) -> re.Pattern:
+        """Match ``name`` as a whole word in error text."""
+        return re.compile(rf"(?<![a-z0-9_]){re.escape(name.lower())}(?![a-z0-9_])")
+
+    def _refused_retry_field(self, params: Mapping[str, Any], exc: BaseException) -> Optional[str]:
+        """Return the sent field in ``retry_without_fields`` that ``exc`` refuses, if any.
+
+        The error text is searched without the model name, which can contain a field name: a model
+        called ``doubao-seed-…`` that refuses ``presence_penalty`` has not refused ``seed``. When the
+        text names more than one sent field, a field named after "parameter" or in quotes wins.
+        """
+        sent = [name for name in self._retry_fields if self._has_field(params, name)]
+        if not sent:
+            return None
+        text = self._exception_text(exc).lower()
+        model = (self._model_key(params) or "").lower()
+        for name in (model, model.rsplit("/", 1)[-1]):
+            if name:
+                text = text.replace(name, " ")
+        refused = [name for name in sent if self._rejects_field(exc, name, self._retry_fields[name], text=text)]
+        return max(refused, key=lambda name: _naming_strength(text, name), default=None)
+
+    @staticmethod
+    def _has_added_reasoning_summary(params: Mapping[str, Any]) -> bool:
+        """Whether ``params`` carries a summary the client added: one not marked as the caller's."""
+        reasoning = params.get("reasoning")
+        return (
+            isinstance(reasoning, Mapping)
+            and "summary" in reasoning
+            and not isinstance(reasoning, ReasoningWithCallerSummary)
+        )
+
+    @staticmethod
+    def _without_reasoning_summary(params: Mapping[str, Any]) -> dict[str, Any]:
+        """``params`` without ``reasoning.summary``; a ``reasoning`` left empty is left out too."""
+        cleaned = dict(params)
+        reasoning = {key: value for key, value in params["reasoning"].items() if key != "summary"}
+        if reasoning:
+            cleaned["reasoning"] = reasoning
+        else:
+            del cleaned["reasoning"]
+        return cleaned
+
+    @classmethod
+    def _rejects_reasoning_summary(cls, exc: BaseException) -> bool:
+        """Whether ``exc`` refuses the readable summary: ``param`` names it, or the text speaks of summaries."""
+        if cls._exception_status_code(exc) != 400:
+            return False
+        body = cls._exception_attr(exc, "body")
+        error = body.get("error", body) if isinstance(body, Mapping) else None
+        param = str(error.get("param") or "").strip().lower() if isinstance(error, Mapping) else ""
+        if param:
+            return param == _REASONING_SUMMARY_PARAM
+        return bool(_REASONING_SUMMARY_TEXT.search(cls._exception_text(exc).lower()))
+
+    @classmethod
+    def _refuses_sealed_reasoning(cls, exc: BaseException) -> bool:
+        """Whether ``exc`` refuses a sealed reasoning copy the request sent back.
+
+        OpenAI says so with the code ``invalid_encrypted_content``; a wrapped error, or another
+        provider, with text naming encrypted content or a thinking signature. A refused
+        ``include`` of the sealed copy is not one.
+        """
+        if cls._exception_status_code(exc) != 400:
+            return False
+        body = cls._exception_attr(exc, "body")
+        error = body.get("error", body) if isinstance(body, Mapping) else None
+        if isinstance(error, Mapping) and str(error.get("code") or "").strip().lower() == _SEALED_COPY_REFUSAL_CODE:
+            return True
+        text = cls._exception_text(exc).lower()
+        return "include" not in text and bool(_SEALED_COPY_REFUSAL_TEXT.search(text))
+
+    @staticmethod
+    def _has_tool_output_lists(params: Mapping[str, Any]) -> bool:
+        input_items = params.get("input")
+        return isinstance(input_items, list) and any(
+            isinstance(item, Mapping)
+            and item.get("type") == "function_call_output"
+            and isinstance(item.get("output"), list)
+            for item in input_items
+        )
+
+    @staticmethod
+    def _with_tool_images_separate(params: Mapping[str, Any]) -> dict[str, Any]:
+        """Turn every list-shaped tool output back into text, with its images in a user message after the outputs.
+
+        In a list output the tool's text comes first, then each image after its label (see
+        ``responses_tool_images``). The images and labels of a run of outputs go, in order, into one
+        user message after the run, as ReActAgent's own picture message does.
+        """
+        converted: list[Any] = []
+        moved: list[Any] = []
+        for item in params.get("input") or []:
+            is_output = isinstance(item, Mapping) and item.get("type") == "function_call_output"
+            if is_output and isinstance(item.get("output"), list):
+                parts = [part for part in item["output"] if isinstance(part, Mapping)]
+                first_media = next(
+                    (index for index, part in enumerate(parts) if part.get("type") in _TOOL_OUTPUT_MEDIA_TYPES),
+                    len(parts),
+                )
+                if 0 < first_media < len(parts) and parts[first_media - 1].get("type") == "input_text":
+                    first_media -= 1  # the label of the first image goes with it
+                text = "\n".join(str(part.get("text") or "") for part in parts[:first_media])
+                converted.append({**item, "output": text})
+                moved.extend(dict(part) for part in parts[first_media:])
+                continue
+            if moved and not is_output:
+                converted.append({"role": "user", "content": moved})
+                moved = []
+            converted.append(item)
+        if moved:
+            converted.append({"role": "user", "content": moved})
+        cleaned = dict(params)
+        cleaned["input"] = converted
+        return cleaned
+
+    @classmethod
+    def _rejects_tool_output_list(cls, exc: BaseException) -> bool:
+        """Whether ``exc`` refuses the list shape of a tool output, not an image in it.
+
+        An image refused for its format, size or shape, or a value refused as too long, fails the same
+        way in the other layout, and OpenRouter's "No endpoints found that support image input" means a
+        text-only model.
+        """
+        status_code = cls._exception_status_code(exc)
+        if status_code is None or not 400 <= status_code < 500 or status_code in _DISABLED_THINKING_NON_RETRY_STATUSES:
+            return False
+        text = cls._exception_text(exc).lower()
+        if _NOT_THE_LAYOUT.search(text):
+            return False
+        return bool(_TOOL_OUTPUT_FIELD.search(text) and _TOOL_OUTPUT_SHAPE.search(text))
 
     @staticmethod
     def _without_stop(params: Mapping[str, Any]) -> dict[str, Any]:
@@ -206,14 +572,17 @@ class RequestParameterFallback:
         return cls._rejects_field(exc, "top_p", _TOP_P_FIELD)
 
     @classmethod
-    def _rejects_field(cls, exc: BaseException, name: str, pattern: re.Pattern) -> bool:
+    def _rejects_field(
+        cls, exc: BaseException, name: str, pattern: re.Pattern, *, text: Optional[str] = None
+    ) -> bool:
         """Return whether ``exc`` says the endpoint does not accept the field ``name`` at all.
 
         A structured error that names the field in ``param`` counts only with an
         unknown/unsupported-parameter ``code`` or refusal wording, because value and
         type errors set ``param`` too. Otherwise the error text must name the field and
         use refusal wording. Value errors such as "Invalid type for 'stop'" and errors
-        about other fields are raised as before.
+        about other fields are raised as before. ``text`` replaces the lower-cased
+        error text the check searches.
         """
         status_code = cls._exception_status_code(exc)
         if status_code is None or not 400 <= status_code < 500 or status_code in _DISABLED_THINKING_NON_RETRY_STATUSES:
@@ -234,13 +603,22 @@ class RequestParameterFallback:
 
         # The whole error is searched, so errors that a gateway wraps (e.g. OpenRouter's
         # error.metadata.raw) are found too.
-        text = cls._exception_text(exc).lower()
+        if text is None:
+            text = cls._exception_text(exc).lower()
         return any(marker in text for marker in _UNSUPPORTED_PARAMETER_MARKERS) and bool(pattern.search(text))
 
     @staticmethod
     def _has_field(params: Mapping[str, Any], name: str) -> bool:
         extra_body = params.get("extra_body")
         return name in params or (isinstance(extra_body, Mapping) and name in extra_body)
+
+    @staticmethod
+    def _sent_value(params: Mapping[str, Any], name: str) -> Any:
+        """Return the value of ``name`` as sent: an ``extra_body`` value wins, as in the outgoing JSON payload."""
+        extra_body = params.get("extra_body")
+        if isinstance(extra_body, Mapping) and name in extra_body:
+            return extra_body[name]
+        return params[name]
 
     @staticmethod
     def _without_field(params: Mapping[str, Any], name: str) -> dict[str, Any]:
@@ -361,7 +739,12 @@ class RequestParameterFallback:
 
         reasoning = params.get("reasoning")
         if isinstance(reasoning, Mapping):
-            reasoning_params = dict(reasoning)
+            # A caller's summary keeps its mark, so it is still sent, and refused, as given.
+            reasoning_params = (
+                ReasoningWithCallerSummary(reasoning)
+                if isinstance(reasoning, ReasoningWithCallerSummary)
+                else dict(reasoning)
+            )
             if cls._is_false_flag(reasoning.get("enabled")):
                 reasoning_params.pop("enabled")
             if cls._is_disabled_reasoning_effort(reasoning.get("effort")):
@@ -521,3 +904,41 @@ class RequestParameterFallback:
         if re.search(r"\breasoning\.effort\b[^\n]*['\"`]none['\"`]", error_text):
             return True
         return mentions_disable or "parameter" in error_text or "参数" in error_text
+
+    @classmethod
+    def _refuses_effort_none(cls, exc: BaseException) -> bool:
+        """Return whether ``exc`` refuses thinking off as the Responses clients send it: ``reasoning.effort: "none"``.
+
+        It counts when ``param`` is ``reasoning.effort``; when ``param`` is ``reasoning`` or absent and the
+        text has a quoted ``'none'`` and, without ``param``, names the effort (OpenAI's "does not support
+        'none'", or a pydantic "Input should be ..." with ``input_value='none'``); or when the text says
+        reasoning cannot be disabled (OpenRouter's "Reasoning is mandatory ... cannot be disabled").
+        Other errors that mention reasoning, such as a refused ``reasoning.summary``, are not counted.
+        """
+        status_code = cls._exception_status_code(exc)
+        if status_code in _DISABLED_THINKING_NON_RETRY_STATUSES or (status_code is not None and status_code >= 500):
+            return False
+
+        body = cls._exception_attr(exc, "body")
+        error = body.get("error", body) if isinstance(body, Mapping) else None
+        param = str(error.get("param") or "").strip().lower() if isinstance(error, Mapping) else ""
+        if param == "reasoning.effort":
+            return True
+        if param not in ("", "reasoning"):
+            return False
+
+        error_text = cls._exception_text(exc).lower()
+        if _QUOTED_NONE.search(error_text) and (param or "effort" in error_text):
+            return True
+        mentions_reasoning = "reasoning" in error_text or "thinking" in error_text or "思考" in error_text
+        return mentions_reasoning and any(marker in error_text for marker in _CANNOT_DISABLE_MARKERS)
+
+
+def _naming_strength(text: str, name: str) -> int:
+    """How plainly ``text`` names the field ``name``: after "parameter" (2), in quotes (1) or as a bare word (0)."""
+    escaped = re.escape(name)
+    if re.search(rf"\b(?:parameter|field|argument)s?\W{{0,3}}{escaped}(?![a-z0-9_])", text):
+        return 2
+    if re.search(rf"['\"`]{escaped}['\"`]", text):
+        return 1
+    return 0

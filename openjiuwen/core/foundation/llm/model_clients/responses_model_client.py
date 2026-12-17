@@ -3,9 +3,11 @@
 
 """Model client for the OpenAI Responses API (``api_mode="responses"``) with an API key."""
 
-from dataclasses import dataclass
+import asyncio
+from functools import partial
+from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import Any, AsyncIterator, Iterable, List, Mapping, Optional, Tuple, Union
+from typing import Any, AsyncIterator, Container, Iterable, List, Mapping, Optional, Tuple, Union
 
 from openjiuwen.core.common.exception.codes import StatusCode
 from openjiuwen.core.common.exception.errors import build_error
@@ -17,15 +19,15 @@ from openjiuwen.core.foundation.llm.model_clients.base_model_client import BaseM
 from openjiuwen.core.foundation.llm.model_clients.dashscope_media import DashScopeMediaMixin
 from openjiuwen.core.foundation.llm.output_parsers.output_parser import BaseOutputParser
 from openjiuwen.core.foundation.llm.reasoning import (
+    REASONING_CONFIG_IGNORED,
     UNSET_REASONING,
     apply_reasoning_plan,
-    provider_key,
     resolve_reasoning_plan,
 )
-from openjiuwen.core.foundation.llm.schema.config import LLMApiMode, ModelClientConfig, ModelRequestConfig, ProviderType
+from openjiuwen.core.foundation.llm.schema.config import LLMApiMode, ModelClientConfig, ModelRequestConfig
 from openjiuwen.core.foundation.llm.schema.message import AssistantMessage, BaseMessage
 from openjiuwen.core.foundation.llm.schema.message_chunk import AssistantMessageChunk
-from openjiuwen.core.foundation.llm.utils.endpoint_profiles import CHATGPT_RESPONSES_RULES, resolve_responses_rules
+from openjiuwen.core.foundation.llm.utils.endpoint_profiles import resolve_responses_rules
 from openjiuwen.core.foundation.llm.utils.openai_urls import is_openai_api_host
 from openjiuwen.core.foundation.llm.utils.provider_error import format_provider_exception
 from openjiuwen.core.foundation.llm.utils.provider_utils import (
@@ -33,14 +35,33 @@ from openjiuwen.core.foundation.llm.utils.provider_utils import (
     openai_connection_key,
     should_omit_authorization,
 )
-from openjiuwen.core.foundation.llm.utils.request_parameter_fallback import RequestParameterFallback
-from openjiuwen.core.foundation.llm.utils.responses_items import reply_origin, without_reply_items
-from openjiuwen.core.foundation.llm.utils.responses_plan import resolve_request_plan
+from openjiuwen.core.foundation.llm.utils.request_parameter_fallback import (
+    ReasoningWithCallerSummary,
+    RequestParameterFallback,
+)
+from openjiuwen.core.foundation.llm.utils.responses_items import body_without_sealed_reasoning, without_reply_items
+from openjiuwen.core.foundation.llm.utils.responses_tool_images import has_tool_images
+from openjiuwen.core.foundation.llm.utils.responses_plan import (
+    ResponsesRequestPlan,
+    request_origin,
+    resolve_request_plan,
+)
+from openjiuwen.core.foundation.llm.utils.responses_settings import (
+    TRIED_FIELDS,
+    choose_reasoning,
+    take_chat_only_settings,
+    turns_thinking_off,
+    turns_thinking_on_without_effort,
+)
 from openjiuwen.core.foundation.llm.utils.responses_transport import (
     OpenAIAccountResponsesTransport,
     SharedResponsesClients,
 )
-from openjiuwen.core.foundation.llm.utils.responses_utils import build_request_body
+from openjiuwen.core.foundation.llm.utils.responses_utils import (
+    body_with_readable_reasoning,
+    build_request_body,
+    expand_nested_extra_body,
+)
 from openjiuwen.core.foundation.llm.utils.stream_closing import closing_quietly
 from openjiuwen.core.foundation.tool import ToolInfo
 from openjiuwen.core.runner.callback import trigger
@@ -51,6 +72,9 @@ from openjiuwen.core.runner.callback.events import LLMCallEvents
 # transport and keyed by ``connection_key``, with one client per event loop. ResponsesModelClient and
 # OpenAIModelClient both hold this one object, so either class's aclose/aclose_connections closes it.
 RESPONSES_CLIENT_CACHE = SharedResponsesClients()
+
+# What a request lists in ``include`` to get each reasoning item's sealed copy back.
+_SEALED_COPY_INCLUDE = "reasoning.encrypted_content"
 
 
 @dataclass(frozen=True)
@@ -110,15 +134,29 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         # Unlike Chat mode, a refused temperature or top_p is retried even outside disabled_thinking_fallback_scope:
         # Responses mode used to drop both, so callers that set one must keep working. max_output_tokens is not
         # retried, as max_tokens isn't in Chat mode: dropping it would send the request with no output limit.
+        # The Chat-only fields in TRIED_FIELDS and a refused "thinking off" are retried the same way.
         self._responses_request_fallback = RequestParameterFallback(
             model_client_config.client_provider,
             "OpenAI Responses",
             retry_without_stop=True,
             retry_without_temperature=True,
             retry_without_top_p=True,
+            retry_without_fields=TRIED_FIELDS,
+            retry_without_disabled_reasoning=True,
+            retry_without_reasoning_summary=True,
+            readable_reasoning=self._with_readable_reasoning,
+            retry_tool_images_separately=True,
         )
         # Set once this client has warned that KV-cache affinity is off.
         self._affinity_warning_logged = False
+        # Settings this client has already warned it does not send.
+        self._warned_settings: set[str] = set()
+
+    def _with_readable_reasoning(
+        self, body: Mapping[str, Any], refused: Optional[Container[str]] = None
+    ) -> Optional[tuple[dict[str, Any], list[str]]]:
+        """``body`` with its sealed reasoning copies (or the ``refused`` ones) sent as readable text."""
+        return body_with_readable_reasoning(body, resolve_responses_rules(self.model_client_config), refused)
 
     def _get_client_name(self) -> str:
         """Get client name."""
@@ -199,14 +237,25 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         With ``extensions.kv_cache.mode="affinity"`` the client logs one warning. ``Model``
         then adds no affinity fields to requests and makes no gateway calls.
         """
-        kv_cache = getattr(getattr(self.model_client_config, "extensions", None), "kv_cache", None)
-        if getattr(kv_cache, "mode", None) == "affinity" and not self._affinity_warning_logged:
+        if getattr(self._kv_cache_config(), "mode", None) == "affinity":
+            self._warn_affinity_off()
+        return False
+
+    def _kv_cache_config(self) -> Any:
+        return getattr(getattr(self.model_client_config, "extensions", None), "kv_cache", None)
+
+    def _warn_affinity_off(self) -> None:
+        if not self._affinity_warning_logged:
             self._affinity_warning_logged = True
             self._logger().warning(
                 "KV-cache affinity is off: the affinity gateway supports Chat Completions only, "
                 "not the Responses API."
             )
-        return False
+
+    def _warn_once(self, name: str, message: str, *args: Any) -> None:
+        if name not in self._warned_settings:
+            self._warned_settings.add(name)
+            self._logger().warning(message, *args)
 
     def _build_responses_request_body(
             self,
@@ -220,7 +269,15 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
             stop: Union[Optional[str], None],
             **kwargs
     ) -> dict[str, Any]:
-        """Build a Responses API request body from OpenAI client parameters."""
+        """Build a Responses API request body from OpenAI client parameters.
+
+        Chat-only settings are handled first (see ``responses_settings``): the old thinking
+        switches become the reasoning setting, ``max_completion_tokens`` the output limit, and
+        settings Responses has no use for are left out.
+
+        A ``reasoning.summary`` the caller set, rather than one added here (this client's default,
+        or the ask for what later turns send back), is marked (see ``ReasoningWithCallerSummary``).
+        """
         final_model = model or self.model_config.model_name
         if not final_model:
             raise build_error(StatusCode.MODEL_CONFIG_ERROR, error_msg="The model cannot be empty.")
@@ -251,53 +308,114 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         final_stop = stop if stop is not None else self.model_config.stop
 
         explicit_reasoning = kwargs.pop("reasoning", UNSET_REASONING)
-        reasoning_kwargs = dict(kwargs)
-        if explicit_reasoning is not UNSET_REASONING:
-            reasoning_kwargs["reasoning"] = explicit_reasoning
         extra_body = kwargs.pop("extra_body", None)
         tool_choice = kwargs.pop("tool_choice", "auto")
         parallel_tool_calls = kwargs.pop("parallel_tool_calls", True)
+        include_reasoning_set = "include_reasoning_encrypted_content" in kwargs
         include_reasoning = kwargs.pop(
             "include_reasoning_encrypted_content", defaults.include_reasoning_encrypted_content
         )
 
-        request_extra = self.model_config.model_dump(
-            exclude={
-                "model_name",
-                "model",
-                "temperature",
-                "top_p",
-                "max_tokens",
-                "stop",
-                "context_window",
-                "reasoning",
-            },
-            exclude_none=True,
-        )
-        request_extra.update(kwargs)
-        reasoning_params: dict[str, Any] = {}
-        apply_reasoning_plan(
-            reasoning_params,
-            resolve_reasoning_plan(
-                self.model_client_config,
-                self.model_config,
-                request_model=model,
-                explicit_kwargs=reasoning_kwargs,
+        settings = take_chat_only_settings(
+            kwargs,
+            extra_body,
+            self.model_config.model_dump(
+                exclude={
+                    "model_name",
+                    "model",
+                    "temperature",
+                    "top_p",
+                    "max_tokens",
+                    "stop",
+                    "context_window",
+                    "reasoning",
+                },
+                exclude_none=True,
             ),
+            affinity_field=getattr(self._kv_cache_config(), "affinity_field", None),
         )
+        for name in settings.dropped:
+            self._warn_once(name, "%s is not sent: the Responses API has no such setting.", name)
+        for name in settings.unread_switches:
+            self._warn_once(f"{name} value", "%s is not sent: its value is not understood.", name)
+        if settings.affinity_fields_removed:
+            self._warn_affinity_off()
+        if settings.max_completion_tokens is not None:
+            if configured_max_tokens is None:
+                configured_max_tokens = settings.max_completion_tokens
+            elif send_max_output_tokens and configured_max_tokens != settings.max_completion_tokens:
+                self._warn_once(
+                    "max_completion_tokens",
+                    "max_completion_tokens (%s) is not sent: max_tokens (%s) sets the output limit.",
+                    settings.max_completion_tokens,
+                    configured_max_tokens,
+                )
+        extra_body = settings.call_extra_body
+        request_extra = dict(settings.config_extra)
+        request_extra.update(settings.call_kwargs)
+
+        planned_reasoning, reasoning_config_ignored = choose_reasoning(
+            explicit_reasoning, getattr(self.model_config, "reasoning", None), settings
+        )
+        reasoning_plan = resolve_reasoning_plan(
+            self.model_client_config,
+            self.model_config,
+            request_model=model,
+            explicit_kwargs={"reasoning": planned_reasoning},
+        )
+        if reasoning_config_ignored:
+            reasoning_plan = replace(reasoning_plan, warnings=[*reasoning_plan.warnings, REASONING_CONFIG_IGNORED])
+        reasoning_params: dict[str, Any] = {}
+        apply_reasoning_plan(reasoning_params, reasoning_plan)
         reasoning = reasoning_params.get("reasoning")
-        # Neither the call nor the model config sets reasoning: send this backend's default.
+        # This backend's default is sent only when the reasoning plan has no entry and neither the call
+        # nor the model config sets reasoning. Thinking off on a model that never stops plans
+        # reasoning=None, which is an entry, so the default is not added back; a switch that only turns
+        # thinking on plans no entry and keeps the default.
         reasoning_left_unset = (
             explicit_reasoning is UNSET_REASONING and getattr(self.model_config, "reasoning", None) is None
         )
-        if "reasoning" not in reasoning_params and defaults.reasoning is not None and reasoning_left_unset:
+        default_reasoning = (
+            "reasoning" not in reasoning_params and defaults.reasoning is not None and reasoning_left_unset
+        )
+        if default_reasoning:
             reasoning = dict(defaults.reasoning)
+        plan = resolve_request_plan(self.model_client_config, model=final_model)
         # Body fields from the reasoning plan first; the model config and then the call override them.
         resolved_extra_body = dict(reasoning_params.get("extra_body") or {})
         resolved_extra_body.update(request_extra)
         resolved_extra_body.update(extra_body or {})
+        # A reasoning dict in an extra body replaces the planned one whole, so the asks follow what is sent.
+        sent_extra_body = expand_nested_extra_body(resolved_extra_body)
+        reasoning_in_extra_body = "reasoning" in sent_extra_body
+        sent_reasoning = sent_extra_body["reasoning"] if reasoning_in_extra_body else reasoning
+        # A summary added here (this backend's default, or the asks below), not one the caller set.
+        summary_added = default_reasoning and not reasoning_in_extra_body and "summary" in sent_reasoning
+        thinking_on = turns_thinking_on_without_effort(planned_reasoning)
+        if sent_reasoning is None and thinking_on:
+            # Thinking on with the model's own effort sends no reasoning dict; the asks start one.
+            sent_reasoning = {}
+        if _asks_for_reasoning_items(plan, sent_reasoning, thinking_on=thinking_on):
+            # Ask for what later turns send back (design 5.4). A setting the caller made wins.
+            sent_reasoning = dict(sent_reasoning)
+            if "summary" not in sent_reasoning:
+                sent_reasoning["summary"] = "auto"
+                summary_added = True
+            if final_model.lower().startswith(plan.rules.all_turns_models):
+                sent_reasoning.setdefault("context", "all_turns")
+            if reasoning_in_extra_body:
+                resolved_extra_body["reasoning"] = sent_reasoning
+            else:
+                reasoning = sent_reasoning
+            if not include_reasoning_set:
+                include_reasoning = True
+        caller_include = sent_extra_body.get("include")
+        # The caller's own include list (or tuple) would replace the ask for the sealed copy; it joins it instead.
+        joins_caller_include = isinstance(caller_include, (list, tuple)) and _SEALED_COPY_INCLUDE not in caller_include
+        if include_reasoning and plan.options.reasoning_replay != "off" and joins_caller_include:
+            resolved_extra_body["include"] = [*caller_include, _SEALED_COPY_INCLUDE]
 
-        return build_request_body(
+        body = build_request_body(
             model=final_model,
             messages=messages,
             tools=tools,
@@ -310,8 +428,26 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
             tool_choice=tool_choice,
             parallel_tool_calls=parallel_tool_calls,
             extra_body=resolved_extra_body or None,
-            plan=resolve_request_plan(self.model_client_config, model=final_model),
+            plan=plan,
         )
+        if not summary_added and isinstance(body.get("reasoning"), dict) and "summary" in body["reasoning"]:
+            body["reasoning"] = ReasoningWithCallerSummary(body["reasoning"])
+        return body
+
+    async def _request_body(self, *, messages: Any, **kwargs) -> dict[str, Any]:
+        """Build the request body, in a worker thread when its tool images are fitted to limits.
+
+        Decoding and re-encoding a picture (see ``image_fit``) would otherwise hold up every other
+        agent and stream on the event loop. The builder only reads the client's state, apart from its
+        warn-once flags (a race repeats a warning at worst) and the fit cache, which has a lock; the
+        remembered refusals are applied afterwards, on the loop. The thread gets its own list of the
+        messages, and ``asyncio.to_thread`` carries the caller's context variables over.
+        """
+        if has_tool_images(messages) and resolve_responses_rules(self.model_client_config).image_limits is not None:
+            return await asyncio.to_thread(
+                partial(self._build_responses_request_body, messages=list(messages), **kwargs)
+            )
+        return self._build_responses_request_body(messages=messages, **kwargs)
 
     def _make_responses_transport(self, *, timeout: Optional[float]) -> OpenAIAccountResponsesTransport:
         """Build a per-call Responses transport.
@@ -357,18 +493,8 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         return is_openai_api_host(self.model_client_config.api_base)
 
     def _reply_origin(self, body: Mapping[str, Any]) -> dict[str, str]:
-        """Where the reply to ``body`` comes from, saved with its items (see ``responses_items``).
-
-        The provider is named as the rules row is picked, so the ChatGPT login is
-        ``openaiaccount`` whether it is set by provider or by auth mode.
-        """
-        config = self.model_client_config
-        chatgpt_login = resolve_responses_rules(config) is CHATGPT_RESPONSES_RULES
-        return reply_origin(
-            provider=ProviderType.OpenAIAccount.value.lower() if chatgpt_login else provider_key(config),
-            api_base=config.api_base,
-            model=str(body.get("model") or ""),
-        )
+        """Where the reply to ``body`` comes from, saved with its items (see ``request_origin``)."""
+        return request_origin(self.model_client_config, model=str(body.get("model") or ""))
 
     @staticmethod
     def _logger():
@@ -474,7 +600,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         kwargs.pop("request_purpose", None)
         kwargs.pop("context_operation_id", None)
 
-        body = self._build_responses_request_body(
+        body = await self._request_body(
             messages=messages,
             tools=tools,
             temperature=temperature,
@@ -484,8 +610,10 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
             stop=stop,
             **kwargs,
         )
+        # Refusals remembered from earlier calls first, so the trace shows what is sent.
+        body = self._responses_request_fallback.apply_cached(body)
         if tracer_record_data:
-            await tracer_record_data(llm_params=body)
+            await tracer_record_data(llm_params=body_without_sealed_reasoning(body))
 
         await trigger(
             LLMCallEvents.LLM_INPUT,
@@ -565,7 +693,7 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
         kwargs.pop("request_purpose", None)
         kwargs.pop("context_operation_id", None)
 
-        body = self._build_responses_request_body(
+        body = await self._request_body(
             messages=messages,
             tools=tools,
             temperature=temperature,
@@ -575,8 +703,10 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
             stop=stop,
             **kwargs,
         )
+        # Refusals remembered from earlier calls first, so the trace shows what is sent.
+        body = self._responses_request_fallback.apply_cached(body)
         if tracer_record_data:
-            await tracer_record_data(llm_params=body)
+            await tracer_record_data(llm_params=body_without_sealed_reasoning(body))
 
         await trigger(
             LLMCallEvents.LLM_INPUT,
@@ -666,3 +796,16 @@ class ResponsesModelClient(DashScopeMediaMixin, BaseModelClient):
             is_stream=is_stream,
             exception=format_provider_exception(error),
         )
+
+
+def _asks_for_reasoning_items(plan: ResponsesRequestPlan, reasoning: Any, *, thinking_on: bool) -> bool:
+    """Whether a request asks for the reasoning items later turns send back.
+
+    Only a reasoning request does: a ``reasoning`` dict that doesn't turn thinking off, or thinking
+    on with no effort (``thinking_on``, which sends an empty dict). Thinking off (``effort:
+    "none"``, or a raw dict such as ``{"enabled": False}``) and no reasoning setting don't count.
+    The endpoint's row must take the asks, and ``reasoning_replay`` must not be ``"off"``.
+    """
+    if plan.options.reasoning_replay == "off" or not plan.rules.request_reasoning_items:
+        return False
+    return isinstance(reasoning, Mapping) and (bool(reasoning) or thinking_on) and not turns_thinking_off(reasoning)
