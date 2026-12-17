@@ -40,6 +40,7 @@ from openjiuwen.core.common.utils.message_utils import (
 from openjiuwen.core.context_engine import ContextEngine
 from openjiuwen.core.foundation.llm import AssistantMessage, SystemMessage, UserMessage, BaseMessage, ModelConfig, \
     ModelClientConfig, ModelRequestConfig
+from openjiuwen.core.foundation.llm.schema.mode_info import split_api_mode
 from openjiuwen.core.controller.modules.event_handler import (
     EventHandler,
     EventHandlerInput,
@@ -1490,6 +1491,7 @@ class IntentDetector:
             identity={"agent_id": "core.workflow_event_handler", "agent_name": "core.workflow_event_handler"},
         )
         if model is None:
+            api_mode, request_extras = split_api_mode(model_config.model_info.model_extra)
             client_cfg = ModelClientConfig(
                 client_id=model_id,
                 client_provider=model_config.model_provider,
@@ -1499,6 +1501,7 @@ class IntentDetector:
                 verify_ssl=False,
                 ssl_cert=None,
                 custom_headers=getattr(model_config.model_info, "custom_headers", None),
+                api_mode=api_mode,
             )
             request_cfg = ModelRequestConfig(
                 model=model_config.model_info.model_name,
@@ -1506,7 +1509,7 @@ class IntentDetector:
                     model_config.model_info.temperature
                 ),
                 top_p=model_config.model_info.top_p,
-                **(model_config.model_info.model_extra or {}),
+                **request_extras,
             )
 
             from openjiuwen.core.foundation.llm import Model
