@@ -114,6 +114,7 @@ class DeepAgentConfig:
     audio_model_config: Optional[AudioModelConfig] = None
     rails: Optional[List[AgentRail]] = None
     progressive_tool_enabled: bool = False
+    progressive_tool_discovered_exposure: Literal["relay", "direct", "auto"] = "relay"
 ```
 
 DeepAgent 运行时配置。
@@ -145,6 +146,7 @@ DeepAgent 运行时配置。
 | `audio_model_config` | `Optional[AudioModelConfig]` | `None` | 音频模型配置 |
 | `rails` | `Optional[List[AgentRail]]` | `None` | 要注册的 Rails 列表 |
 | `progressive_tool_enabled` | `bool` | `False` | 是否启用渐进式工具暴露 |
+| `progressive_tool_discovered_exposure` | `Literal["relay", "direct", "auto"]` | `"relay"` | `tool_search` 找到的工具如何交给模型：`relay` 只经 `tool_call` 调用；`direct` 加入工具列表，按自身名称调用；`auto` 在这样做能保持提示已缓存开头的路由上取 direct（如 OpenAI 自有主机或 DeepSeek 的 deepseek-flash），否则取 relay，每个会话判定一次 |
 
 ---
 

@@ -116,6 +116,10 @@ class ResponsesEndpointRules(BaseModel):
             ``format``; ``"flat"``, ``format`` and a data URL on the part itself (Qwen); ``"url"``, only
             a data URL in ``audio_url`` or an uploaded file's ``file_id`` (OpenAI, which takes no links,
             and M4A, WebM, OGG and PCM besides WAV and MP3).
+        client_tool_search_models: Model name prefixes for which a ``ToolSearchInfo`` tool is declared as
+            the provider's tool search that the client runs (DeepSeek documents it for deepseek-flash
+            only). The model's search comes back as a call of that tool, and the tools its result loads
+            go in place instead of into the top-level list, so the cached start stays the same.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -139,6 +143,7 @@ class ResponsesEndpointRules(BaseModel):
     video: bool | tuple[str, ...] = False
     video_needs_link: bool = False
     audio_part: Literal["nested", "flat", "url"] = "nested"
+    client_tool_search_models: tuple[str, ...] = ()
 
 
 # Image limits per endpoint, from the providers' docs; a row that covers several hosts takes the strictest.
@@ -288,7 +293,11 @@ ENDPOINT_PROFILES: dict[str, EndpointProfile] = {
     "deepseek": EndpointProfile(
         name="deepseek",
         responses_rules=ResponsesEndpointRules(
-            name="deepseek", reasoning_replay="text", tool_result_images=True, image_limits=_DEEPSEEK_IMAGE_LIMITS
+            name="deepseek",
+            reasoning_replay="text",
+            tool_result_images=True,
+            image_limits=_DEEPSEEK_IMAGE_LIMITS,
+            client_tool_search_models=("deepseek-flash",),
         ),
     ),
     "openrouter": EndpointProfile(
