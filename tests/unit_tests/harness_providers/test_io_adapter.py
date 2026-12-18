@@ -33,6 +33,7 @@ from openjiuwen.harness_protocol import (
     OutputEvent,
     OutputKind,
     OutputOperation,
+    ProviderEvent,
     ProviderInteractionRequest,
     ProviderInteractionResponse,
     SendReceipt,
@@ -54,6 +55,7 @@ from openjiuwen.harness_protocol import (
 )
 from openjiuwen.harness_providers.io_adapter import (
     INTERACTIVE_INPUT_KIND,
+    STREAM_RESTART,
     TURN_LIFECYCLE,
     HarnessIOAdapter,
     _response_for,
@@ -489,6 +491,127 @@ async def test_completed_tool_item_keeps_rendered_result_as_a_separate_field() -
         "tool_call_id": "call-1",
         "rendered_result": "/a.py",
     }
+
+
+@pytest.mark.asyncio
+async def test_a_restarted_model_answer_reaches_the_output_as_deepagent_writes_it() -> None:
+    harness = _FakeHarness()
+    adapter = HarnessIOAdapter(harness)
+    await adapter.start(_context())
+    await harness.emit(OutputEvent(output_id="a", kind=OutputKind.TEXT, content="Sun", operation=OutputOperation.DELTA))
+    # Model items and other provider events have no DeepAgent frame: they project to nothing.
+    await harness.emit(ItemLifecycleEvent(kind=ItemEventKind.STARTED, item_type="message"), item_id="msg_1")
+    await harness.emit(ProviderEvent(provider="deepagent", event_type="context.usage", schema_version="1"))
+    await harness.emit(
+        ProviderEvent(
+            provider="deepagent",
+            event_type=STREAM_RESTART,
+            schema_version="1",
+            payload={"reason": "connection_lost", "retry": 1, "result_type": "answer"},
+        )
+    )
+    await adapter.stop()
+    chunks = await _drain(adapter)
+
+    assert [(chunk.type, chunk.index) for chunk in chunks] == [("llm_output", 0), (STREAM_RESTART, 1)]
+    assert chunks[1].payload == {"reason": "connection_lost", "retry": 1, "result_type": "answer"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("observed", [False, True], ids=["not_observed", "observed"])
+async def test_a_restart_leaves_the_partial_answer_out_of_the_turn_answer(observed: bool) -> None:
+    """The turn's answer keeps an earlier reply and only the retried text of the restarted one.
+
+    Events in the native harness's order, one output id per channel, with a usage report put
+    after each model call (native writes one after a failed call only when it reported input
+    tokens). A host that observes model items also gets them (the broken reply had two message
+    items, which must not end it) and the kept text restated as a snapshot at the restart.
+    """
+    harness = _FakeHarness()
+    adapter = HarnessIOAdapter(harness, emit_turn_answer=True)
+    await adapter.start(_context())
+    usage = ProviderEvent(provider="deepagent", event_type="llm_usage", schema_version="1")
+    events: list[tuple[Any, str | None]] = [
+        (TurnLifecycleEvent(kind=TurnEventKind.STARTED), None),
+        (_text("a", "First reply. "), None),
+        (usage, None),
+        (ItemLifecycleEvent(kind=ItemEventKind.STARTED, item_type="message"), "msg_1"),
+        (_text("a", "Sec"), None),
+        (ItemLifecycleEvent(kind=ItemEventKind.COMPLETED, item_type="message"), "msg_1"),
+        (ItemLifecycleEvent(kind=ItemEventKind.STARTED, item_type="message"), "msg_2"),
+        (_text("a", "ond"), None),
+        (ItemLifecycleEvent(kind=ItemEventKind.COMPLETED, item_type="message"), "msg_2"),
+        (usage, None),
+        (_text("a", "First reply. ", OutputOperation.SNAPSHOT), None),
+        (ProviderEvent(provider="deepagent", event_type=STREAM_RESTART, schema_version="1"), None),
+        (_text("a", "Second reply."), None),
+        (_finished("Second reply."), None),
+    ]
+    for event, item_id in events:
+        observed_only = isinstance(event, ItemLifecycleEvent) or (
+            isinstance(event, OutputEvent) and event.operation is OutputOperation.SNAPSHOT
+        )
+        if observed or not observed_only:
+            await harness.emit(event, item_id=item_id)
+    await adapter.stop()
+
+    chunks = await _drain(adapter)
+    assert chunks[-1].payload == {"output": "First reply. Second reply.", "result_type": "answer"}
+
+
+@pytest.mark.asyncio
+async def test_a_restart_after_only_a_tool_call_keeps_the_earlier_reply_for_an_observing_host() -> None:
+    """A restarted call that showed only a tool call being written keeps an earlier reply.
+
+    The call's item start tells a host that observes model items that a new answer began; the
+    retry then answers with text instead of the tool call.
+    """
+    harness = _FakeHarness()
+    adapter = HarnessIOAdapter(harness, emit_turn_answer=True)
+    await adapter.start(_context())
+    await harness.emit(TurnLifecycleEvent(kind=TurnEventKind.STARTED))
+    await harness.emit(ItemLifecycleEvent(kind=ItemEventKind.STARTED, item_type="message"), item_id="msg_1")
+    await harness.emit(_text("a", "Done with X. "))
+    await harness.emit(ItemLifecycleEvent(kind=ItemEventKind.COMPLETED, item_type="message"), item_id="msg_1")
+    await harness.emit(ProviderEvent(provider="deepagent", event_type="llm_usage", schema_version="1"))
+    for kind in (ItemEventKind.STARTED, ItemEventKind.UPDATED, ItemEventKind.COMPLETED):
+        await harness.emit(ItemLifecycleEvent(kind=kind, item_type="function_call"), item_id="call_1")
+    await harness.emit(ProviderEvent(provider="deepagent", event_type=STREAM_RESTART, schema_version="1"))
+    await harness.emit(ItemLifecycleEvent(kind=ItemEventKind.STARTED, item_type="message"), item_id="msg_2")
+    await harness.emit(_text("a", "Retry text."))
+    await harness.emit(ItemLifecycleEvent(kind=ItemEventKind.COMPLETED, item_type="message"), item_id="msg_2")
+    await harness.emit(_finished("Retry text."))
+    await adapter.stop()
+
+    chunks = await _drain(adapter)
+    assert chunks[-1].payload == {"output": "Done with X. Retry text.", "result_type": "answer"}
+
+
+@pytest.mark.asyncio
+async def test_a_restart_after_only_reasoning_keeps_the_earlier_reply() -> None:
+    """A restarted call that showed only reasoning keeps an earlier reply in the turn's answer."""
+    harness = _FakeHarness()
+    adapter = HarnessIOAdapter(harness, emit_turn_answer=True)
+    await adapter.start(_context())
+    await harness.emit(TurnLifecycleEvent(kind=TurnEventKind.STARTED))
+    await harness.emit(_text("a", "First reply. "))
+    await harness.emit(ProviderEvent(provider="deepagent", event_type="llm_usage", schema_version="1"))
+    await harness.emit(
+        OutputEvent(
+            output_id="r",
+            kind=OutputKind.TEXT,
+            content="Thinking",
+            operation=OutputOperation.DELTA,
+            channel=OutputChannel.REASONING,
+        )
+    )
+    await harness.emit(ProviderEvent(provider="deepagent", event_type=STREAM_RESTART, schema_version="1"))
+    await harness.emit(_text("a", "Second reply."))
+    await harness.emit(_finished("Second reply."))
+    await adapter.stop()
+
+    chunks = await _drain(adapter)
+    assert chunks[-1].payload == {"output": "First reply. Second reply.", "result_type": "answer"}
 
 
 @pytest.mark.asyncio
