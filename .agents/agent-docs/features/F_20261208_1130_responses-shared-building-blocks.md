@@ -212,3 +212,9 @@ Updated: `llm.md` (en and zh) in all three changes, and the Connect to LLM guide
 | Built-in tools not tried live on Qwen, vLLM and SGLang, which, like DeepSeek, ignore a tool type they don't support with no error | not checked | `llm.md` says so; DeepSeek's behaviour was checked live | needs a DashScope key and a vLLM or SGLang server |
 | The MoA output-budget reader treats an explicit `max_completion_tokens=None` as "unspecified", while the client uses a weaker place's value | accepted | unusual input | none planned |
 | Test runs on Windows only | not checked elsewhere | — | upstream CI |
+
+## Follow-up: vLLM assistant history replay (2026-12-23)
+
+The local vLLM Responses endpoint rejected synthesized assistant history containing an `output_text` list without an item type. The equivalent assistant string and a complete typed message were accepted in both streaming and non-streaming raw requests. The `vllm` rules row now selects string content for synthesized assistant messages, preserving visible text and the ordering of subsequent function calls and outputs. Explicit native Responses items continue to pass through unchanged. Other endpoint rows retain their existing format.
+
+The new `test_model_replays_assistant_text_and_tool_result` cases reproduced HTTP 400 through both Model entry points before the change, while their API-key provider controls passed. After the fix all 119 tests across native input, reasoning replay, empty text and account Responses transport passed on Windows. Live vLLM verification and ticket-loop regression are pending.

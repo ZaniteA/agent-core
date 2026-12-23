@@ -66,6 +66,8 @@ class ResponsesEndpointRules(BaseModel):
     reasoning_replay: Literal["sealed", "sealed_or_text", "text", "none"] = "none"
     request_reasoning_items: bool = False
     all_turns_models: tuple[str, ...] = ()
+    # vLLM accepts plain assistant history text, but rejects untyped output_text lists.
+    assistant_text_as_string: bool = False
     # A tool added mid-task can be announced with an ``additional_tools`` input item at the point
     # it appeared, so the top-level tool list and the cached start of the request stay the same.
     # On only where the provider documents the item: DeepSeek drops unknown items silently, and
@@ -236,7 +238,8 @@ ENDPOINT_PROFILES: dict[str, EndpointProfile] = {
     # enable_thinking / chat_template_kwargs instead of the official vendor
     # thinking controls, regardless of which model family they serve.
     "vllm": EndpointProfile(
-        name="vllm", responses_rules=ResponsesEndpointRules(name="vllm", reasoning_replay="text")
+        name="vllm",
+        responses_rules=ResponsesEndpointRules(name="vllm", reasoning_replay="text", assistant_text_as_string=True),
     ),
     "ollama": EndpointProfile(
         name="ollama",

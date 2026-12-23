@@ -356,12 +356,10 @@ def convert_messages(
             )
             inputs.extend(before_text)
             if content_text:
-                inputs.append(
-                    {
-                        "role": "assistant",
-                        "content": [{"type": "output_text", "text": content_text}],
-                    }
-                )
+                content = content_text if plan is not None and plan.rules.assistant_text_as_string else [
+                    {"type": "output_text", "text": content_text}
+                ]
+                inputs.append({"role": "assistant", "content": content})
             for call_item in call_items:
                 inputs.extend(before_call.get(call_item["call_id"], []))
                 inputs.append(call_item)
