@@ -226,3 +226,7 @@ Updated: `llm.md` (en and zh) in all three changes, and the Connect to LLM guide
 | `thinking_budget` has no Responses setting | on purpose: Responses has no budget setting | dropped with one warning per client | none planned |
 | Refusal memory is per client | accepted: one refused request per client is cheap, and needs no state shared between clients | a new client pays one refused request again | none planned |
 | Built-in tools not tried live on Qwen, vLLM and SGLang, which, like DeepSeek, ignore a tool type they don't support with no error | blocked: no DashScope key, and no vLLM or SGLang server | `llm.md` says so; DeepSeek's behaviour was checked live | needs a DashScope key and a vLLM or SGLang server |
+
+## Follow-up: vLLM assistant history replay (2026-12-23)
+
+A vLLM Responses endpoint rejected synthesized assistant history containing an untyped output-text list with HTTP 400. The plain assistant string and complete typed message forms were accepted. The vLLM endpoint rules now select string content for synthesized assistant messages while preserving preceding reasoning, function calls and results, and native typed items. The new Model invoke/stream tests reproduced the failure with the rule disabled and passed with it enabled. In total, 229 related native-input, reasoning-replay, empty-text and transport tests passed on Windows. Live verification is pending.

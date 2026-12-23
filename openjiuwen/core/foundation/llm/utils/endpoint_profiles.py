@@ -128,6 +128,8 @@ class ResponsesEndpointRules(BaseModel):
     reasoning_replay: Literal["sealed", "sealed_or_own_text", "sealed_or_text", "text", "none"] = "none"
     request_reasoning_items: bool = False
     all_turns_models: tuple[str, ...] = ()
+    # vLLM accepts plain assistant history text, but rejects untyped output_text lists.
+    assistant_text_as_string: bool = False
     reasoning_item_ids: bool = False
     model_variants: bool = False
     tool_result_images: bool = False
@@ -377,7 +379,9 @@ ENDPOINT_PROFILES: dict[str, EndpointProfile] = {
     # thinking controls, regardless of which model family they serve.
     "vllm": EndpointProfile(
         name="vllm",
-        responses_rules=ResponsesEndpointRules(name="vllm", reasoning_replay="text", reasoning_item_ids=True),
+        responses_rules=ResponsesEndpointRules(
+            name="vllm", reasoning_replay="text", reasoning_item_ids=True, assistant_text_as_string=True
+        ),
     ),
     "ollama": EndpointProfile(
         name="ollama",

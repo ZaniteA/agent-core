@@ -11,11 +11,13 @@ import httpx
 import pytest
 
 from openjiuwen.core.foundation.llm import (
+    AssistantMessage,
     Model,
     ModelClientConfig,
     ModelRequestConfig,
     SystemMessage,
     ToolCall,
+    ToolMessage,
     UserMessage,
 )
 from openjiuwen.core.foundation.llm.model_clients.openai_account_model_client import DEFAULT_OPENAI_ACCOUNT_BASE_URL
@@ -263,8 +265,9 @@ def _model_with_mock_server(client_kind: str, handler) -> Model:
         ModelClientConfig(
             client_provider="OpenAI",
             api_key="sk-test",
-            api_base="https://openrouter.ai/api/v1",
+            api_base="http://localhost:8004/v1" if client_kind == "vllm" else "https://openrouter.ai/api/v1",
             api_mode="responses",
+            endpoint_profile="vllm" if client_kind == "vllm" else None,
             verify_ssl=False,
         ),
         ModelRequestConfig(model="gpt-5.6-luna"),
@@ -305,5 +308,48 @@ async def test_model_sends_ready_made_items_and_native_parts(client_kind, stream
         _REASONING,
         _CALL,
         _OUTPUT,
+        _ANSWER,
+    ]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("client_kind", ["vllm", "api_key"])
+@pytest.mark.asyncio
+async def test_model_replays_assistant_text_and_tool_result(client_kind, stream):
+    """vLLM rejects untyped assistant output_text parts; its string form accepts the same history."""
+    sent_bodies = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode())
+        sent_bodies.append(body)
+        if client_kind == "vllm" and body["input"][1]["content"] != "I will look up the code.":
+            return httpx.Response(400, json={"error": {"message": "Invalid assistant content"}})
+        return httpx.Response(200, content=_RESPONSES_SSE, headers={"content-type": "text/event-stream"})
+
+    model = _model_with_mock_server(client_kind, handler)
+    messages = [
+        UserMessage(content="Look up the code."),
+        AssistantMessage(content="I will look up the code.", tool_calls=[
+            ToolCall(id="call_1", type="function", name="lookup", arguments="{}"),
+        ]),
+        ToolMessage(content="ORCHID-731", tool_call_id="call_1"),
+        _ANSWER,
+    ]
+
+    if stream:
+        async for _ in model.stream(messages):
+            pass
+    else:
+        await model.invoke(messages)
+
+    content = "I will look up the code."
+    if client_kind != "vllm":
+        content = [{"type": "output_text", "text": content}]
+    assert len(sent_bodies) == 1
+    assert sent_bodies[0]["input"] == [
+        {"role": "user", "content": [{"type": "input_text", "text": "Look up the code."}]},
+        {"role": "assistant", "content": content},
+        {"type": "function_call", "call_id": "call_1", "name": "lookup", "arguments": "{}"},
+        {"type": "function_call_output", "call_id": "call_1", "output": "ORCHID-731"},
         _ANSWER,
     ]
