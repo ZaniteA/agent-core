@@ -573,9 +573,9 @@ _CRON_INFO = ToolInfo(name="cron_create_job", description="Create a calendar rem
 _HIDDEN_INFO = ToolInfo(name="hidden_tool", description="Not found yet")
 
 
-def _model_call_ctx(agent, session):
+def _model_call_ctx(agent, session, language="cn"):
     """A model call offering every registered tool, as the ReAct loop lists them."""
-    agent.system_prompt_builder = SystemPromptBuilder(language="cn")
+    agent.system_prompt_builder = SystemPromptBuilder(language=language)
     return AgentCallbackContext(
         agent=agent,
         inputs=ModelCallInputs(
@@ -623,13 +623,13 @@ async def test_direct_mode_offers_found_tools_in_the_order_found():
 
     assert _names(ctx) == ["tool_search", "tool_call", "slack_send_message", "cron_create_job"]
     assert ctx.inputs.tools[0].description == tool_search_description("cn", "direct")
-    assert "按它自己的名称直接调用" in agent.system_prompt_builder.build()
+    assert "按返回的准确名称和完整 Schema 直接调用" in agent.system_prompt_builder.build()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("exposure", "language", "says"), [
-    pytest.param("direct", "cn", "请按其自身名称直接调用", id="direct_cn"),
-    pytest.param("direct", "en", "call a result directly by its own name", id="direct_en"),
+    pytest.param("direct", "cn", "可见工具按名称直接调用", id="direct_cn"),
+    pytest.param("direct", "en", "Call visible tools by name", id="direct_en"),
     # Relay keeps the card's own description, so the guard is a phrase of that text.
     pytest.param("relay", "en", "Execute a current tool_search result with exact name", id="relay_guard"),
 ])
@@ -763,8 +763,8 @@ async def test_direct_mode_marks_tool_search_and_lists_the_found_tools_to_load(e
 
 # The relay text is a phrase of the rules as they stand; direct mode has rules of its own.
 @pytest.mark.parametrize(("language", "direct_text", "relay_text"), [
-    ("cn", "可以按它自己的名称直接调用", "再用 tool_call 执行延迟工具"),
-    ("en", "so you can call them by their own name", "tool_call to execute a deferred tool"),
+    ("cn", "按返回的准确名称和完整 Schema 直接调用", "再用 tool_call 执行延迟工具"),
+    ("en", "call the result by its exact name using its full schema", "tool_call to execute a deferred tool"),
 ])
 def test_direct_mode_rules_tell_the_model_to_call_found_tools_by_name(language, direct_text, relay_text):
     direct = build_progressive_tool_rules_prompt(language, {"cron_create_job": "Create"}, exposure="direct")
@@ -826,6 +826,55 @@ class _PriceTool(Tool):
 
     async def stream(self, inputs, **kwargs):
         yield await self.invoke(inputs, **kwargs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("language", "rules", "search", "fallback"), [
+    pytest.param(
+        "en",
+        ("current tool list every turn", "Skip search even if the app just activated it", "in version order"),
+        ("by name without searching", "by intent and capability only if none fits"),
+        (
+            "still-authorized tool_search result in this session",
+            "cannot call directly",
+            "Never use it before discovery",
+        ),
+        id="english",
+    ),
+    pytest.param(
+        "cn",
+        ("每轮先查看当前工具列表", "应用刚启用或上轮搜索到的工具，也无需再搜索", "按版本顺序"),
+        ("按名称直接调用，应用刚启用的工具也无需搜索", "仅在缺少合适工具时按意图和所需能力搜索"),
+        ("本会话的 tool_search 结果仍获授权", "无法直接调用", "搜索前不得使用"),
+        id="chinese",
+    ),
+])
+async def test_direct_guidance_when_the_app_activates_a_tool_between_turns(language, rules, search, fallback):
+    """The next turn offers the tool without a search and reserves the wrapper for authorized results."""
+    rail, agent, manager = _rail_and_agent(exposure="direct")
+    rail.seed_cached_tools(all_tool_infos=[_CRON_INFO])
+    session = _FakeSession(session_id="current")
+    first = _model_call_ctx(agent, session, language)
+    await rail.before_model_call(first)
+    assert _names(first) == ["tool_search", "tool_call"]
+
+    rail.activate_tools(session, [_PriceTool()])
+    current = _model_call_ctx(agent, session, language)
+    current.inputs.tools.append(manager.get("get_price").tool_info())
+    await rail.before_model_call(current)
+
+    assert _names(current) == ["tool_search", "tool_call", "get_price"]
+    prompt = agent.system_prompt_builder.build()
+    search_tool, call_tool, _ = current.inputs.tools
+    for phrase in rules:
+        assert phrase in prompt
+    for phrase in search:
+        assert phrase in search_tool.description
+    for phrase in fallback:
+        assert phrase in call_tool.description
+    call = _direct_call_ctx(agent, session, "get_price")
+    await rail.before_tool_call(call)
+    assert call.extra.get("_skip_tool") is None
 
 
 @pytest.mark.asyncio
