@@ -53,6 +53,44 @@ PROGRESSIVE_TOOL_RULES: Dict[str, str] = {
     ),
 }
 
+# Direct mode only: the heading above the direct rules.
+PROGRESSIVE_TOOL_RULES_HEADER: Dict[str, str] = {
+    "cn": "# 渐进式工具使用规则\n",
+    "en": "# Progressive Tool Usage Rules\n",
+}
+
+# Direct mode: found tools join the tool list and are called by their own name.
+PROGRESSIVE_TOOL_RULES_BODY_DIRECT: dict[str, str] = {
+    "cn": (
+        "每轮先查看当前工具列表。有合适的工具就按准确名称直接调用，参数须符合当前 Schema。"
+        "即使是应用刚启用或上轮搜索到的工具，也无需再搜索。\n"
+        "只有缺少合适的工具时，才用 `tool_search` 按用户意图和所需能力搜索。"
+        "下一轮按返回的准确名称和完整 Schema 直接调用。不要猜测名称或重复相似搜索。"
+        "没有合适结果时，必要时用 `ask_user` 澄清，否则说明缺少所需工具。\n"
+        "仅当本会话的 `tool_search` 结果仍获授权且无法直接调用时，才用 `tool_call`。"
+        "搜索前不得使用它。`name` 填结果中的准确名称，`args` 须符合该结果的 Schema。\n"
+        "作答前按版本顺序应用本会话的目录更新，包括用户消息之后的附件。最新状态优先于初始目录、旧消息、历史结果和子代理的说法。"
+        "仅复用仍注册且未变更的结果。描述或 Schema 变更后须重新搜索。"
+        "工具移除后旧结果和授权失效，不得再调用或声称可用。"
+        "不得通过 Bash、其他工具、`task_tool` 或子代理执行搜索结果或绕过审批。"
+    ),
+    "en": (
+        "Check the current tool list every turn. Call a suitable visible tool by its exact name with arguments "
+        "matching its current schema. Skip search even if the app just activated it or you found it last turn.\n"
+        "Only when no visible tool fits, use `tool_search` with the user's intent and required capability. "
+        "On the next turn, call the result by its exact name using its full schema. Never guess names or repeat "
+        "similar searches. If nothing fits, use `ask_user` for clarification when needed or explain the gap.\n"
+        "Use `tool_call` only for a still-authorized `tool_search` result in this session that you cannot call "
+        "directly. Never use it before discovery. Pass the exact result name in `name` and matching arguments "
+        "in `args`.\n"
+        "Before answering, apply this session's directory updates in version order, including attachments after "
+        "the user message. Updates override the initial directory, old messages, past results and subagent references. "
+        "Reuse only registered, unchanged results. Search again after description or schema changes. "
+        "Removal revokes prior results and grants. Never call a removed tool or claim it is available. "
+        "Do not use Bash, other tools, `task_tool` or subagents to run search results or bypass approval."
+    ),
+}
+
 
 def build_navigation_prompt(
     entries: Iterable[str],
@@ -127,16 +165,21 @@ def build_progressive_tool_rules_prompt(
     deferred_tool_descriptions: Optional[Dict[str, str]] = None,
     *,
     include_catalog: bool = True,
+    exposure: str = "relay",
 ) -> str:
     """Build the stable rules and this session's initial deferred-tool catalog.
 
     The descriptions are captured once for the session.  Later catalog changes
     are rendered separately by ``ProgressiveToolRail`` as system attachments,
-    so the stable prompt prefix is not rewritten.
+    so the stable prompt prefix is not rewritten.  ``exposure`` is ``"direct"``
+    when found tools join the tool list; anything else gives the relay rules.
     """
 
     lang = language if language in PROGRESSIVE_TOOL_RULES else "cn"
-    prompt = PROGRESSIVE_TOOL_RULES[lang]
+    if exposure == "direct":
+        prompt = PROGRESSIVE_TOOL_RULES_HEADER[lang] + PROGRESSIVE_TOOL_RULES_BODY_DIRECT[lang]
+    else:
+        prompt = PROGRESSIVE_TOOL_RULES[lang]
     if not include_catalog:
         return prompt
     prompt += "\n\n"
@@ -245,6 +288,8 @@ def render_deferred_tool_catalog_delta(
 def build_progressive_tool_rules_section(
     language: str = "cn",
     deferred_tool_descriptions: Optional[Dict[str, str]] = None,
+    *,
+    exposure: str = "relay",
 ) -> "PromptSection":
     return PromptSection(
         name=SectionName.PROGRESSIVE_TOOL_RULES,
@@ -252,6 +297,7 @@ def build_progressive_tool_rules_section(
             language: build_progressive_tool_rules_prompt(
                 language,
                 deferred_tool_descriptions,
+                exposure=exposure,
             )
         },
         priority=75,
@@ -291,6 +337,7 @@ def build_multilingual_progressive_tool_rules_section(
     deferred_tool_descriptions: Optional[Dict[str, str]] = None,
     *,
     include_catalog: bool = True,
+    exposure: str = "relay",
 ) -> "PromptSection":
     return PromptSection(
         name=SectionName.PROGRESSIVE_TOOL_RULES,
@@ -299,11 +346,13 @@ def build_multilingual_progressive_tool_rules_section(
                 "cn",
                 deferred_tool_descriptions,
                 include_catalog=include_catalog,
+                exposure=exposure,
             ),
             "en": build_progressive_tool_rules_prompt(
                 "en",
                 deferred_tool_descriptions,
                 include_catalog=include_catalog,
+                exposure=exposure,
             ),
         },
         priority=75,

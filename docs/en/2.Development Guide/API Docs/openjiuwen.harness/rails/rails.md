@@ -12,7 +12,7 @@ Built-in guardrails that hook into the `DeepAgent` lifecycle. Rails are register
 | `HeartbeatRail` | Emits periodic heartbeat events during long-running loops. |
 | `MemoryRail` | Integrates long-term memory read/write into the agent loop. |
 | `JiuwenMemoryRail` | Integrates a host-provided memory provider and combines interrupted requests with user answers before syncing a turn. |
-| `ProgressiveToolRail` | Dynamically loads and unloads tools based on relevance to the current task. |
+| `ProgressiveToolRail` | Dynamically loads and unloads tools based on relevance to the current task. Found tools are called through `tool_call`, or by their own name when `progressive_tool_discovered_exposure` is `direct` or `auto` (`tool_call` stays as a backup). `activate_tools(session, names)` adds hidden tools to one running task; a tool new to the agent lasts for that task's run, and a run paused for input keeps it for the next run. |
 | `SecurityRail` | Applies security policies such as command allowlists and path validation. |
 | `SkillUseRail` | Discovers skills with lazy `auto_list` and `all` modes; supports directly configured ReActAgent instances, see [usage and example](../../Advanced%20Usage/Agent%20Skills.md#lazy-skill-loading-with-a-directly-configured-reactagent). |
 | `SkillEvolutionRail` | Evolves existing regular skills from trajectories or user requests, with optional approval before `EvolutionStore` persistence; active review runs through the rail-owned `evolve_review_task`. |

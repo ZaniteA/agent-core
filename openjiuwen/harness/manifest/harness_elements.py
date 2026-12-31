@@ -15,7 +15,7 @@ Team's ``core.explore_agent`` / ``core.plan_agent`` / ``core.browser_agent``.
 from __future__ import annotations
 
 import os
-from typing import Any
+from typing import Any, Literal
 
 from openjiuwen.core.common.logging import logger
 from openjiuwen.core.single_agent.schema.agent_card import AgentCard
@@ -104,6 +104,15 @@ class ProgressiveToolInput(ConstructionInput):
             "(capped at 20; not exposed to the model)."
         ),
     )
+    discovered_exposure: Literal["relay", "direct", "auto"] = param_field(
+        default="relay",
+        description=(
+            "How found tools reach the model: relay (only through tool_call), direct "
+            "(added to the tool list and called by their own name) or auto (direct where the "
+            "model announces new tools in place or loads found tools in place, as on DeepSeek's "
+            "deepseek-flash; relay elsewhere)."
+        ),
+    )
 
 
 def _build_progressive_tool_rail(params: dict[str, Any], context: Any) -> ProgressiveToolRail:
@@ -117,6 +126,9 @@ def _build_progressive_tool_rail(params: dict[str, Any], context: Any) -> Progre
     )
     config.progressive_tool_enabled = True
     config.tool_search_limit = p.get("search_limit", 5)
+    config.progressive_tool_discovered_exposure = ProgressiveToolInput(
+        discovered_exposure=p.get("discovered_exposure", "relay"),
+    ).discovered_exposure
     return ProgressiveToolRail(config)
 
 
